@@ -1721,7 +1721,10 @@ export class EmulatorView {
    *  bridge recovery, weather reboot), so re-send the saved toggle each time the
    *  watch goes live. Nothing is sent while it is off. */
   private reapplyBacklight(): void {
-    if (loadBacklightAlways()) void window.studio.backlightAlways(true).catch(() => {});
+    if (!loadBacklightAlways()) return;
+    void window.studio.backlightAlways(true).catch((err: unknown) => {
+      console.warn("[emu] re-applying the always-on backlight failed:", err);
+    });
   }
 
   /** Disconnect VNC without stopping the backend. */

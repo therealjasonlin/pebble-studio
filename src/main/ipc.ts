@@ -10,7 +10,7 @@ import type { VncEndpoint } from "./backend/BackendDriver.js";
 import type { DriverKind } from "./backend/driverFactory.js";
 import { EMU_INFO_PATH } from "./backend/hostPaths.js";
 import { openClayWindow, parsePhonesimPort } from "./clayWindow.js";
-import { createBacklightController, parseMonitorPort } from "./backend/backlight.js";
+import { createBacklightController, parseMonitorPort, preserveAlways } from "./backend/backlight.js";
 import { makeTimeController, isNonSystemTime, detectHostTimezone, type TimeConfig } from "./backend/timeController.js";
 import { installWithBridgeRetry } from "./backend/installRetry.js";
 import { makeBatteryController } from "./backend/batteryController.js";
@@ -827,7 +827,9 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // install runs unchanged and surfaces its own error.
     const platform = currentPlatform;
     const recoverBridge = platform
-      ? async (): Promise<void> => {
+      ? (): Promise<void> => preserveAlways(backlight, async () => {
+          // The renderer sees no new boot here, so keep the user's always-on
+          // backlight across this restart (backlight.stop() clears it).
           console.warn("[install] bridge stopped responding - restarting emulator");
           emuLive = false;
           backlight.stop();
@@ -843,7 +845,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           void time.applyAll();
           bridgeMonitor.start(platform);
           emuLive = true;
-        }
+        })
       : undefined;
     await withAppLogPaused(() =>
       installWithBridgeRetry(() => requireDriver().install(pbwPath), { recoverBridge }),

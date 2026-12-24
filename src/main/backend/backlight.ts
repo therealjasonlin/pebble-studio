@@ -113,6 +113,20 @@ export interface BacklightController {
   pulseOnce(): void;
   /** Stop the keepalive entirely (e.g. on emulator stop). Clears both flags. */
   stop(): void;
+  /** Whether "keep backlight on" is currently set. */
+  isAlways(): boolean;
+}
+
+/**
+ * Run a restart that tears the keepalive down (its stop() clears always-on), then
+ * re-apply always-on if it was set before. Used where main restarts the emulator
+ * without the renderer seeing a new boot (bridge recovery), so the toolbar's
+ * pressed Backlight stays true. Not re-applied when the restart throws.
+ */
+export async function preserveAlways(ctrl: BacklightController, restart: () => Promise<void>): Promise<void> {
+  const keep = ctrl.isAlways();
+  await restart();
+  if (keep) ctrl.setAlways(true);
 }
 
 /**
@@ -223,6 +237,9 @@ export function createBacklightController(
       always = false;
       captureHold = false;
       sync();
+    },
+    isAlways(): boolean {
+      return always;
     },
   };
 }
