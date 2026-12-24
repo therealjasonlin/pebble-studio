@@ -74,6 +74,13 @@ interface StudioApi {
   // sdkInstall opens a picker then installs ("Replace & persist", null = cancel);
   // sdkReset returns to the bundled SDK.
   sdkInfo(): Promise<{ version: string; source: "custom" | "bundled"; fullLauncher: boolean }>;
+  // SDK picker (v3.3.0): list = remote index merged with downloaded SDKs.
+  sdkList(): Promise<import("../main/backend/sdkCatalog.js").SdkListResult>;
+  sdkDownload(version: string): Promise<import("../main/backend/sdkCatalog.js").SdkListResult>;
+  sdkCancelDownload(): Promise<void>;
+  sdkUse(version: string): Promise<{ version: string; source: "custom" | "bundled"; fullLauncher: boolean }>;
+  sdkRemove(version: string): Promise<import("../main/backend/sdkCatalog.js").SdkListResult>;
+  onSdkDownloadProgress(cb: (p: import("../main/backend/sdkDownload.js").DownloadProgress) => void): () => void;
   sdkInstall(mode?: "file" | "folder"): Promise<{ version: string; source: "custom" | "bundled"; fullLauncher: boolean } | null>;
   sdkReset(): Promise<{ version: string; source: "custom" | "bundled"; fullLauncher: boolean }>;
   sdkPreviewFullLauncher(): Promise<{

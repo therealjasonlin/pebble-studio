@@ -7,6 +7,8 @@
 export type SdkRowState = "active" | "downloaded" | "remote" | "needs-newer" | "unavailable";
 export interface SdkRow { version: string; state: SdkRowState; bundled: boolean; fullLauncher: boolean; error?: string }
 
+export interface SdkListResult { rows: SdkRow[]; offline: boolean }
+
 /** pebble-tool version the bundled toolchain provides (checked against SDK requirements). */
 export const BUNDLED_PEBBLE_TOOL_VERSION = "5.5.1";
 
