@@ -116,8 +116,10 @@ describe("holdButton hardening", () => {
     expect(el.classList.contains("is-error")).toBe(true);
     expect(el.disabled).toBe(false);
     expect(spy).toHaveBeenCalled();
+    expect(el.querySelector("svg")).not.toBeNull();
     vi.advanceTimersByTime(1800);
     expect(el.classList.contains("is-error")).toBe(false);
+    expect(el.querySelector("svg")).toBeNull();
     spy.mockRestore();
   });
 });

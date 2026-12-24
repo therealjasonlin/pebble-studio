@@ -67,13 +67,20 @@ export function holdButton(opts: {
     }, SETTLE_MS);
   };
 
+  const clearError = (): void => {
+    if (!el.classList.contains("is-error")) return;
+    el.classList.remove("is-error");
+    setLabel(opts.label);
+  };
+
   const fail = (err: unknown): void => {
     console.error("holdButton: onComplete failed", err);
     mode = "idle";
     setFill(0);
     setLabel(opts.label);
     el.classList.add("is-error");
-    settle = setTimeout(() => { settle = undefined; el.classList.remove("is-error"); }, SETTLE_MS);
+    lab.prepend(icon("warn", { size: 14 }));
+    settle = setTimeout(() => { settle = undefined; clearError(); }, SETTLE_MS);
   };
 
   const complete = (): void => {
@@ -134,7 +141,7 @@ export function holdButton(opts: {
   function start(): void {
     if (mode !== "idle" && mode !== "draining") return;
     if (settle !== undefined) { clearTimeout(settle); settle = undefined; }
-    el.classList.remove("is-error");
+    clearError();
     ms = reducedMotion() ? REDUCED_HOLD_MS : (opts.holdMs ?? 2000);
     stopLoop();
     mode = "holding";
