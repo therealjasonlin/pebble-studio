@@ -34,6 +34,7 @@ import { switchControl } from "../ui/switchControl.js";
 import { segmented, type Segmented } from "../ui/segmented.js";
 import { scrubNumber, type ScrubNumber } from "../ui/scrubNumber.js";
 import { button, type UiButton } from "../ui/button.js";
+import { createSdkList } from "./SdkList.js";
 import { statusDot } from "../ui/statusDot.js";
 import { icon } from "../ui/icons.js";
 
@@ -302,9 +303,8 @@ export class SettingsPane {
   private themeMode: ThemeChoice;
   private readonly watchSelect: HTMLSelectElement;
   private readonly captureDirValue: HTMLSpanElement;
-  private readonly sdkVersionValue: HTMLSpanElement;
+  private readonly sdkList: { el: HTMLElement; refresh(): Promise<void> };
   private readonly sdkStatus: HTMLSpanElement;
-  private sdkFullBtn!: HTMLButtonElement;
   private sdkFull = false;
   private sdkSource: "custom" | "bundled" = "bundled";
   /** Guards toggleFullLauncher against re-entry: its apply branch disables the
@@ -1127,58 +1127,27 @@ export class SettingsPane {
     sdkHeader.append(
       sdkHeading,
       makeHelpTip(
-        "Upload a Pebble SDK (a sdk-core .tar.bz2 / .zip archive or its folder) to replace the bundled one. " +
-          "An uploaded SDK runs its own firmware as-is; use \"Make full-featured\" to overlay the full PebbleOS " +
-          "launcher (Settings, Health, full menu) — Studio reports any watch model it can't do without downgrading. " +
-          "Relaunch the emulator to use a newly installed SDK.",
+        "Download a Pebble SDK, or install one from a sdk-core archive or folder, then use it. " +
+          "A downloaded SDK runs its own firmware as-is; turn on Full-featured to overlay the full PebbleOS " +
+          "launcher (Settings, Health, full menu). Studio reports any watch model it can't do without downgrading.",
       ),
     );
 
-    // Version on its own row (full width) so it can never collide with the buttons.
-    const sdkRow = document.createElement("div");
-    sdkRow.className = "settings-row";
-    const sdkText = document.createElement("div");
-    sdkText.className = "settings-row-text";
-    const sdkLabel = document.createElement("span");
-    sdkLabel.className = "settings-row-label type-body";
-    sdkLabel.textContent = "Current version";
-    this.sdkVersionValue = document.createElement("span");
-    this.sdkVersionValue.className = "settings-row-desc type-caption";
-    this.sdkVersionValue.textContent = "Checking…";
-    sdkText.append(sdkLabel, this.sdkVersionValue);
-    sdkRow.append(sdkText);
-
-    // Buttons on their own row below the version.
-    const sdkUploadBtn = button({ label: "Upload archive" }).el;
-    // Windows' open dialog cannot pick a file and a directory in one picker, so
-    // an extracted SDK tree needs its own entry point into the same install path.
-    const sdkUploadDirBtn = button({ label: "Upload folder" }).el;
-    const sdkResetBtn = button({ label: "Reset to bundled" }).el;
-    const sdkFullBtn = button({ label: "Make full-featured" }).el;
-    sdkFullBtn.disabled = true; // enabled by applySdkInfo when a custom SDK is active
-    this.sdkFullBtn = sdkFullBtn;
-
-    const sdkBtns = document.createElement("div");
-    sdkBtns.className = "settings-row-actions";
-    // The two upload buttons carry a hover/focus tooltip naming what they accept
-    // (a themed bubble, not the slow OS `title`), so the labels can stay short.
-    sdkBtns.append(
-      withButtonTooltip(sdkUploadBtn, "A Pebble SDK archive: .tar.bz2 / .tbz2 / .tar.gz / .tgz / .tar / .zip (a sdk-core bundle)."),
-      withButtonTooltip(sdkUploadDirBtn, "A folder holding an extracted Pebble SDK (contains sdk-core/manifest.json)."),
-      sdkFullBtn,
-      sdkResetBtn,
-    );
-
+    // The SDK list (download / use / remove, install from file) lives in its own
+    // component; the Full-featured preview/apply/revert flow stays here.
+    this.sdkList = createSdkList(window.studio, {
+      onRelaunch: () => this.onSdkRelaunch?.(),
+      isLive: () => this.isEmuLive?.() ?? false,
+      onToggleFull: async (on) => {
+        await this.refreshSdkInfo(); // pick up the active SDK's current state
+        if (this.sdkFull === on) return;
+        await this.toggleFullLauncher();
+      },
+    });
     this.sdkStatus = document.createElement("span");
     this.sdkStatus.className = "settings-row-desc type-caption";
-
-    const sdkAllBtns = [sdkUploadBtn, sdkUploadDirBtn, sdkFullBtn, sdkResetBtn];
-    sdkUploadBtn.addEventListener("click", () => void this.uploadSdk("file", sdkAllBtns));
-    sdkUploadDirBtn.addEventListener("click", () => void this.uploadSdk("folder", sdkAllBtns));
-    sdkFullBtn.addEventListener("click", () => void this.toggleFullLauncher(sdkAllBtns));
-    sdkResetBtn.addEventListener("click", () => void this.resetSdk(sdkUploadBtn, sdkResetBtn));
-
-    sdk.append(sdkHeader, sdkRow, sdkBtns, this.sdkStatus);
+    sdk.append(sdkHeader, this.sdkList.el, this.sdkStatus);
+    void this.sdkList.refresh();
     void this.refreshSdkInfo();
 
     // ── Language section (Task 11) ────────────────────────────────────────
@@ -1681,35 +1650,18 @@ export class SettingsPane {
     this.captureDirValue.textContent = dir;
   }
 
-  /** Format "4.17 (custom, full launcher)" / "4.9.169 (bundled, full launcher)". */
-  private sdkLabel(info: { version: string; source: "custom" | "bundled"; fullLauncher: boolean }): string {
-    const fw = info.fullLauncher ? "full launcher" : "stock firmware";
-    return `${info.version} (${info.source}, ${fw})`;
-  }
-
-  /** Render the active SDK's version + drive the full-launcher toggle's state. */
+  /** Remember the active SDK's source + full-launcher state for the toggle flow. */
   private applySdkInfo(info: { version: string; source: "custom" | "bundled"; fullLauncher: boolean }): void {
-    this.sdkVersionValue.textContent = this.sdkLabel(info);
     this.sdkFull = info.fullLauncher;
     this.sdkSource = info.source;
-    const custom = info.source === "custom";
-    this.sdkFullBtn.disabled = !custom;
-    this.sdkFullBtn.textContent = info.fullLauncher ? "Revert to stock firmware" : "Make full-featured";
-    this.sdkFullBtn.title = custom
-      ? info.fullLauncher
-        ? "Restore this SDK's own firmware."
-        : "Overlay the full PebbleOS launcher onto this SDK."
-      : "Upload a custom SDK to toggle the full launcher.";
   }
 
-  /** Query main for the active SDK and render it. */
+  /** Query main for the active SDK. */
   private async refreshSdkInfo(): Promise<void> {
     try {
       this.applySdkInfo(await window.studio.sdkInfo());
     } catch (err) {
       console.warn("[settings] sdkInfo failed (ignored):", err);
-      this.sdkVersionValue.textContent = "unknown";
-      this.sdkFullBtn.disabled = true;
     }
   }
 
@@ -1752,52 +1704,6 @@ export class SettingsPane {
     }
   }
 
-  /** Upload + install a user-chosen SDK (Replace & persist + full-launcher overlay). */
-  private async uploadSdk(mode: "file" | "folder", btns: HTMLButtonElement[]): Promise<void> {
-    const wasLive = this.isEmuLive?.() ?? false;
-    for (const b of btns) b.disabled = true;
-    this.setSdkStatus("Installing…", { sticky: true });
-    try {
-      const info = await window.studio.sdkInstall(mode);
-      if (info == null) {
-        this.setSdkStatus(""); // cancelled — emulator untouched
-      } else {
-        this.applySdkInfo(info);
-        await this.finishSdkOp(
-          `Installed SDK ${info.version}. Use "Make full-featured" to add the full PebbleOS launcher.`,
-          true, wasLive,
-        );
-      }
-    } catch (err) {
-      const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].trim();
-      this.setSdkStatus(`Upload failed: ${reason || "see console"}`);
-      await this.maybeRelaunchAfterSdk(wasLive); // backend may have torn down before failing
-    } finally {
-      for (const b of btns) b.disabled = false;
-      this.sdkFullBtn.disabled = this.sdkSource !== "custom";
-    }
-  }
-
-  /** Drop the user override and return to the bundled SDK. */
-  private async resetSdk(uploadBtn: HTMLButtonElement, resetBtn: HTMLButtonElement): Promise<void> {
-    const wasLive = this.isEmuLive?.() ?? false;
-    uploadBtn.disabled = true;
-    resetBtn.disabled = true;
-    this.setSdkStatus("Resetting…", { sticky: true });
-    try {
-      const info = await window.studio.sdkReset();
-      this.applySdkInfo(info);
-      await this.finishSdkOp(`Reset to bundled SDK ${info.version}.`, true, wasLive);
-    } catch (err) {
-      const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].trim();
-      this.setSdkStatus(`Reset failed: ${reason || "see console"}`);
-      await this.maybeRelaunchAfterSdk(wasLive);
-    } finally {
-      uploadBtn.disabled = false;
-      resetBtn.disabled = false;
-    }
-  }
-
   /** Turn a per-board apply report into the base status line (no relaunch tail;
    * finishSdkOp adds that). Surfaces the never-downgrade skip honestly. */
   private describeApply(report: { applied: string[]; skippedNewer: string[]; skippedMissing: string[] }): string {
@@ -1819,20 +1725,20 @@ export class SettingsPane {
    * dry-run preview: if any board's firmware is newer than our launcher, a themed
    * dialog (not the OS message box) surfaces the downgrade risk and defaults to the
    * safe choice — a downgrade is only ever an explicit opt-in. */
-  private async toggleFullLauncher(btns: HTMLButtonElement[]): Promise<void> {
+  private async toggleFullLauncher(): Promise<void> {
     // Re-entrancy guard: the apply branch below disables the buttons only after
     // an async preview + dialog, so a double-click could otherwise start a second
     // concurrent flow. Ignore clicks while one is already in progress.
     if (this.sdkOpBusy) return;
     this.sdkOpBusy = true;
     try {
-      await this.toggleFullLauncherInner(btns);
+      await this.toggleFullLauncherInner();
     } finally {
       this.sdkOpBusy = false;
     }
   }
 
-  private async toggleFullLauncherInner(btns: HTMLButtonElement[]): Promise<void> {
+  private async toggleFullLauncherInner(): Promise<void> {
     const wasLive = this.isEmuLive?.() ?? false;
     const goingFull = !this.sdkFull;
 
@@ -1850,7 +1756,6 @@ export class SettingsPane {
         this.setSdkStatus(`Couldn't check the SDK: ${reason || "see console"}`);
         return;
       }
-      for (const b of btns) b.disabled = true;
       this.setSdkStatus("Adding the full launcher…", { sticky: true });
       try {
         const { report, info, changed } = await window.studio.sdkApplyFullLauncher({ force });
@@ -1860,15 +1765,11 @@ export class SettingsPane {
         const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].trim();
         this.setSdkStatus(`Apply failed: ${reason || "see console"}`);
         await this.maybeRelaunchAfterSdk(wasLive); // safety: backend may have torn down
-      } finally {
-        for (const b of btns) b.disabled = false;
-        this.sdkFullBtn.disabled = this.sdkSource !== "custom";
       }
       return;
     }
 
     // Revert — no preview needed.
-    for (const b of btns) b.disabled = true;
     this.setSdkStatus("Reverting to stock firmware…", { sticky: true });
     try {
       const { info, changed } = await window.studio.sdkRevertFullLauncher();
@@ -1878,9 +1779,6 @@ export class SettingsPane {
       const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].trim();
       this.setSdkStatus(`Revert failed: ${reason || "see console"}`);
       await this.maybeRelaunchAfterSdk(wasLive); // safety: backend may have torn down
-    } finally {
-      for (const b of btns) b.disabled = false;
-      this.sdkFullBtn.disabled = this.sdkSource !== "custom";
     }
   }
 

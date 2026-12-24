@@ -1,0 +1,190 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { createSdkList, type SdkListApi } from "../../src/renderer/components/SdkList.js";
+import type { SdkRow, SdkListResult } from "../../src/main/backend/sdkCatalog.js";
+
+const row = (version: string, state: SdkRow["state"], extra: Partial<SdkRow> = {}): SdkRow =>
+  ({ version, state, bundled: false, fullLauncher: false, ...extra });
+
+const ROWS: SdkRow[] = [
+  row("4.44", "active", { bundled: true, fullLauncher: true }),
+  row("4.33.1", "remote"),
+  row("4.17", "downloaded"),
+  row("4.50", "needs-newer"),
+  row("4.2", "unavailable", { error: "Bad manifest" }),
+];
+
+const flush = async (): Promise<void> => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+
+interface Fake extends SdkListApi {
+  progress?: (p: { version: string; received: number; total: number | null; phase: "downloading" | "importing" }) => void;
+}
+function makeApi(over: Partial<SdkListApi> = {}, result: SdkListResult = { rows: ROWS, offline: false }): Fake {
+  const api: Fake = {
+    sdkList: vi.fn(async () => result),
+    sdkDownload: vi.fn(async () => ({ rows: ROWS.map((r) => (r.version === "4.33.1" ? row("4.33.1", "downloaded") : r)), offline: false })),
+    sdkCancelDownload: vi.fn(async () => {}),
+    sdkUse: vi.fn(async (v: string) => ({ version: v, source: "custom" as const, fullLauncher: false })),
+    sdkRemove: vi.fn(async () => ({ rows: ROWS.filter((r) => r.version !== "4.17"), offline: false })),
+    sdkInstall: vi.fn(async () => null),
+    onSdkDownloadProgress: vi.fn((cb) => { api.progress = cb; return () => { api.progress = undefined; }; }),
+    ...over,
+  };
+  return api;
+}
+const rowEl = (el: HTMLElement, v: string): HTMLElement =>
+  el.querySelector<HTMLElement>(`[data-sdk="${v}"]`)!;
+const btn = (root: Element, label: string): HTMLButtonElement | undefined =>
+  [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label);
+
+beforeEach(() => document.body.replaceChildren());
+
+async function mount(api: Fake, opts: Parameters<typeof createSdkList>[1] = {}) {
+  const list = createSdkList(api, opts);
+  document.body.append(list.el);
+  await list.refresh();
+  return list;
+}
+
+describe("SdkList rows", () => {
+  it("renders newest first with the exact status copy", async () => {
+    const { el } = await mount(makeApi());
+    const order = [...el.querySelectorAll<HTMLElement>("[data-sdk]")].map((e) => e.dataset.sdk);
+    expect(order).toEqual(["4.50", "4.44", "4.33.1", "4.17", "4.2"]);
+    expect(rowEl(el, "4.44").textContent).toContain("Active, bundled");
+    expect(btn(rowEl(el, "4.44"), "Remove")).toBeUndefined();
+    expect(rowEl(el, "4.17").textContent).toContain("Downloaded");
+    expect(btn(rowEl(el, "4.17"), "Use")).toBeDefined();
+    expect(btn(rowEl(el, "4.17"), "Remove")).toBeDefined();
+    expect(btn(rowEl(el, "4.33.1"), "Download")).toBeDefined();
+    expect(rowEl(el, "4.50").textContent).toContain("Needs a newer Studio");
+    expect(rowEl(el, "4.50").querySelector("button")).toBeNull();
+  });
+  it("shows an unavailable row's error and no button", async () => {
+    const { el } = await mount(makeApi());
+    const r = rowEl(el, "4.2");
+    expect(r.textContent).toContain("Unavailable");
+    expect(r.textContent).toContain("Bad manifest");
+    expect(r.querySelector("button")).toBeNull();
+  });
+  it("labels a non-bundled active row just Active, with a Full-featured switch", async () => {
+    const onToggleFull = vi.fn(async () => {});
+    const api = makeApi({}, { rows: [row("4.17", "active", { fullLauncher: true }), row("4.44", "downloaded", { bundled: true })], offline: false });
+    const { el } = await mount(api, { onToggleFull });
+    const r = rowEl(el, "4.17");
+    expect(r.textContent).toContain("Active");
+    expect(r.textContent).not.toContain("bundled");
+    const sw = r.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    sw.click();
+    await flush();
+    expect(onToggleFull).toHaveBeenCalledWith(false);
+    expect(rowEl(el, "4.44").querySelector('[role="switch"]')).toBeNull();
+  });
+  it("shows Included for the bundled active SDK, with no switch", async () => {
+    const { el } = await mount(makeApi(), { onToggleFull: async () => {} });
+    const r = rowEl(el, "4.44");
+    expect(r.textContent).toContain("Included");
+    expect(r.querySelector('[role="switch"]')).toBeNull();
+  });
+});
+
+describe("SdkList download", () => {
+  function pending(): { api: Fake; resolve(): void } {
+    let resolve!: () => void;
+    const api = makeApi({
+      sdkDownload: vi.fn(() => new Promise<SdkListResult>((res) => { resolve = () => res({ rows: ROWS.map((r) => (r.version === "4.33.1" ? row("4.33.1", "downloaded") : r)), offline: false }); })),
+    });
+    return { api, resolve: () => resolve() };
+  }
+  it("downloads, moves with progress, then shows Downloaded", async () => {
+    const { api, resolve } = pending();
+    const { el } = await mount(api);
+    btn(rowEl(el, "4.33.1"), "Download")!.click();
+    await flush();
+    expect(api.sdkDownload).toHaveBeenCalledWith("4.33.1");
+    api.progress!({ version: "4.33.1", received: 50, total: 100, phase: "downloading" });
+    const bar = rowEl(el, "4.33.1").querySelector('[role="progressbar"]')!;
+    expect(bar.getAttribute("aria-valuenow")).toBe("50");
+    resolve();
+    await flush();
+    expect(rowEl(el, "4.33.1").textContent).toContain("Downloaded");
+  });
+  it("Cancel calls sdkCancelDownload", async () => {
+    const { api } = pending();
+    const { el } = await mount(api);
+    btn(rowEl(el, "4.33.1"), "Download")!.click();
+    await flush();
+    btn(rowEl(el, "4.33.1"), "Cancel")!.click();
+    expect(api.sdkCancelDownload).toHaveBeenCalledTimes(1);
+  });
+  it("Escape calls sdkCancelDownload", async () => {
+    const { api } = pending();
+    const { el } = await mount(api);
+    btn(rowEl(el, "4.33.1"), "Download")!.click();
+    await flush();
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(api.sdkCancelDownload).toHaveBeenCalledTimes(1);
+  });
+  it("disables Cancel and goes busy once the import phase starts", async () => {
+    const { api } = pending();
+    const { el } = await mount(api);
+    btn(rowEl(el, "4.33.1"), "Download")!.click();
+    await flush();
+    api.progress!({ version: "4.33.1", received: 100, total: 100, phase: "importing" });
+    const cancel = btn(rowEl(el, "4.33.1"), "Cancel")!;
+    expect(cancel.disabled).toBe(true);
+    expect(rowEl(el, "4.33.1").querySelector('[aria-busy="true"]')).not.toBeNull();
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    cancel.click();
+    expect(api.sdkCancelDownload).not.toHaveBeenCalled();
+  });
+});
+
+describe("SdkList use / remove / install / offline", () => {
+  it("Use switches, toasts and relaunches", async () => {
+    const onRelaunch = vi.fn();
+    const api = makeApi();
+    const { el } = await mount(api, { onRelaunch });
+    btn(rowEl(el, "4.17"), "Use")!.click();
+    await flush();
+    expect(api.sdkUse).toHaveBeenCalledWith("4.17");
+    expect(document.querySelector(".toast")?.textContent).toContain("Switched to SDK 4.17");
+    expect(onRelaunch).toHaveBeenCalled();
+  });
+  it("does not relaunch when the emulator was not live", async () => {
+    const onRelaunch = vi.fn();
+    const { el } = await mount(makeApi(), { onRelaunch, isLive: () => false });
+    btn(rowEl(el, "4.17"), "Use")!.click();
+    await flush();
+    expect(onRelaunch).not.toHaveBeenCalled();
+  });
+  it("shows the offline line and Retry refreshes", async () => {
+    const api = makeApi({}, { rows: [row("4.44", "active", { bundled: true })], offline: true });
+    const { el } = await mount(api);
+    expect(el.textContent).toContain("Couldn't reach the SDK server. Showing downloaded SDKs.");
+    expect(api.sdkList).toHaveBeenCalledTimes(1);
+    btn(el, "Retry")!.click();
+    await flush();
+    expect(api.sdkList).toHaveBeenCalledTimes(2);
+  });
+  it("Install from file opens a menu with archive and folder", async () => {
+    const api = makeApi();
+    const { el } = await mount(api);
+    btn(el, "Install from file")!.click();
+    const items = [...document.querySelectorAll<HTMLButtonElement>(".ui-menu__item")];
+    expect(items.map((i) => i.textContent)).toEqual(["Archive", "Folder"]);
+    items[1].click();
+    expect(api.sdkInstall).toHaveBeenCalledWith("folder");
+    document.body.replaceChildren();
+    const api2 = makeApi();
+    const { el: el2 } = await mount(api2);
+    btn(el2, "Install from file")!.click();
+    document.querySelectorAll<HTMLButtonElement>(".ui-menu__item")[0].click();
+    expect(api2.sdkInstall).toHaveBeenCalledWith("file");
+  });
+  it("survives an undefined list result", async () => {
+    const { el } = await mount(makeApi({ sdkList: (async () => undefined) as unknown as SdkListApi["sdkList"] }));
+    expect(el.querySelectorAll("[data-sdk]").length).toBe(0);
+  });
+});

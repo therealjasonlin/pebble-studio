@@ -159,4 +159,14 @@ describe("SettingsPane on the shared controls", () => {
     const bl = [...p.capturesEl.querySelectorAll(".settings-label-tail")].map((t) => t.firstChild!.textContent);
     expect(bl).toContain("keepalive");
   });
+
+  it("mounts the SDK list in place of the old upload and reset buttons", () => {
+    const p = make();
+    const labels = all(p).flatMap((r) => q<HTMLButtonElement>(r, "button")).map((b) => b.textContent?.trim());
+    expect(labels).toContain("Install from file");
+    for (const old of ["Upload archive", "Upload folder", "Reset to bundled", "Make full-featured"]) {
+      expect(labels).not.toContain(old);
+    }
+    expect(all(p).some((r) => r.querySelector(".sdk-list"))).toBe(true);
+  });
 });
