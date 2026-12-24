@@ -1458,6 +1458,22 @@ body {
   opacity: 0.35;
   cursor: default;
 }
+/* Reinstall (#17) — same icon-button look as the gear; sits between ⚙ and ×.
+   No margin-left:auto here (the gear already pushes the button group right). */
+.lib-reinstall {
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  color: var(--text-tertiary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.lib-reinstall:hover:not(:disabled) { color: var(--accent); background: var(--control-hover); }
+.lib-reinstall:disabled { opacity: 0.35; cursor: default; }
 
 /* Loaded-state header row */
 .lib-header {

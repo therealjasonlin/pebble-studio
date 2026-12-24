@@ -46,6 +46,8 @@ export class AppLibrary {
   /** True while a Clay config round-trip is running — all gears disabled
    * (prevents a second Setup overwriting pypkjs' pending config_callback). */
   private clayInFlight = false;
+  /** True while a ⟳ reinstall is running — all ⟳ buttons disabled. */
+  private reinstallInFlight = false;
   /** Monotonic token for refresh(): concurrent refreshes (the apps-changed event
    * fires on boot/relaunch/force-close/clear, plus direct drop/pick calls) race,
    * and whichever IPC pair resolves last would paint — letting pre-clear "loaded"
@@ -204,6 +206,27 @@ export class AppLibrary {
     }
   }
 
+  /** ⟳ handler: one reinstall at a time (all ⟳ disabled meanwhile). */
+  private async handleReinstall(pbwPath: string): Promise<void> {
+    if (this.reinstallInFlight) return; // double-click guard
+    this.reinstallInFlight = true;
+    this.setReinstallDisabled(true);
+    this.errorMsg.textContent = "";
+    try {
+      await this.installPath(pbwPath);
+    } finally {
+      this.reinstallInFlight = false;
+      this.setReinstallDisabled(false);
+    }
+    await this.refresh();
+  }
+
+  private setReinstallDisabled(disabled: boolean): void {
+    for (const btn of this.list.querySelectorAll<HTMLButtonElement>(".lib-reinstall")) {
+      btn.disabled = disabled;
+    }
+  }
+
   private async handleClear(): Promise<void> {
     this.clearBtn.disabled = true;
     this.errorMsg.textContent = "";
@@ -326,6 +349,18 @@ export class AppLibrary {
       gearBtn.disabled = this.clayInFlight || !this.live();
       gearBtn.addEventListener("click", () => void this.handleClayConfig(p));
       li.appendChild(gearBtn);
+
+      // Reinstall (#17): re-install from the stored path so a fresh build is
+      // picked up. Unlike the gear it stays enabled while not live — installPath
+      // then queues it for the next Launch, same as a drop.
+      const reinstallBtn = document.createElement("button");
+      reinstallBtn.className = "lib-reinstall";
+      reinstallBtn.type = "button";
+      reinstallBtn.textContent = "⟳";
+      reinstallBtn.title = `Reinstall ${basename(p)} from disk`;
+      reinstallBtn.disabled = this.reinstallInFlight;
+      reinstallBtn.addEventListener("click", () => void this.handleReinstall(p));
+      li.appendChild(reinstallBtn);
 
       const removeBtn = document.createElement("button");
       removeBtn.className = "lib-remove";
