@@ -399,11 +399,18 @@ export class AppLibrary {
       return;
     }
     this.removing.delete(e.path);
-    await this.refresh();
+    // A removed file can't be the foreground app; Undo restores Running via its install.
+    if (this.running === e.path) this.setRunning(null);
+    // The remove has happened: offer Undo whatever the repaint below does.
     showToast({
       message: `Removed ${name}`,
       action: { label: "Undo", run: () => void this.undoRemove(e.path, oldIndex) },
     });
+    try {
+      await this.refresh();
+    } catch (err) {
+      console.error("[lib] refresh after remove failed", err);
+    }
   }
 
   /** Undo a Remove: re-add at the old library index, flash the row, and install

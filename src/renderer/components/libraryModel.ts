@@ -49,8 +49,11 @@ export function libraryIndexForGroupMove(paths: string[], groupPaths: string[], 
   const rest = paths.filter((p) => p !== from);
   const peers = groupPaths.filter((p) => p !== from);
   if (peers.length === 0) return paths.indexOf(from);
+  const cur = groupPaths.indexOf(from);
   const k = Math.min(Math.max(toGroupIndex, 0), peers.length);
-  return k === 0 ? rest.indexOf(peers[0]) : rest.indexOf(peers[k - 1]) + 1;
+  if (k === cur) return paths.indexOf(from); // no-op drop: nothing moves
+  // Moving up: land just before the peer now at k. Moving down: just after the peer at k-1.
+  return k < cur ? rest.indexOf(peers[k]) : rest.indexOf(peers[k - 1]) + 1;
 }
 
 export interface MetaItem { text: string; tone?: "warn" }

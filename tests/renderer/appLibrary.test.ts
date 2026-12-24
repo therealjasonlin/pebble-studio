@@ -292,6 +292,51 @@ describe("AppLibrary remove and Undo", () => {
   });
 });
 
+describe("AppLibrary remove robustness", () => {
+  it("still offers Undo when the refresh after a remove fails", async () => {
+    const lib = mount();
+    await lib.refresh();
+    studio.libList.mockRejectedValue(new Error("ipc down"));
+    btn(lib, "Remove b").click();
+    await settle();
+    expect(studio.libRemove).toHaveBeenCalledWith(B);
+    expect(document.querySelector(".toast__msg")!.textContent).toBe("Removed b");
+    studio.libList.mockResolvedValue([EA, EB]);
+    document.querySelector<HTMLButtonElement>(".toast__act")!.click();
+    await settle();
+    expect(studio.libAdd).toHaveBeenCalledWith(B);
+    expect(studio.libMove).toHaveBeenCalledWith(B, 1);
+  });
+
+  it("removing the Running app clears Running; Undo while live restores it", async () => {
+    const lib = mount();
+    await lib.refresh();
+    reinstallButtons(lib)[0].click();
+    await settle();
+    expect(lib.runningPath).toBe(A);
+    studio.libList.mockResolvedValue([EB]);
+    btn(lib, "Remove a").click();
+    await settle();
+    expect(lib.runningPath).toBeNull();
+    studio.libList.mockResolvedValue([EA, EB]);
+    document.querySelector<HTMLButtonElement>(".toast__act")!.click();
+    await settle();
+    expect(studio.install).toHaveBeenLastCalledWith(A);
+    expect(lib.runningPath).toBe(A);
+  });
+
+  it("removing another app keeps Running", async () => {
+    const lib = mount();
+    await lib.refresh();
+    reinstallButtons(lib)[0].click();
+    await settle();
+    studio.libList.mockResolvedValue([EA]);
+    btn(lib, "Remove b").click();
+    await settle();
+    expect(lib.runningPath).toBe(A);
+  });
+});
+
 describe("AppLibrary filter", () => {
   it("filter is remembered", async () => {
     const F: LibraryEntry = { path: "C:\\x\\f.pbw", info: { ...INFO, uuid: "u-f", name: "f", kind: "face" } };

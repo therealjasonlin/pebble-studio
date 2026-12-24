@@ -33,6 +33,21 @@ describe("libraryModel", () => {
     expect(libraryIndexForGroupMove(paths, faces, "f3", 0)).toBe(0);   // → f3 f1 a1 f2 a2
     expect(libraryIndexForGroupMove(paths, faces, "f1", 2)).toBe(4);   // → a1 f2 a2 f3 f1
     expect(libraryIndexForGroupMove(paths, faces, "f1", 1)).toBe(2);   // → a1 f2 f1 a2 f3
+    // Apply LibraryStore.move's remove-then-insert semantics and check the whole order.
+    const apply = (from: string, k: number): string[] => {
+      const to = libraryIndexForGroupMove(paths, faces, from, k);
+      const next = paths.filter((p) => p !== from);
+      next.splice(to, 0, from);
+      return next;
+    };
+    // No-op drops leave everything (including interleaved apps) where it is.
+    expect(apply("f1", 0)).toEqual(["f1", "a1", "f2", "a2", "f3"]);
+    expect(apply("f3", 2)).toEqual(["f1", "a1", "f2", "a2", "f3"]);
+    expect(apply("f2", 1)).toEqual(["f1", "a1", "f2", "a2", "f3"]);
+    // Up across an interleaved app: anchors before the peer it lands on.
+    expect(apply("f3", 1)).toEqual(["f1", "a1", "f3", "f2", "a2"]);
+    // Down across an interleaved app: anchors after the peer it passes.
+    expect(apply("f2", 2)).toEqual(["f1", "a1", "a2", "f3", "f2"]);
   });
 
   it("meta: Running, then version, then a platform warning", () => {
