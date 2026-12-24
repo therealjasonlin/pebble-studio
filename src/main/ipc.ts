@@ -34,6 +34,9 @@ import type { PlatformId, ButtonId, ButtonAction } from "../shared/types.js";
 import type { SimEnvConfig } from "../shared/simEnv.js";
 import { isButtonId, isButtonAction, normalizeSimEnv } from "../shared/validate.js";
 import { LibraryStore } from "./library.js";
+import { PbwInfoCache } from "./pbwInfo.js";
+import { ThumbStore } from "./thumbs.js";
+import { listEntries } from "./libraryEntries.js";
 import { assertPbwExists } from "./pbwExists.js";
 import { installLibrary } from "./libraryInstall.js";
 
@@ -167,6 +170,9 @@ export function nextIndexedName(existingNames: string[], base: string, ext: stri
 
 export function registerIpc(getMainWindow: () => BrowserWindow | null = () => null): { shutdown: () => Promise<void> } {
   const library = new LibraryStore(path.join(app.getPath("userData"), "library.json"));
+  const pbwCache = new PbwInfoCache();
+  const thumbStore = new ThumbStore(path.join(app.getPath("userData"), "thumbs"));
+  const libraryEntries = () => listEntries(library.list(), pbwCache, thumbStore, currentPlatform ?? undefined);
   // Default capture target is the user's Downloads; settings:setCaptureDir can
   // repoint it. Resolved here (not at module load) so app paths are ready.
   captureDir = path.resolve(app.getPath("downloads"));
@@ -459,7 +465,18 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     library.add(pbwPath);
     return library.list();
   });
-  ipcMain.handle("lib:list", async () => library.list());
+  ipcMain.handle("lib:list", async () => libraryEntries());
+  ipcMain.handle("lib:move", async (e, p: unknown, toIndex: unknown) => {
+    assertMainSender(e);
+    if (typeof p !== "string" || typeof toIndex !== "number") throw new Error("invalid lib:move arguments");
+    library.move(p, toIndex); // unknown path / non-integer index are no-ops; index is clamped
+    return libraryEntries();
+  });
+  ipcMain.handle("thumb:save", async (e, uuid: unknown, png: unknown) => {
+    assertMainSender(e);
+    // ThumbStore validates the uuid (the only input to the file name), PNG magic and size.
+    await thumbStore.save(uuid as string, png as Uint8Array);
+  });
   ipcMain.handle("lib:remove", async (_e, p: string) => {
     library.remove(p);
     // Also drop it from the loaded set. There is no per-app uninstall command

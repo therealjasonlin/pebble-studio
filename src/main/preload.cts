@@ -32,6 +32,8 @@ const studio = {
     ipcRenderer.invoke("emu:screenshotFramebuffer", name),
   libAdd: (pbwPath: string) => ipcRenderer.invoke("lib:add", pbwPath),
   libList: () => ipcRenderer.invoke("lib:list"),
+  libMove: (path: string, toIndex: number) => ipcRenderer.invoke("lib:move", path, toIndex),
+  thumbSave: (uuid: string, png: Uint8Array) => ipcRenderer.invoke("thumb:save", uuid, png),
   libRemove: (p: string) => ipcRenderer.invoke("lib:remove", p),
   libInstallAll: () => ipcRenderer.invoke("lib:installAll"),
   loadedList: (): Promise<string[]> => ipcRenderer.invoke("loaded:list"),

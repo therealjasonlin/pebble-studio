@@ -43,4 +43,35 @@ describe("LibraryStore", () => {
     expect(errSpy).toHaveBeenCalled();
     errSpy.mockRestore();
   });
+
+  describe("move", () => {
+    const mk = (paths: string[]) => {
+      const dir = mkdtempSync(path.join(tmpdir(), "lib-"));
+      const file = path.join(dir, "library.json");
+      const s = new LibraryStore(file);
+      paths.forEach((p) => s.add(p));
+      return { s, reload: () => new LibraryStore(file) };
+    };
+    it("reorders and persists", () => {
+      const { s, reload } = mk(["a", "b", "c"]);
+      s.move("c", 0);
+      expect(s.list()).toEqual(["c", "a", "b"]);
+      expect(reload().list()).toEqual(["c", "a", "b"]);
+    });
+    it("clamps and ignores unknown paths", () => {
+      const { s } = mk(["a", "b"]);
+      s.move("a", 99);
+      expect(s.list()).toEqual(["b", "a"]);
+      s.move("a", -5);
+      expect(s.list()).toEqual(["a", "b"]);
+      s.move("zz", 0);
+      expect(s.list()).toEqual(["a", "b"]);
+    });
+    it("treats a non-integer index as a no-op", () => {
+      const { s } = mk(["a", "b"]);
+      s.move("a", NaN);
+      s.move("a", 0.5);
+      expect(s.list()).toEqual(["a", "b"]);
+    });
+  });
 });

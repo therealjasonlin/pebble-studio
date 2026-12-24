@@ -33,7 +33,7 @@ const errorText = (lib: AppLibrary) => lib.el.querySelector(".lib-error")!.textC
 beforeEach(() => {
   live = true;
   studio = {
-    libList: vi.fn().mockResolvedValue([A, B]),
+    libList: vi.fn().mockResolvedValue([{ path: A }, { path: B }]),
     loadedList: vi.fn().mockResolvedValue([A]),
     libAdd: vi.fn().mockResolvedValue([A, B]),
     install: vi.fn().mockResolvedValue(undefined),
