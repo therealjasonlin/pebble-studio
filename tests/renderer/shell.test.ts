@@ -18,7 +18,12 @@ let backlightAlways: ReturnType<typeof vi.fn>;
 
 function stubStudio(): void {
   backlightAlways = vi.fn(() => Promise.resolve());
-  const known: Record<string, unknown> = { getAppLogHistory: () => Promise.resolve([]), backlightAlways };
+  const known: Record<string, unknown> = {
+    getAppLogHistory: () => Promise.resolve([]),
+    backlightAlways,
+    start: vi.fn(() => Promise.resolve({ host: "localhost", port: 6080, wsPath: "/" })),
+    activateHealth: () => Promise.resolve({ ok: true, status: 0 }),
+  };
   (window as unknown as { studio: unknown }).studio = new Proxy(known, {
     get(target, name: string) {
       if (name in target) return target[name];
@@ -205,5 +210,28 @@ describe("shell", () => {
     r.select("settings");
     expect(ind.style.transform).toBe("translateY(414px)");
     expect(ind.style.transition).toBe("");
+  });
+
+  it("re-sends the always-on backlight each time the watch goes live (main clears it on stop)", async () => {
+    localStorage.setItem("pebble-studio:backlight-always", "true");
+    const view = new EmulatorView();
+    document.body.append(view.el);
+    await view.show("emery", { boot: true });
+    expect(view.isLive()).toBe(true);
+    expect(backlightAlways).toHaveBeenCalledTimes(1);
+    expect(backlightAlways).toHaveBeenLastCalledWith(true);
+    await view.forceClose();
+    await view.launch();
+    expect(view.isLive()).toBe(true);
+    expect(backlightAlways).toHaveBeenCalledTimes(2);
+    expect(backlightAlways).toHaveBeenLastCalledWith(true);
+  });
+
+  it("does not send the always-on backlight on boot when it is off", async () => {
+    const view = new EmulatorView();
+    document.body.append(view.el);
+    await view.show("emery", { boot: true });
+    expect(view.isLive()).toBe(true);
+    expect(backlightAlways).not.toHaveBeenCalled();
   });
 });

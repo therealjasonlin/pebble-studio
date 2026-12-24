@@ -45,21 +45,8 @@ const AUTO_RELAUNCH_KEY = "pebble-studio:auto-relaunch";
 const EMU_LOGS_KEY = "pebble-studio:emu-logs";
 const EMU_LOGS_EVENT = "pebble-studio:emu-logs-changed";
 const EMU_LOGS_CAP = 2000; // mirror the main-side AppLogStream cap
-/** The two ways a one-shot backlight wake can be sent (kept for the tested helper below;
- *  since v3.2 the toolbar Backlight is the always-on toggle, see backlightPref.ts). */
-export type BacklightActivation = "shake" | "back";
-
 /** Emulator lifecycle state for the live preview. */
 export type EmuState = "stopped" | "booting" | "live" | "stopping" | "unresponsive";
-
-/**
- * Map the persisted backlight-activation setting to a concrete action. Only the
- * exact string "shake" selects the motion nudge; everything else (null, unknown,
- * legacy values) falls back to the safe default "back". Pure + unit-tested.
- */
-export function backlightActivationFromSetting(raw: string | null): BacklightActivation {
-  return raw === "shake" ? "shake" : "back";
-}
 
 /**
  * Decide whether reconnectAfterClear should actually rewire the VNC canvas.
@@ -1533,6 +1520,7 @@ export class EmulatorView {
     if (gen !== this.bootGen) return;
 
     this.state = "live";
+    this.reapplyBacklight();
     this.clearLaunchAttn(); // E: success clears the failure highlight
     this.status.textContent = ""; // the caption dot says Running
     this.status.classList.remove("emu-status--dead");
@@ -1729,6 +1717,13 @@ export class EmulatorView {
     window.dispatchEvent(new Event("pebble-studio:apps-changed"));
   }
 
+  /** Main's backlight controller clears always-on on every teardown (stop, relaunch,
+   *  bridge recovery, weather reboot), so re-send the saved toggle each time the
+   *  watch goes live. Nothing is sent while it is off. */
+  private reapplyBacklight(): void {
+    if (loadBacklightAlways()) void window.studio.backlightAlways(true).catch(() => {});
+  }
+
   /** Disconnect VNC without stopping the backend. */
   private disconnectVnc(): void {
     if (this.vnc) {
@@ -1876,6 +1871,7 @@ export class EmulatorView {
     const info = getPlatform(platformId);
     this.disconnectVnc();
     this.state = "live";
+    this.reapplyBacklight();
     this.status.textContent = ""; // the caption dot says Running
     this.status.classList.remove("emu-status--dead");
     this.status.classList.add("emu-status--live");
