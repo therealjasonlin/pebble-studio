@@ -1,22 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <defs>
-    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a6e4ff"/><stop offset="1" stop-color="#46c4ff"/></linearGradient>
-    <linearGradient id="case" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2d32"/><stop offset="1" stop-color="#191b1e"/></linearGradient>
-    <linearGradient id="nub" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5a5f66"/><stop offset="1" stop-color="#3c4046"/></linearGradient>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a444f"/><stop offset="1" stop-color="#222a31"/></linearGradient>
-    <filter id="sh" x="-25%" y="-25%" width="150%" height="150%"><feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#000" flood-opacity="0.55"/></filter>
-  </defs>
-  <rect x="0" y="0" width="256" height="256" rx="52" fill="url(#tile)"/>
-  <g filter="url(#sh)">
-    <rect x="86" y="20" width="84" height="40" rx="14" fill="#565f67"/>
-    <rect x="86" y="196" width="84" height="40" rx="14" fill="#565f67"/>
-    <rect x="196" y="71" width="12" height="14" rx="3" fill="url(#nub)"/>
-    <rect x="196" y="121" width="12" height="14" rx="3" fill="url(#nub)"/>
-    <rect x="196" y="171" width="12" height="14" rx="3" fill="url(#nub)"/>
-    <rect x="48" y="71" width="12" height="14" rx="3" fill="url(#nub)"/>
-    <rect x="53" y="43" width="150" height="170" rx="16" fill="url(#case)" stroke="#0d0e10" stroke-width="1"/>
-    <rect x="54" y="44" width="148" height="168" rx="15" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="1"/>
-    <rect x="64" y="54" width="128" height="148" rx="7" fill="#0a0a0a"/>
-    <rect x="70" y="62" width="116" height="132" rx="0" fill="url(#screen)"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" aria-hidden="true">
+<defs>
+<linearGradient id="lgt" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#30353B"/><stop offset="1" stop-color="#15171A"/></linearGradient>
+<linearGradient id="lgf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#EEF0F2"/><stop offset="0.55" stop-color="#9AA0A6"/><stop offset="1" stop-color="#D9DDE0"/></linearGradient>
+<linearGradient id="lgs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0055AA"/><stop offset="1" stop-color="#00AAFF"/></linearGradient>
+<clipPath id="lgc"><rect width="256" height="256" rx="56"/></clipPath>
+<clipPath id="lgsc"><path d="M16 0H184Q200 0 200 16V212Q200 228 184 228H16Q0 228 0 212V16Q0 0 16 0Z"/></clipPath>
+</defs>
+<g clip-path="url(#lgc)"><rect width="256" height="256" rx="56" fill="url(#lgt)"/>
+<g transform="translate(128 126) scale(0.54) translate(-100 -110.5)">
+<rect x="18" y="-420" width="164" height="440" rx="14" fill="#101214"/><rect x="18" y="253" width="164" height="440" rx="14" fill="#101214"/>
+<rect x="-35" y="15" width="14" height="61" rx="4" fill="#C3C7CB"/>
+<rect x="221" y="15" width="14" height="61" rx="4" fill="#C3C7CB"/><rect x="221" y="85" width="14" height="60" rx="4" fill="#C3C7CB"/><rect x="221" y="152" width="14" height="58" rx="4" fill="#C3C7CB"/>
+<path d="M-25.0 -19.0Q-25 -26 -21.7 -32.2L-14.3 -45.8Q-11 -52 -4.0 -52.0L11.0 -52.0Q14 -52 14.0 -49.0L14.0 -42.0Q14 -39 17.0 -39.0L183.0 -39.0Q186 -39 186.0 -42.0L186.0 -49.0Q186 -52 189.0 -52.0L204.0 -52.0Q211 -52 214.3 -45.8L221.7 -32.2Q225 -26 225.0 -19.0L225.0 240.0Q225 247 221.7 253.2L214.3 266.8Q211 273 204.0 273.0L189.0 273.0Q186 273 186.0 270.0L186.0 262.0Q186 259 183.0 259.0L17.0 259.0Q14 259 14.0 262.0L14.0 270.0Q14 273 11.0 273.0L-4.0 273.0Q-11 273 -14.3 266.8L-21.7 253.2Q-25 247 -25.0 240.0Z" fill="#1EA7E4"/>
+<g transform="translate(100 110) scale(0.965 0.98) translate(-100 -110)"><path d="M-25.0 -19.0Q-25 -26 -21.7 -32.2L-14.3 -45.8Q-11 -52 -4.0 -52.0L11.0 -52.0Q14 -52 14.0 -49.0L14.0 -42.0Q14 -39 17.0 -39.0L183.0 -39.0Q186 -39 186.0 -42.0L186.0 -49.0Q186 -52 189.0 -52.0L204.0 -52.0Q211 -52 214.3 -45.8L221.7 -32.2Q225 -26 225.0 -19.0L225.0 240.0Q225 247 221.7 253.2L214.3 266.8Q211 273 204.0 273.0L189.0 273.0Q186 273 186.0 270.0L186.0 262.0Q186 259 183.0 259.0L17.0 259.0Q14 259 14.0 262.0L14.0 270.0Q14 273 11.0 273.0L-4.0 273.0Q-11 273 -14.3 266.8L-21.7 253.2Q-25 247 -25.0 240.0Z" fill="url(#lgf)"/></g>
+<path d="M20 -22H180Q210 -22 210 8V218Q210 248 180 248H20Q-10 248 -10 218V8Q-10 -22 20 -22Z" fill="#E4E7EA"/>
+<path d="M17 -12H183Q205 -12 205 10V216Q205 238 183 238H17Q-5 238 -5 216V10Q-5 -12 17 -12Z" fill="#08090A"/>
+<g clip-path="url(#lgsc)"><rect width="200" height="228" fill="url(#lgs)"/><path d="M100 122 L100 50" stroke="#FFFFFF" stroke-width="15" stroke-linecap="round"/><path d="M100 122 L152 152" stroke="#55FFAA" stroke-width="15" stroke-linecap="round"/><circle cx="100" cy="122" r="13" fill="#FFFFFF"/></g>
+</g></g>
+<rect x="0.75" y="0.75" width="254.5" height="254.5" rx="55.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.07" stroke-width="1.5"/>
 </svg>

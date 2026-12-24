@@ -182,16 +182,14 @@ body {
 }
 
 .brand-mark {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-control);
-  background: linear-gradient(160deg, var(--accent-hover), var(--accent));
-  color: var(--accent-fg);
-  font-weight: 700;
-  font-size: 16px;
-  box-shadow: var(--elev-1);
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+.logo-mark {
+  display: inline-flex;
+  line-height: 0;
 }
 
 .brand-name {

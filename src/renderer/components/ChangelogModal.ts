@@ -1,4 +1,5 @@
 import { CHANGELOG, type ChangelogEntry } from "../../shared/changelog.js";
+import { logoMark } from "../ui/logo.js";
 
 /** Pure: flatten changelog entries into render-ready sections (testable). */
 export function renderChangelogSections(
@@ -42,7 +43,7 @@ export class ChangelogModal {
     overlay.innerHTML = `
       <div class="cl-card" role="dialog" aria-modal="true" aria-label="What's New">
         <div class="cl-head">
-          <span class="brand-mark" aria-hidden="true">P</span>
+          <span class="brand-mark" aria-hidden="true"></span>
           <div class="cl-title">
             <div class="type-body-strong">Pebble Studio</div>
             <div class="cl-version">v${escapeHtml(v)}</div>
@@ -52,6 +53,7 @@ export class ChangelogModal {
         </div>
         <div class="cl-body"></div>
       </div>`;
+    overlay.querySelector(".brand-mark")!.append(logoMark(22));
     const body = overlay.querySelector(".cl-body")!;
     for (const s of renderChangelogSections(CHANGELOG)) {
       const sec = document.createElement("div");

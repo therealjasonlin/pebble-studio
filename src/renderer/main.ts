@@ -7,6 +7,7 @@ import { CaptureBar } from "./components/CaptureBar.js";
 import { NavRail } from "./components/NavRail.js";
 import { SettingsPane } from "./components/SettingsPane.js";
 import type { PlatformId } from "../shared/types.js";
+import { logoMark } from "./ui/logo.js";
 import { getPlatform, PLATFORMS } from "../main/backend/emulatorRegistry.js";
 import { detectHostTimezone, type TimeConfig } from "../main/backend/timeController.js";
 
@@ -109,7 +110,7 @@ app.innerHTML = `
   <div class="app-shell">
     <header class="cmdbar">
       <div class="cmdbar-brand">
-        <span class="brand-mark" aria-hidden="true">P</span>
+        <span class="brand-mark" aria-hidden="true"></span>
         <span class="brand-name type-body-strong">Pebble Studio</span>
         <span class="backend-pill" id="backend-pill" title="Active backend">
           <span class="backend-dot"></span><span id="backend-kind">…</span>
@@ -130,6 +131,7 @@ app.innerHTML = `
     </div>
   </div>
 `;
+document.querySelector(".brand-mark")!.append(logoMark(22));
 
 // Startup watch = an explicit, persistent preference (Settings → "Startup watch"),
 // decoupled from the active watch: switching watches via the top combo no longer
