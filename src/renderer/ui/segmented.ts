@@ -68,6 +68,12 @@ export function segmented<T extends string>(opts: {
   });
 
   paint();
+  // The element is detached at construction (offsets are 0), so re-measure once it is laid out and on every resize.
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => paint());
+    ro.observe(el);
+    radios.forEach((r) => ro.observe(r));
+  }
 
   return {
     el,

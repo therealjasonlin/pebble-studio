@@ -51,4 +51,32 @@ describe("segmented", () => {
     expect(radios()[1].getAttribute("aria-checked")).toBe("true");
     expect(on).not.toHaveBeenCalled();
   });
+  it("measures the indicator from the checked radio, and re-measures when resized", () => {
+    let cb: () => void = () => {};
+    const observed: Element[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(f: () => void) { cb = f; }
+      observe(e: Element) { observed.push(e); }
+      disconnect() {}
+    });
+    try {
+      const { s, radios } = make();
+      const ind = s.el.querySelector<HTMLElement>(".ui-seg__ind")!;
+      expect(observed).toContain(s.el);
+      const dims = [[0, 40], [40, 90], [130, 50]];
+      radios().forEach((r, i) => {
+        Object.defineProperty(r, "offsetLeft", { value: dims[i][0], configurable: true });
+        Object.defineProperty(r, "offsetWidth", { value: dims[i][1], configurable: true });
+      });
+      cb(); // observer fires once attached/laid out
+      expect(ind.style.width).toBe("40px");
+      expect(ind.style.transform).toBe("translateX(0px)");
+      s.set("face");
+      expect(ind.style.width).toBe("90px");
+      expect(ind.style.transform).toBe("translateX(40px)");
+      radios()[2].click();
+      expect(ind.style.width).toBe("50px");
+      expect(ind.style.transform).toBe("translateX(130px)");
+    } finally { vi.unstubAllGlobals(); }
+  });
 });
