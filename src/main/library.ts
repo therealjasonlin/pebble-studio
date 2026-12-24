@@ -30,6 +30,19 @@ export class LibraryStore {
     }
   }
 
+  /** Move `pbwPath` to `toIndex` (clamped to the list). Unknown path or non-integer index: no-op. */
+  move(pbwPath: string, toIndex: number): void {
+    const from = this.entries.indexOf(pbwPath);
+    if (from < 0 || !Number.isInteger(toIndex)) return;
+    const to = Math.min(Math.max(toIndex, 0), this.entries.length - 1);
+    if (to === from) return;
+    const prev = this.entries;
+    const next = prev.filter((e) => e !== pbwPath);
+    next.splice(to, 0, pbwPath);
+    this.entries = next;
+    this.save(prev);
+  }
+
   list(): string[] {
     return [...this.entries];
   }

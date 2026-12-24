@@ -300,13 +300,14 @@ export class AppLibrary {
 
   async refresh(): Promise<void> {
     const seq = ++this.refreshSeq;
-    const [entries, loadedPaths] = await Promise.all([
+    const [libEntries, loadedPaths] = await Promise.all([
       window.studio.libList(),
       window.studio.loadedList(),
     ]);
     // A newer refresh started while our IPC was in flight — let it own the paint
     // so a stale (pre-clear) snapshot can't clobber the current one.
     if (seq !== this.refreshSeq) return;
+    const entries = libEntries.map((e) => e.path);
     const loadedSet = new Set(loadedPaths);
 
     // Update header. Count ONLY apps that are both in the library AND loaded, so

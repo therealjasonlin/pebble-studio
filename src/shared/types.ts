@@ -19,6 +19,14 @@ export interface UpscaleOptions {
   factor: 1 | 2 | 4 | 8;
 }
 
+export interface LibraryEntry {
+  path: string;
+  info?: PbwInfo;
+  /** data: URL of a saved watchface thumbnail. */
+  thumb?: string;
+  error?: string;
+}
+
 export interface PbwInfo {
   uuid: string;
   name: string;
