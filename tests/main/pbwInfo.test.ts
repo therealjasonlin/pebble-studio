@@ -176,10 +176,10 @@ describe("readPbwInfo", () => {
     await expect(readPbwInfo(f)).rejects.toBeInstanceOf(PbwReadError);
   });
 
-  it("never inflates an entry whose declared size understates its real size past the cap", async () => {
-    const big = new Uint8Array(9 * 1024 * 1024).fill(0x20);
-    big.set(strToU8("{}"));
-    const z = zipSync({ "appinfo.json": big }, { level: 9 });
+  it("bounds inflation while decompressing a zip bomb with a lying declared size", async () => {
+    const bomb = new Uint8Array(300 * 1024 * 1024); // zeros: a few hundred KB zipped
+    const z = zipSync({ "appinfo.json": bomb }, { level: 9 });
+    expect(z.length).toBeLessThan(1024 * 1024);
     const dv = new DataView(z.buffer, z.byteOffset, z.byteLength);
     for (let i = 0; i + 4 <= z.length; i++) {
       const sig = dv.getUint32(i, true);
@@ -187,9 +187,12 @@ describe("readPbwInfo", () => {
       else if (sig === 0x02014b50) dv.setUint32(i + 24, 10, true);
     }
     const f = await writeRaw("lie.pbw", z);
+    global.gc?.();
     const before = process.memoryUsage().rss;
+    const t0 = performance.now();
     await expect(readPbwInfo(f)).rejects.toBeInstanceOf(PbwReadError);
-    expect(process.memoryUsage().rss - before).toBeLessThan(32 * 1024 * 1024);
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(process.memoryUsage().rss - before).toBeLessThan(64 * 1024 * 1024);
   });
 });
 
@@ -211,6 +214,10 @@ describe("readPbpackResource", () => {
 });
 
 describe("PbwInfoCache", () => {
+  it("maps a missing file to PbwReadError", async () => {
+    await expect(new PbwInfoCache().get(path.join(dir, "nope.pbw"))).rejects.toBeInstanceOf(PbwReadError);
+  });
+
   it("returns the same object until mtime changes", async () => {
     const f = await writePbw({ "appinfo.json": appinfo() });
     const read = vi.fn(readPbwInfo);

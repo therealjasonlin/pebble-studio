@@ -25,6 +25,7 @@
     "@types/pngjs": "^6.0.5",
     "electron": "^33.0.0",
     "electron-builder": "^25.0.0",
+    "fflate": "^0.8.4",
     "jsdom": "^29.1.1",
     "png-to-ico": "^3.0.1",
     "resedit": "^3.0.2",
@@ -34,7 +35,6 @@
   },
   "dependencies": {
     "@novnc/novnc": "^1.5.0",
-    "fflate": "^0.8.4",
     "gif.js": "^0.2.0",
     "pngjs": "^7.0.0"
   }

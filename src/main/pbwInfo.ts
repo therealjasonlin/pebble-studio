@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Inflate } from "fflate";
+import * as zlib from "node:zlib";
 import type { PbwInfo, PlatformId } from "../shared/types.js";
 
 export const PBW_MAX_BYTES = 64 * 1024 * 1024;
@@ -70,26 +70,15 @@ function readEntry(buf: Buffer, e: ZipEntry): Uint8Array {
     return new Uint8Array(raw);
   }
   if (e.method !== 8) throw new PbwReadError("unsupported zip compression");
-  const chunks: Uint8Array[] = [];
-  let total = 0;
   try {
-    const inf = new Inflate((chunk) => {
-      total += chunk.length;
-      if (total > PBW_ENTRY_MAX_BYTES) throw new PbwReadError(`${e.name}: entry too large`);
-      chunks.push(chunk);
-    });
-    inf.push(raw, true);
+    // maxOutputLength makes zlib stop and throw as soon as the cap is exceeded.
+    return new Uint8Array(zlib.inflateRawSync(raw, { maxOutputLength: PBW_ENTRY_MAX_BYTES }));
   } catch (err) {
-    if (err instanceof PbwReadError) throw err;
+    if ((err as NodeJS.ErrnoException)?.code === "ERR_BUFFER_TOO_LARGE") {
+      throw new PbwReadError(`${e.name}: entry too large`);
+    }
     throw new PbwReadError("corrupt zip entry");
   }
-  const out = new Uint8Array(total);
-  let o = 0;
-  for (const c of chunks) {
-    out.set(c, o);
-    o += c.length;
-  }
-  return out;
 }
 
 export function readPbpackResource(pack: Uint8Array, resourceId: number): Uint8Array | null {
@@ -183,7 +172,12 @@ export class PbwInfoCache {
   constructor(private read: typeof readPbwInfo = readPbwInfo) {}
 
   async get(file: string, platform?: PlatformId): Promise<PbwInfo> {
-    const st = await fs.promises.stat(file);
+    let st: fs.Stats;
+    try {
+      st = await fs.promises.stat(file);
+    } catch {
+      throw new PbwReadError("cannot read file");
+    }
     const key = `${file}\0${st.mtimeMs}\0${st.size}\0${platform ?? ""}`;
     const hit = this.cache.get(key);
     if (hit) return hit;
