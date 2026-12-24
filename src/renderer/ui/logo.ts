@@ -1,49 +1,7 @@
 // Steel and sky logo: the Time 2 case on a graphite tile, hands on a sky screen.
 // Static trusted markup only (no user data).
 
-const roundRect = (x: number, y: number, w: number, h: number, r: number): string =>
-  `M${x + r} ${y}H${x + w - r}Q${x + w} ${y} ${x + w} ${y + r}V${y + h - r}Q${x + w} ${y + h} ${x + w - r} ${y + h}H${x + r}Q${x} ${y + h} ${x} ${y + h - r}V${y + r}Q${x} ${y} ${x + r} ${y}Z`;
-
-type Pt = [number, number, number?];
-
-/** Rounded polygon: each corner gets its own radius. */
-function roundPoly(pts: Pt[]): string {
-  const n = pts.length;
-  const P = (i: number): Pt => pts[(i + n) % n];
-  let d = "";
-  for (let i = 0; i < n; i++) {
-    const [x, y, r = 0] = P(i);
-    const [px, py] = P(i - 1);
-    const [nx, ny] = P(i + 1);
-    const l1 = Math.hypot(px - x, py - y);
-    const l2 = Math.hypot(nx - x, ny - y);
-    const r1 = Math.min(r, l1 / 2);
-    const r2 = Math.min(r, l2 / 2);
-    const ax = x + ((px - x) / l1) * r1;
-    const ay = y + ((py - y) / l1) * r1;
-    const bx = x + ((nx - x) / l2) * r2;
-    const by = y + ((ny - y) / l2) * r2;
-    d += `${i ? "L" : "M"}${ax.toFixed(1)} ${ay.toFixed(1)}Q${x} ${y} ${bx.toFixed(1)} ${by.toFixed(1)}`;
-  }
-  return d + "Z";
-}
-
-interface HCaseOpts {
-  L: number; R: number; T: number; B: number; nL: number; nR: number;
-  dt: number; db: number; r: number; rh?: number; rn?: number; ch?: number; cv?: number;
-}
-
-/** H-shaped case: corner horns rise past the top/bottom edge; the strap sits between them. */
-function hCase({ L, R, T, B, nL, nR, dt, db, r, rh = 3, rn = 4, ch = 0, cv = 0 }: HCaseOpts): string {
-  const tl: Pt[] = ch ? [[L, T + cv, r], [L + ch, T, r]] : [[L, T, r]];
-  const tr: Pt[] = ch ? [[R - ch, T, r], [R, T + cv, r]] : [[R, T, r]];
-  const br: Pt[] = ch ? [[R, B - cv, r], [R - ch, B, r]] : [[R, B, r]];
-  const bl: Pt[] = ch ? [[L + ch, B, r], [L, B - cv, r]] : [[L, B, r]];
-  return roundPoly([
-    ...tl, [nL, T, rh], [nL, T + dt, rn], [nR, T + dt, rn], [nR, T, rh], ...tr,
-    ...br, [nR, B, rh], [nR, B - db, rn], [nL, B - db, rn], [nL, B, rh], ...bl,
-  ]);
-}
+import { hCase, roundRect } from "../chrome/frames";
 
 const TIME2 = hCase({ L: -25, R: 225, T: -52, B: 273, nL: 14, nR: 186, dt: 13, db: 14, r: 7, rh: 3, rn: 3, ch: 14, cv: 26 });
 
