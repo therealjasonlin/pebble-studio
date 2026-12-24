@@ -7,7 +7,8 @@ import { downloadSdk, sweepDownloadTmp, cancelInFlightDownload, isDownloadInFlig
 
 const DETAIL_URL = "https://sdk.repebble.com/v1/files/sdk-core/4.33.1?channel=";
 const ARCHIVE_URL = "https://sdk.repebble.com/sdk-core-4.33.1.tar.bz2";
-const detailBody = (url = ARCHIVE_URL) => [new TextEncoder().encode(JSON.stringify({ url, requirements: [] }))];
+let detailReqs: string[] = [];
+const detailBody = (url = ARCHIVE_URL) => [new TextEncoder().encode(JSON.stringify({ url, requirements: detailReqs }))];
 
 async function* chunks(parts: Uint8Array[]) { for (const p of parts) yield p; }
 const bytes = (n: number) => new Uint8Array(n).fill(7);
@@ -48,6 +49,15 @@ describe("downloadSdk", () => {
     expect(get.urls).toEqual([DETAIL_URL, ARCHIVE_URL]);
     await noTmpLeft();
     expect(isDownloadInFlight()).toBe(false);
+  });
+
+  it("rejects an SDK whose requirements need a newer pebble-tool, without fetching the archive", async () => {
+    detailReqs = ["pebble-tool>=99.0"];
+    try {
+      const get = fakeGet({});
+      await expect(downloadSdk("4.33.1", base(get)).promise).rejects.toThrow(/newer/i);
+      expect(get.urls).toEqual([DETAIL_URL]);
+    } finally { detailReqs = []; }
   });
 
   it("rejects redirects", async () => {

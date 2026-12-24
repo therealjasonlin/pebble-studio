@@ -23,9 +23,9 @@ import { defaultCtx, pebblePyExe } from "./backend/winRuntime.js";
 import { deployWinHelpers } from "./backend/winHelpers.js";
 import { makeLanguageController, type LanguageController, type PackRef, type Selection } from "./backend/languageController.js";
 import { makeLangHandlers, kickLangReassert } from "./langIpc.js";
-import { ensureWinSdkProvisioned, pickSdkVersion, realProvisionFs } from "./backend/winSdkProvision.js";
-import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherToActiveSdk, revertFullLauncherOnActiveSdk, importSdkCore, listLocalSdks, useSdk, removeSdk } from "./backend/sdkController.js";
-import { mergeSdkRows, parseSdkIndex, type SdkListResult } from "./backend/sdkCatalog.js";
+import { ensureWinSdkProvisioned, pickSdkVersion, realProvisionFs, readActiveSdkOverride } from "./backend/winSdkProvision.js";
+import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherToActiveSdk, revertFullLauncherOnActiveSdk, importSdkCore, listLocalSdks, useSdk, removeSdk, reapplyOverlayIfStale } from "./backend/sdkController.js";
+import { mergeSdkRows, parseSdkIndex, classifyRemoteRow, BUNDLED_PEBBLE_TOOL_VERSION, type SdkListResult, type SdkRow } from "./backend/sdkCatalog.js";
 import { downloadSdk, cancelInFlightDownload, isDownloadInFlight, sweepDownloadTmp } from "./backend/sdkDownload.js";
 import { electronHttpGet } from "./backend/sdkHttp.js";
 import { pebbleDataDir, sdkBundleRoot } from "./backend/winRuntime.js";
@@ -567,6 +567,17 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     if (process.platform === "win32" && kind === "windows-native") {
       try {
         const ctx = await defaultCtx();
+        // An upgrading user's active override may carry an older full-launcher
+        // overlay; provisioning skips the firmware refresh under an override, so
+        // refresh it here, before provisioning or any pre-boot.
+        try {
+          const activeVer = await readActiveSdkOverride(realProvisionFs(), path.win32.join(pebbleDataDir(ctx), "pebble-sdk"));
+          if (activeVer && (await reapplyOverlayIfStale(ctx, activeVer, (m) => console.log(`[sdk] ${m}`)))) {
+            console.log(`[sdk] re-applied the full-launcher overlay to active SDK ${activeVer}`);
+          }
+        } catch (err) {
+          console.warn(`[sdk] overlay re-apply skipped: ${String(err)}`);
+        }
         const res = await ensureWinSdkProvisioned(ctx, {
           onProgress: (msg) => {
             console.log(`[provision] ${msg}`);
@@ -1058,32 +1069,47 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     (!app.isPackaged && process.env.PEBBLE_STUDIO_SDK_INDEX_URL) || SDK_INDEX_URL;
   const buildSdkList = async (): Promise<SdkListResult> => {
     const ctx = await defaultCtx();
-    let remote: string[] | null = null;
-    try {
-      const ac = new AbortController();
-      const timer = setTimeout(() => ac.abort(), 6000);
-      try {
-        const res = await electronHttpGet(sdkIndexUrl(), ac.signal);
-        if (res.status !== 200) throw new Error(`index ${res.status}`);
-        const parts: Buffer[] = [];
-        let n = 0;
-        for await (const c of res.body) {
-          n += c.byteLength;
-          if (n > 1024 * 1024) throw new Error("index too large");
-          parts.push(Buffer.from(c));
-        }
-        remote = parseSdkIndex(JSON.parse(Buffer.concat(parts).toString("utf8")));
-      } finally {
-        clearTimeout(timer);
-      }
-    } catch (err) {
-      console.warn(`[sdk] index fetch failed: ${String(err)}`);
-      remote = null;
-    }
     const info = await currentSdkInfo(ctx);
     const local = await listLocalSdks(ctx);
+    const localSet = new Set(local.map((l) => l.version));
     const bundled = pickSdkVersion(await realProvisionFs().list(path.win32.join(sdkBundleRoot(ctx), "SDKs"))) ?? "";
-    return { rows: mergeSdkRows({ remote, local, bundled, active: info.version }), offline: remote === null };
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 6000); // one budget for index + details
+    let remote: string[] | null = null;
+    const classified = new Map<string, SdkRow>();
+    const readJson = async (url: string, max: number): Promise<unknown> => {
+      const res = await electronHttpGet(url, ac.signal);
+      if (res.status !== 200) throw new Error(`${url} -> ${res.status}`);
+      const parts: Buffer[] = [];
+      let n = 0;
+      for await (const c of res.body) {
+        n += c.byteLength;
+        if (n > max) throw new Error("response too large");
+        parts.push(Buffer.from(c));
+      }
+      return JSON.parse(Buffer.concat(parts).toString("utf8"));
+    };
+    try {
+      remote = parseSdkIndex(await readJson(sdkIndexUrl(), 1024 * 1024));
+    } catch (err) {
+      console.warn(`[sdk] index fetch failed: ${String(err)}`);
+    }
+    if (remote) {
+      const queue = remote.filter((v) => !localSet.has(v));
+      const detailBase = sdkIndexUrl().replace(/\?.*$/, "");
+      const worker = async (): Promise<void> => {
+        for (let v = queue.shift(); v !== undefined; v = queue.shift()) {
+          let detail: unknown | null = null;
+          try { detail = await readJson(`${detailBase}/${v}?channel=`, 1024 * 1024); } catch { detail = null; }
+          classified.set(v, classifyRemoteRow(v, detail, BUNDLED_PEBBLE_TOOL_VERSION));
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
+    }
+    clearTimeout(timer);
+    const rows = mergeSdkRows({ remote, local, bundled, active: info.version }).map((r) =>
+      r.state === "remote" ? (classified.get(r.version) ?? r) : r);
+    return { rows, offline: remote === null };
   };
   ipcMain.handle("sdk:list", async () => buildSdkList());
   ipcMain.handle("sdk:download", async (e, version: string) => {

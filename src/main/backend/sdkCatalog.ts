@@ -83,3 +83,13 @@ export function mergeSdkRows(opts: {
     };
   });
 }
+
+/** Row for a remote (not downloaded) version, from its detail JSON (null = fetch failed). */
+export function classifyRemoteRow(version: string, detailJson: unknown | null, toolVersion: string): SdkRow {
+  const base = { version, bundled: false, fullLauncher: false };
+  const detail = detailJson === null ? null : parseSdkDetail(detailJson);
+  if (!detail) return { ...base, state: "unavailable", error: "This SDK's details couldn't be read." };
+  if (!isAllowedSdkUrl(detail.url)) return { ...base, state: "unavailable", error: "This SDK's download address is not allowed." };
+  if (!meetsToolRequirement(detail.requirements, toolVersion)) return { ...base, state: "needs-newer" };
+  return { ...base, state: "remote" };
+}

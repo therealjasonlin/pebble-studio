@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  compareSdkVersions, parseSdkIndex, parseSdkDetail, isAllowedSdkUrl,
+  classifyRemoteRow, compareSdkVersions, parseSdkIndex, parseSdkDetail, isAllowedSdkUrl,
   meetsToolRequirement, mergeSdkRows, BUNDLED_PEBBLE_TOOL_VERSION,
 } from "../../src/main/backend/sdkCatalog";
 
@@ -85,5 +85,22 @@ describe("mergeSdkRows", () => {
   it("keeps an active version missing from both lists", () => {
     const rows = mergeSdkRows({ remote: ["4.44"], local: [], bundled: "4.44", active: "4.9.169" });
     expect(rows.map((r) => [r.version, r.state])).toEqual([["4.44", "remote"], ["4.9.169", "active"]]);
+  });
+});
+
+describe("classifyRemoteRow", () => {
+  const ok = { url: "https://sdk.repebble.com/a.tar.bz2", requirements: ["pebble-tool>=5.0"] };
+  it("remote when the detail is fine and requirements are met", () => {
+    expect(classifyRemoteRow("4.40", ok, "5.5.1")).toEqual({ version: "4.40", state: "remote", bundled: false, fullLauncher: false });
+  });
+  it("needs-newer when pebble-tool is too old", () => {
+    expect(classifyRemoteRow("4.50", { ...ok, requirements: ["pebble-tool>=9.0"] }, "5.5.1").state).toBe("needs-newer");
+  });
+  it("unavailable with an error for null detail, bad detail or a disallowed url", () => {
+    for (const d of [null, {}, { url: "https://evil.example.com/a" }]) {
+      const r = classifyRemoteRow("4.41", d, "5.5.1");
+      expect(r.state).toBe("unavailable");
+      expect(r.error).toBeTruthy();
+    }
   });
 });

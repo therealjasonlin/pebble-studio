@@ -8,7 +8,7 @@ import { createWriteStream } from "node:fs";
 import { mkdir, readdir, rm, statfs } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
-import { isAllowedSdkUrl, parseSdkDetail } from "./sdkCatalog.js";
+import { isAllowedSdkUrl, parseSdkDetail, meetsToolRequirement, BUNDLED_PEBBLE_TOOL_VERSION } from "./sdkCatalog.js";
 
 export const SDK_DOWNLOAD_MAX_BYTES = 200 * 1024 * 1024;
 /** Free space to keep clear on top of the archive (extract + copy roughly triples it). */
@@ -88,6 +88,7 @@ export function downloadSdk(version: string, deps: SdkDownloadDeps): { promise: 
     const detail = parseSdkDetail(json);
     if (!detail) throw new Error(`SDK ${version} is unavailable (no download).`);
     if (!isAllowedSdkUrl(detail.url)) throw new Error("The SDK download address is not allowed.");
+    if (!meetsToolRequirement(detail.requirements, BUNDLED_PEBBLE_TOOL_VERSION)) throw new Error(`SDK ${version} needs a newer Pebble Studio.`);
 
     // 2. Archive.
     const res = await race(deps.get(detail.url, ac.signal));

@@ -739,6 +739,44 @@ export async function listLocalSdks(ctx: WinRuntimeCtx): Promise<{ version: stri
 }
 
 /**
+ * Re-apply the bundle's full-launcher overlay to the persisted SDK `version` when
+ * it carries FULL_LAUNCHER_MARKER and its `.fw-rev` differs from the BUNDLED
+ * sdk-core's `.fw-rev` (the single source of truth for the overlay revision), then
+ * stamp the new rev and drop that version's snapshots. No-op (false) when the
+ * bundle has no rev (logged; never stamps ""), the tree isn't marked, or it's current.
+ */
+export async function reapplyOverlayIfStale(
+  ctx: WinRuntimeCtx,
+  version: string,
+  log: (m: string) => void = () => {},
+): Promise<boolean> {
+  if (!SDK_VERSION_RE.test(version)) return false;
+  const fs = realProvisionFs();
+  const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
+  const paths = await customSdkPaths(ctx, persistSdkRoot, version);
+  if (!(await fs.exists(paths.marker))) return false;
+  const bundleRev = paths.bundleSdkCore
+    ? (await readFile(winPath.join(paths.bundleSdkCore, ".fw-rev"), "utf8").catch(() => "")).trim()
+    : "";
+  if (!bundleRev) {
+    console.log(`[sdk] bundled .fw-rev missing/empty; not re-applying the overlay to SDK ${version}.`);
+    return false;
+  }
+  const targetRevPath = winPath.join(paths.targetSdkCore, ".fw-rev");
+  const targetRev = (await readFile(targetRevPath, "utf8").catch(() => "")).trim();
+  if (targetRev === bundleRev) return false;
+  try {
+    const report = await applyFullLauncherFirmware(fs, paths, log);
+    if (report.applied.length === 0) return false;
+    await writeFile(targetRevPath, bundleRev);
+    return true;
+  } finally {
+    // Firmware bytes may have changed: no stale snapshot restore.
+    await invalidateVersionSnapshots(fs, persistSdkRoot, version).catch(() => {});
+  }
+}
+
+/**
  * Make an already-downloaded SDK the active one (or return to the bundled one).
  * When `fullFeatured` and the target's `.fw-rev` differs from the bundle's, the
  * bundle's full-launcher overlay is re-applied first and `.fw-rev` stamped, so an
@@ -752,7 +790,6 @@ export async function useSdk(
 ): Promise<SdkInfo> {
   if (!SDK_VERSION_RE.test(version)) throw new Error(`Invalid SDK version "${version}".`);
   const log = opts.onProgress ?? (() => {});
-  const fs = realProvisionFs();
   const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
   const markerPath = winPath.join(persistSdkRoot, ACTIVE_SDK_MARKER);
   const bundled = await bundledSdkVersion(ctx);
@@ -761,23 +798,7 @@ export async function useSdk(
   if (!toBundled) {
     const local = await listLocalSdks(ctx);
     if (!local.some((l) => l.version === version)) throw new Error(`SDK ${version} is not downloaded.`);
-    if (opts.fullFeatured) {
-      const paths = await customSdkPaths(ctx, persistSdkRoot, version);
-      const bundleRev = paths.bundleSdkCore
-        ? (await readFile(winPath.join(paths.bundleSdkCore, ".fw-rev"), "utf8").catch(() => "")).trim()
-        : "";
-      const targetRevPath = winPath.join(paths.targetSdkCore, ".fw-rev");
-      const targetRev = (await readFile(targetRevPath, "utf8").catch(() => "")).trim();
-      if (bundleRev && targetRev !== bundleRev) {
-        try {
-          const report = await applyFullLauncherFirmware(fs, paths, log);
-          if (report.applied.length > 0) await writeFile(targetRevPath, bundleRev);
-        } finally {
-          // Firmware bytes may have changed: no stale snapshot restore.
-          await invalidateVersionSnapshots(fs, persistSdkRoot, version).catch(() => {});
-        }
-      }
-    }
+    if (opts.fullFeatured) await reapplyOverlayIfStale(ctx, version, log);
   }
 
   const previous = await readFile(markerPath, "utf8").catch(() => null);
