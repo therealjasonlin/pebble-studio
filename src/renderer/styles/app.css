@@ -11,33 +11,47 @@
 :root {
   /* Static fallbacks (dark) used only for the first paint before theme.ts runs.
      resolveTheme() overrides all of these via inline custom properties. */
-  --bg: #202020;
-  --surface: #2b2b2b;
-  --surface-2: #272727;
-  --raised: #2f2f2f;
-  --text: rgba(255,255,255,0.89);
-  --text-secondary: rgba(255,255,255,0.6);
-  --text-tertiary: rgba(255,255,255,0.45);
-  --border: rgba(255,255,255,0.07);
-  --border-strong: rgba(255,255,255,0.12);
-  --hairline: rgba(255,255,255,0.07);
+  --bg: #141618;
+  --window: #1B1D20;
+  --surface: #222529;
+  --surface-2: #2A2E33;
+  --raised: #2A2E33;
+  --control: #32373D;
+  --text: #ECEEF0;
+  --text-secondary: #A4AAB1;
+  --text-tertiary: #6F767E;
+  --accent: #00AAFF;
+  --accent-text: #00AAFF;
+  --border: rgba(255,255,255,.075);
+  --border-strong: rgba(255,255,255,.13);
+  --hairline: rgba(255,255,255,.075);
+  --line-strong: rgba(255,255,255,.13);
   --control-bottom: rgba(0,0,0,0.30);
   --success: #3fb950;
-  --danger: #ff99a4;
-  --warn: #ca5010;
-  --acrylic: rgba(44,44,44,0.78);
-  --menu-bg: rgba(44,44,44,0.82);
-  --menu-text: rgba(255,255,255,0.89);
-  --menu-text-secondary: rgba(255,255,255,0.55);
+  --on: #55FFAA;
+  --on-text: #9DFFCE;
+  --danger: #FF5500;
+  --danger-text: #FF8A55;
+  --warn: #FFAA00;
+  --warn-text: #FFC24D;
+  --shadow-1: 0 1px 2px rgba(0,0,0,.35);
+  --shadow-2: 0 10px 24px -8px rgba(0,0,0,.6);
+  --acrylic: rgba(34,37,41,0.92);
+  --menu-bg: #2A2E33;
+  --menu-text: #ECEEF0;
+  --menu-text-secondary: #A4AAB1;
   --menu-hover: rgba(255,255,255,0.08);
-  --menu-selected: rgba(96,205,255,0.20);
-  --menu-selected-text: rgba(255,255,255,0.92);
-  --menu-border: rgba(255,255,255,0.10);
+  --menu-selected: rgba(0,170,255,0.20);
+  --menu-selected-text: #ECEEF0;
+  --menu-border: rgba(255,255,255,.13);
 
-  /* Corners: 8px on windows/cards/dialogs, 4px on buttons/inputs/small controls. */
+  /* Corners (v3.2): 6 / 8 / 12. Legacy names map to the nearest step. */
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
   --radius-card: 8px;
-  --radius-control: 4px;
-  --radius-sm: 4px;
+  --radius-control: 6px;
+  --radius-sm: 6px;
 
   /* Type ramp (Fluent). */
   --type-caption: 12px;
@@ -45,9 +59,17 @@
   --type-subtitle: 20px;
   --type-title: 28px;
 
-  /* Motion: standard Fluent ease + duration. */
-  --ease: cubic-bezier(0.33, 0, 0.2, 1);
-  --dur: 160ms;
+  /* Motion (theme-independent). */
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --t-press: 100ms;
+  --t-hover: 150ms;
+  --t-enter: 220ms;
+  --t-exit: 140ms;
+}
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
 }
 
 /* ── Type ramp utility classes ───────────────────────────────────────────── */
@@ -238,7 +260,7 @@ body {
   font: inherit;
   font-size: var(--type-body);
   cursor: pointer;
-  transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
+  transition: border-color var(--t-hover) var(--ease), background-color var(--t-hover) var(--ease);
 }
 .version-combo-label { flex: 1 1 auto; text-align: left; }
 .version-combo-caret {
@@ -314,7 +336,7 @@ body {
   background: var(--control);
   border: 1px solid var(--text-secondary);
   cursor: pointer;
-  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+  transition: background-color var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease);
 }
 .fluent-switch:hover { background: var(--control-hover); }
 .fluent-switch:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
@@ -327,8 +349,8 @@ body {
   border-radius: 50%;
   background: var(--text-secondary);
   transform: translateY(-50%);
-  transition: transform var(--dur) var(--ease), background-color var(--dur) var(--ease),
-    width var(--dur) var(--ease), height var(--dur) var(--ease);
+  transition: transform var(--t-hover) var(--ease), background-color var(--t-hover) var(--ease),
+    width var(--t-hover) var(--ease), height var(--t-hover) var(--ease);
 }
 .fluent-switch--on {
   background: var(--accent);
@@ -381,7 +403,7 @@ body {
   border-radius: var(--radius-control);
   cursor: pointer;
   font: inherit;
-  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
 }
 .nav-rail-item:hover { background: var(--control-hover); color: var(--text); }
 .nav-rail-item:active { background: var(--control-press); }
@@ -399,7 +421,7 @@ body {
   border-radius: 999px;
   background: var(--accent);
   transform: translateY(-50%);
-  transition: height var(--dur) var(--ease);
+  transition: height var(--t-hover) var(--ease);
 }
 .nav-rail-item--active .nav-rail-pill { height: 18px; }
 
@@ -503,7 +525,7 @@ body {
     width 420ms var(--ease),
     height 420ms var(--ease),
     border-radius 420ms var(--ease),
-    background-color var(--dur) var(--ease);
+    background-color var(--t-hover) var(--ease);
 }
 .emu-frame--round .emu-stage { border-radius: 50%; }
 
@@ -587,7 +609,7 @@ body {
      props (left/right/top/bottom) + transform + height animate to the new spot
      so the four persistent nubs slide into place instead of snapping. */
   transition:
-    filter var(--dur) var(--ease),
+    filter var(--t-hover) var(--ease),
     transform 420ms var(--ease),
     left 420ms var(--ease),
     right 420ms var(--ease),
@@ -820,7 +842,7 @@ body {
   font: inherit;
   font-size: var(--type-caption);
   cursor: pointer;
-  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
   line-height: 1;
   white-space: nowrap;
 }
@@ -866,7 +888,7 @@ body {
   font: inherit;
   font-size: var(--type-caption);
   cursor: pointer;
-  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
   line-height: 1;
   white-space: nowrap;
 }
@@ -891,8 +913,8 @@ body {
   font-weight: 600;
   cursor: pointer;
   overflow: hidden;
-  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease);
+  transition: background-color var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease),
+    box-shadow var(--t-hover) var(--ease), transform var(--t-hover) var(--ease);
 }
 .emu-action--filled {
   background: var(--accent);
@@ -1035,7 +1057,7 @@ body {
   flex-direction: column;
   gap: 16px;
   /* Subtle connected reveal when the nav rail swaps the pane. */
-  animation: pane-reveal var(--dur) var(--ease);
+  animation: pane-reveal var(--t-hover) var(--ease);
 }
 @keyframes pane-reveal {
   from { opacity: 0; transform: translateY(4px); }
@@ -1290,7 +1312,7 @@ body {
   font-size: var(--type-body);
   cursor: pointer;
   min-width: 160px;
-  transition: border-color var(--dur) var(--ease);
+  transition: border-color var(--t-hover) var(--ease);
 }
 /* Narrower variant for selects with short options (e.g. the backlight method /
    button pickers), so the wide default min-width doesn't squeeze the label into
@@ -1350,7 +1372,7 @@ body {
   border-radius: var(--radius-control);
   background: var(--control);
   text-align: center;
-  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+  transition: border-color var(--t-hover) var(--ease), background var(--t-hover) var(--ease);
 }
 .lib-drop-zone.over {
   border-color: var(--accent);
@@ -1384,7 +1406,7 @@ body {
   font-size: var(--type-body);
   font-weight: 600;
   cursor: pointer;
-  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+  transition: background var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease);
 }
 .lib-pick-btn:hover { background: var(--control-hover); border-color: var(--border-strong); }
 .lib-pick-btn:active { transform: translateY(1px); }
@@ -1421,7 +1443,7 @@ body {
   border-radius: var(--radius-control);
   font-size: var(--type-body);
   word-break: break-all;
-  transition: background var(--dur) var(--ease);
+  transition: background var(--t-hover) var(--ease);
 }
 .lib-item:hover { background: var(--control-hover); }
 .lib-remove {
@@ -1434,7 +1456,7 @@ body {
   cursor: pointer;
   padding: 2px 7px;
   border-radius: var(--radius-sm);
-  transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+  transition: color var(--t-hover) var(--ease), background var(--t-hover) var(--ease);
 }
 .lib-remove:hover { color: var(--danger); background: var(--danger-soft); }
 /* Per-app Clay config gear — same neutral icon-button pattern as .lib-remove.
@@ -1451,7 +1473,7 @@ body {
   cursor: pointer;
   padding: 2px 7px;
   border-radius: var(--radius-sm);
-  transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+  transition: color var(--t-hover) var(--ease), background var(--t-hover) var(--ease);
 }
 .lib-gear:hover:not(:disabled) { color: var(--accent); background: var(--control-hover); }
 .lib-gear:disabled {
@@ -1470,7 +1492,7 @@ body {
   cursor: pointer;
   padding: 2px 7px;
   border-radius: var(--radius-sm);
-  transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+  transition: color var(--t-hover) var(--ease), background var(--t-hover) var(--ease);
 }
 .lib-reinstall:hover:not(:disabled) { color: var(--accent); background: var(--control-hover); }
 .lib-reinstall:disabled { opacity: 0.35; cursor: default; }
@@ -1512,7 +1534,7 @@ body {
   padding: 3px 10px;
   border-radius: var(--radius-control);
   cursor: pointer;
-  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  transition: background var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
 }
 .lib-clear-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
@@ -1548,7 +1570,7 @@ body {
   font: inherit;
   font-size: var(--type-body);
   cursor: pointer;
-  transition: border-color var(--dur) var(--ease);
+  transition: border-color var(--t-hover) var(--ease);
 }
 .capture-select:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 
@@ -1562,7 +1584,7 @@ body {
   font-size: var(--type-body);
   font-weight: 600;
   cursor: pointer;
-  transition: background-color var(--dur) var(--ease), transform var(--dur) var(--ease);
+  transition: background-color var(--t-hover) var(--ease), transform var(--t-hover) var(--ease);
 }
 .capture-btn:hover { background: var(--accent-hover); }
 .capture-btn:active { background: var(--accent-press); transform: translateY(1px); }
