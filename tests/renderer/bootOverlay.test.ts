@@ -33,6 +33,17 @@ function stubStudio(): void {
   });
 }
 
+function stubLib(list: () => Promise<unknown>, installAll: () => Promise<unknown>): void {
+  const base = (window as unknown as { studio: Record<string, unknown> }).studio;
+  (window as unknown as { studio: unknown }).studio = new Proxy(base, {
+    get(t, name: string) {
+      if (name === "libList") return list;
+      if (name === "libInstallAll") return installAll;
+      return t[name];
+    },
+  });
+}
+
 class NoopResizeObserver {
   observe(): void {}
   unobserve(): void {}
@@ -125,5 +136,76 @@ describe("failure states", () => {
     expect(notice.querySelector(".emu-notice__msg")!.textContent).toBe("The watch stopped responding");
     expect(q(view, "#emu-relaunch").classList.contains("emu-action--attn")).toBe(true);
     expect(notice.textContent).not.toMatch(/[⚠↻✖▶●·]/);
+  });
+});
+
+describe("install step", () => {
+  const ep = { host: "localhost", port: 6080, wsPath: "/" };
+  const labels = (v: EmulatorView): string[] =>
+    [...v.el.querySelectorAll(".emu-boot__label")].map((l) => l.textContent!);
+
+  it("names the library count and keeps the overlay until installs settle", async () => {
+    let finish!: () => void;
+    startImpl = () => Promise.resolve(ep);
+    stubLib(() => Promise.resolve([{}, {}, {}]), () => new Promise<void>((r) => { finish = r; }));
+    const view = makeView();
+    const shown = view.show("emery", { boot: true });
+    await vi.waitFor(() => expect(labels(view)[3]).toBe("Install 3 apps"));
+    await vi.waitFor(() => expect(q(view, ".emu-boot__step:nth-child(4)").getAttribute("aria-current")).toBe("step"));
+    expect(q(view, ".emu-boot").hidden).toBe(false);
+    finish();
+    await shown;
+    expect(q(view, ".emu-boot").hidden).toBe(true);
+  });
+
+  it("with no apps the overlay hides as soon as the watch is live", async () => {
+    startImpl = () => Promise.resolve(ep);
+    stubLib(() => Promise.resolve([]), () => new Promise<void>(() => {}));
+    const view = makeView();
+    void view.show("emery", { boot: true });
+    await vi.waitFor(() => expect(q(view, ".emu-boot").hidden).toBe(true));
+    expect(labels(view)[3]).toBe("Install apps");
+  });
+
+  it("falls back to 'Install apps' when the library read fails", async () => {
+    startImpl = () => new Promise(() => {});
+    stubLib(() => Promise.reject(new Error("x")), () => Promise.resolve());
+    const view = makeView();
+    void view.show("emery", { boot: true });
+    await Promise.resolve();
+    expect(labels(view)[3]).toBe("Install apps");
+  });
+});
+
+describe("stepper polish", () => {
+  it("shows no time on steps that were jumped over", async () => {
+    vi.useFakeTimers();
+    startImpl = () => new Promise(() => {});
+    const view = makeView();
+    void view.show("emery", { boot: true });
+    vi.advanceTimersByTime(1000);
+    progress!("Waiting for websockify (ws :6080)…");
+    const times = [...view.el.querySelectorAll(".emu-boot__time")].map((t) => t.textContent);
+    expect(times).toEqual(["", "", "", ""]);
+    expect(view.el.querySelectorAll(".emu-boot__step.is-done").length).toBe(2);
+  });
+});
+
+describe("superseded boots", () => {
+  it("a stale boot failing late paints no notice over the newer boot", async () => {
+    let rejectA!: (e: Error) => void;
+    let n = 0;
+    startImpl = () => (++n === 1 ? new Promise((_, rej) => { rejectA = rej; }) : new Promise(() => {}));
+    const view = makeView();
+    void view.show("emery", { boot: true });
+    await vi.waitFor(() => expect(n).toBe(1));
+    await view.forceClose();
+    void view.show("emery", { boot: true });
+    await vi.waitFor(() => expect(n).toBe(2));
+    rejectA(new Error("late"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(q(view, ".emu-notice").hidden).toBe(true);
+    expect(q(view, ".emu-boot").hidden).toBe(false);
+    expect(q(view, "#emu-relaunch").classList.contains("emu-action--attn")).toBe(false);
   });
 });

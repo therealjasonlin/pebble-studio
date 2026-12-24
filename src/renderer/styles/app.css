@@ -517,7 +517,7 @@ body {
 .emu-notice__msg { font-size: 13px; font-weight: 600; }
 .emu-notice__detail {
   color: var(--text-secondary);
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   max-width: 100%;
 }
 .emu-notice__detail:empty { display: none; }

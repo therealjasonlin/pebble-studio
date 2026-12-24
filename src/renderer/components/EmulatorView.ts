@@ -214,6 +214,8 @@ export class EmulatorView {
   private bootStepStartedAt = 0;
   private readonly bootStepMs: number[] = [];
   private installCount = 0;
+  /** True from "live" until libInstallAll() settles, with apps to install: keeps the stepper on its last step. */
+  private installing = false;
   /** Failure notice (inside the glass): plain-word message, error detail and a Relaunch button. */
   private readonly noticeEl: HTMLElement;
   private readonly noticeMsg: HTMLElement;
@@ -1137,6 +1139,7 @@ export class EmulatorView {
   private resetBootSteps(): void {
     this.bootStep = 0;
     this.bootStepMs.length = 0;
+    this.installing = false;
     this.bootStepStartedAt = Date.now();
     this.paintBoot();
   }
@@ -1147,10 +1150,11 @@ export class EmulatorView {
     const next = bootStepFor(msg, this.bootStep);
     if (next === this.bootStep) return;
     const now = Date.now();
-    for (let i = this.bootStep; i < next; i++) {
-      this.bootStepMs[i] = now - this.bootStepStartedAt;
-      this.bootStepStartedAt = now;
-    }
+    // A step has a measured time only when we moved exactly one step; jumped-over steps show none.
+    // (Boot-progress notes carry no boot generation, so a late note from a superseded
+    // boot can still nudge the stepper: a known limit.)
+    if (next === this.bootStep + 1) this.bootStepMs[this.bootStep] = now - this.bootStepStartedAt;
+    this.bootStepStartedAt = now;
     this.bootStep = next;
     this.paintBoot();
   }
@@ -1181,7 +1185,7 @@ export class EmulatorView {
   /** Show the stepper while booting, and the plain-word notice when stopped responding or a launch failed. */
   private syncBootOverlay(): void {
     const s = this.state;
-    this.bootEl.hidden = s !== "booting";
+    this.bootEl.hidden = !(s === "booting" || (s === "live" && this.installing));
     const failed = s === "stopped" && this.launchFailed;
     const notice = failed || s === "unresponsive";
     this.noticeEl.hidden = !notice;
@@ -1618,6 +1622,15 @@ export class EmulatorView {
     this.status.classList.remove("emu-status--dead");
     this.updateLifecycleButtons();
 
+    // How many apps the last step will install (label only; a failed read keeps "Install apps").
+    let appCount = 0;
+    try {
+      const list = await window.studio.libList();
+      if (Array.isArray(list)) appCount = list.length;
+    } catch { /* keep the generic label */ }
+    if (gen !== this.bootGen) return;
+    this.setInstallCount(appCount);
+
     let ep;
     try {
       ep = await window.studio.start(platformId);
@@ -1643,6 +1656,11 @@ export class EmulatorView {
     if (gen !== this.bootGen) return;
 
     this.state = "live";
+    if (this.installCount > 0) {
+      this.installing = true;
+      this.bootStep = 3;
+      this.paintBoot();
+    }
     this.reapplyBacklight();
     this.clearLaunchAttn(); // E: success clears the failure highlight
     this.status.textContent = ""; // the caption dot says Running
@@ -1671,6 +1689,10 @@ export class EmulatorView {
       await window.studio.libInstallAll();
     } catch (err) {
       console.error("[emu] libInstallAll failed", err);
+    }
+    if (gen === this.bootGen) {
+      this.installing = false;
+      this.syncBootOverlay();
     }
     // The loaded-app set just changed — tell the App Library to refresh its
     // "N loaded" count + pills (it only otherwise refreshes on a drop/pick).
