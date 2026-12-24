@@ -1,6 +1,7 @@
 import { resolveTheme, applyTheme, type ThemeMode } from "../theme.js";
 import type { PlatformId } from "../../shared/types.js";
 import { PLATFORMS } from "../../main/backend/emulatorRegistry.js"; // pure module, bundled by Vite
+import { SETTINGS_LAYOUT, type SettingsSectionId, type SettingsTab } from "./settingsLayout.js";
 import {
   ACTIONS,
   DEFAULT_BINDINGS,
@@ -245,7 +246,12 @@ function keyLabel(key: string | null): string {
  * so theming stays instant via `applyTheme`.
  */
 export class SettingsPane {
+  /** Settings tab: Studio / dev-environment preferences. */
   readonly el: HTMLElement;
+  /** Emulator tab: Time, Battery, Location & weather, Language (#18). */
+  readonly emulatorEl: HTMLElement;
+  /** Captures group, mounted under the capture bar on the Capture tab (#18). */
+  readonly capturesEl: HTMLElement;
   /** Mounting point for the default-watch selector. */
   readonly defaultWatchSlot: HTMLElement;
 
@@ -341,6 +347,10 @@ export class SettingsPane {
 
     this.el = document.createElement("div");
     this.el.className = "settings-pane";
+    this.emulatorEl = document.createElement("div");
+    this.emulatorEl.className = "settings-pane";
+    this.capturesEl = document.createElement("div");
+    this.capturesEl.className = "settings-pane";
 
     // ── Appearance section ────────────────────────────────────────────────
     const appearance = document.createElement("section");
@@ -1295,11 +1305,22 @@ export class SettingsPane {
       : undefined;
     const language = this.languagePanel?.el;
 
-    this.el.append(
-      appearance, watch, time, battery, sim,
-      ...(language ? [language] : []),
+    // #18: mount each section on its tab (Emulator / Settings / Capture).
+    const sections: Record<SettingsSectionId, HTMLElement | undefined> = {
+      appearance, watch, time, battery, sim, language,
       health, capture, sdk, keyboard, advanced,
-    );
+    };
+    const hosts: Record<SettingsTab, HTMLElement> = {
+      emulator: this.emulatorEl,
+      settings: this.el,
+      capture: this.capturesEl,
+    };
+    for (const tab of Object.keys(SETTINGS_LAYOUT) as SettingsTab[]) {
+      for (const id of SETTINGS_LAYOUT[tab]) {
+        const section = sections[id];
+        if (section) hosts[tab].appendChild(section);
+      }
+    }
 
     this.syncSwitch();
     this.syncBootSwitch();

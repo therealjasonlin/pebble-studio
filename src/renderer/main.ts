@@ -249,9 +249,14 @@ function buildCard(title: string, body: HTMLElement): HTMLElement {
   return card;
 }
 
+// #18: the Capture tab shows the capture bar with its Captures settings below.
+const captureBody = document.createElement("div");
+captureBody.append(captureBar.el, settings.capturesEl);
+
 const panes: Record<string, HTMLElement> = {
   apps: buildCard("Apps", library.el),
-  capture: buildCard("Capture", captureBar.el),
+  capture: buildCard("Capture", captureBody),
+  emulator: buildCard("Emulator", settings.emulatorEl),
   settings: buildCard("Settings", settings.el),
 };
 
@@ -265,6 +270,7 @@ const navRail = new NavRail(
   [
     { id: "apps", label: "Apps", glyph: "▦" },
     { id: "capture", label: "Capture", glyph: "◉" },
+    { id: "emulator", label: "Emulator", glyph: "◷" },
     { id: "settings", label: "Settings", glyph: "⚙" },
   ],
   showPane,
