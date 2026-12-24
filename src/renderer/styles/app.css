@@ -473,6 +473,59 @@ body {
   background: #000;
 }
 
+/* Boot stepper and failure notice: drawn on the glass, over the screen but under the hit buttons. */
+.emu-boot, .emu-notice {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: #0B0C0E;
+  color: var(--text);
+  font-size: 12px;
+  overflow: hidden;
+}
+.emu-boot[hidden], .emu-notice[hidden] { display: none; }
+.emu-boot__steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.emu-boot__step {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-tertiary);
+}
+.emu-boot__step.is-current { color: var(--text); }
+.emu-boot__step.is-done { color: var(--text-secondary); }
+.emu-boot__ico { display: grid; place-items: center; width: 16px; height: 16px; }
+.emu-boot__step.is-done .emu-boot__ico { color: var(--on-text); }
+.emu-boot__time { font-variant-numeric: tabular-nums; color: var(--text-tertiary); }
+.emu-boot__spin {
+  width: 10px; height: 10px; border-radius: 50%;
+  border: 2px solid var(--accent); border-right-color: transparent;
+  animation: ui-spin 700ms linear infinite;
+}
+.emu-boot__bar { height: 3px; border-radius: 2px; background: var(--hairline); overflow: hidden; }
+.emu-boot__fill {
+  height: 100%; width: 25%; background: var(--accent);
+  transition: width var(--t-enter, 220ms) var(--ease, cubic-bezier(0.23, 1, 0.32, 1));
+}
+.emu-notice { align-items: center; text-align: center; }
+.emu-notice__icon { color: var(--danger-text); display: grid; }
+.emu-notice__msg { font-size: 13px; font-weight: 600; }
+.emu-notice__detail {
+  color: var(--text-secondary);
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  max-width: 100%;
+}
+.emu-notice__detail:empty { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .emu-boot__spin { animation-duration: 1.6s; }
+  .emu-boot__fill { transition: none; }
+}
+
 /* Cursor over emulator (v0.0.5): noVNC hides the local pointer over its canvas;
    force a visible cursor back on the screen host + injected canvas. */
 .emu-screen,

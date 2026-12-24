@@ -6,6 +6,7 @@ import { reducedMotion } from "../ui/motion.js";
 import { icon, type IconName } from "../ui/icons.js";
 import { button, type UiButton } from "../ui/button.js";
 import { segmented, type Segmented } from "../ui/segmented.js";
+import { BOOT_STEP_LABELS, bootStepFor, formatStepTime, type BootStep } from "./bootSteps.js";
 import { statusDot, type Status } from "../ui/statusDot.js";
 import { attachTooltip } from "../ui/tooltip.js";
 import { BACKLIGHT_ALWAYS_EVENT, loadBacklightAlways, setBacklightAlways } from "../backlightPref.js";
@@ -205,6 +206,19 @@ export class EmulatorView {
   private backendTipDispose: (() => void) | null = null;
   /** The last boot attempt failed (caption says Error until the next attempt). */
   private launchFailed = false;
+  /** Boot stepper overlay (inside the glass): the four step rows, the bar and their bookkeeping. */
+  private readonly bootEl: HTMLElement;
+  private readonly bootRows: HTMLElement[] = [];
+  private readonly bootFill: HTMLElement;
+  private bootStep: BootStep = 0;
+  private bootStepStartedAt = 0;
+  private readonly bootStepMs: number[] = [];
+  private installCount = 0;
+  /** Failure notice (inside the glass): plain-word message, error detail and a Relaunch button. */
+  private readonly noticeEl: HTMLElement;
+  private readonly noticeMsg: HTMLElement;
+  private readonly noticeDetail: HTMLElement;
+  private lastFailDetail = "";
   /** Finish row under the caption: one swatch per finish of the current model, then its name. */
   private readonly finishSwatches: HTMLElement;
   private readonly finishName: HTMLElement;
@@ -394,6 +408,16 @@ export class EmulatorView {
             <div class="emu-frame-clip"></div>
             <div class="emu-screen-host">
               <div class="emu-screen" id="emu-screen"></div>
+              <div class="emu-boot" role="status" hidden>
+                <ol class="emu-boot__steps"></ol>
+                <div class="emu-boot__bar"><div class="emu-boot__fill"></div></div>
+              </div>
+              <div class="emu-notice" role="alert" hidden>
+                <span class="emu-notice__icon"></span>
+                <span class="emu-notice__msg"></span>
+                <span class="emu-notice__detail"></span>
+                <span class="emu-notice__slot"></span>
+              </div>
             </div>
             <div class="emu-hits"></div>
           </div>
@@ -453,6 +477,18 @@ export class EmulatorView {
     this.screenHost = this.el.querySelector<HTMLElement>("#emu-screen")!;
     this.screenFrame = this.el.querySelector<HTMLElement>(".emu-screen-host")!;
     this.status = this.el.querySelector<HTMLElement>("#emu-status")!;
+    this.bootEl = this.el.querySelector<HTMLElement>(".emu-boot")!;
+    this.bootFill = this.el.querySelector<HTMLElement>(".emu-boot__fill")!;
+    this.noticeEl = this.el.querySelector<HTMLElement>(".emu-notice")!;
+    this.noticeMsg = this.el.querySelector<HTMLElement>(".emu-notice__msg")!;
+    this.noticeDetail = this.el.querySelector<HTMLElement>(".emu-notice__detail")!;
+    this.el.querySelector<HTMLElement>(".emu-notice__icon")!.append(icon("warn", { size: 18 }));
+    const noticeBtn = button({
+      label: "Relaunch", variant: "primary", icon: "reinstall",
+      onClick: () => (this.state === "unresponsive" ? this.relaunch() : this.launch()),
+    });
+    this.el.querySelector(".emu-notice__slot")!.replaceWith(noticeBtn.el);
+    this.buildBootRows();
     // Non-system-time badge: lives right after the ● Live status in the zoom-row.
     // Styled by .emu-time-badge (added in a later task); functional/unstyled now.
     const badge = document.createElement("span");
@@ -648,6 +684,7 @@ export class EmulatorView {
     // only controls visibility (and the costly FPS sampler) below.
     this.bootProgressDispose = studioBootProgress().onBootProgress((msg) => {
       this.lastBootNote = msg;
+      this.advanceBoot(msg);
       this.sessionLog.appendBootStep(msg);
       if (this.diagnostics) this.renderDiag();
     });
@@ -666,18 +703,18 @@ export class EmulatorView {
       this.clearAutoRelaunchResetTimer();
       // Record the crash in the persistent session log (this is the event that was
       // invisible before — the watch "loaded then crashed" and the log was empty).
-      this.logEvent("crash", `⚠ Emulator stopped responding (reason: ${reason})`);
+      this.logEvent("crash", `Emulator stopped responding (reason: ${reason})`);
 
       const autoEnabled = localStorage.getItem(AUTO_RELAUNCH_KEY) === "true";
       if (autoEnabled && this.autoRelaunchCount < AUTO_RELAUNCH_CAP) {
         this.autoRelaunchCount++;
-        this.logEvent("relaunch", `↻ Auto-relaunch (${this.autoRelaunchCount}/${AUTO_RELAUNCH_CAP})`);
+        this.logEvent("relaunch", `Auto-relaunch (${this.autoRelaunchCount}/${AUTO_RELAUNCH_CAP})`);
         console.warn(
           "[emu] bridge-dead (reason:", reason, ") — auto-relaunching",
           `(${this.autoRelaunchCount}/${AUTO_RELAUNCH_CAP})`,
         );
         this.disconnectVnc();
-        this.status.textContent = `⚠ Emulator crashed — reconnecting… (${this.autoRelaunchCount}/${AUTO_RELAUNCH_CAP})`;
+        this.status.textContent = `Emulator crashed, reconnecting (${this.autoRelaunchCount}/${AUTO_RELAUNCH_CAP})`;
         this.status.classList.remove("emu-status--live");
         this.status.classList.add("emu-status--dead");
         // relaunch() runs from "unresponsive"; it stops + reboots + reinstalls.
@@ -695,8 +732,8 @@ export class EmulatorView {
       this.state = "unresponsive";
       this.disconnectVnc();
       this.status.textContent = autoEnabled
-        ? "⚠ Emulator keeps crashing — Relaunch"
-        : "⚠ Emulator stopped responding — Relaunch";
+        ? "Emulator keeps crashing"
+        : "Emulator stopped responding";
       this.status.classList.remove("emu-status--live");
       this.status.classList.add("emu-status--dead");
       this.updateLifecycleButtons();
@@ -1045,12 +1082,13 @@ export class EmulatorView {
           : s === "unresponsive" || (s === "stopped" && this.launchFailed) ? "error"
             : "stopped",
     );
+    this.syncBootOverlay();
     this.relaunchBtn.disabled = !((s === "stopped" && this.currentPlatform) || s === "live" || s === "unresponsive");
     // Force-close enabled while booting, live, or unresponsive (something to kill).
     this.forceCloseBtn.disabled = !(s === "booting" || s === "live" || s === "unresponsive");
 
-    // Attention highlight on Relaunch only in unresponsive; clear for all other states.
-    if (s === "unresponsive") {
+    // Attention ring on Relaunch when the watch stopped responding or the last launch failed.
+    if (s === "unresponsive" || (s === "stopped" && this.launchFailed)) {
       this.relaunchBtn.classList.add("emu-action--attn");
     } else {
       this.relaunchBtn.classList.remove("emu-action--attn");
@@ -1066,6 +1104,90 @@ export class EmulatorView {
     this.syncFpsSampler();
     // Issue 2: the live sunlight overlay only runs while the setting is on AND live.
     this.syncSunlightOverlay();
+  }
+
+  /** Tell the stepper how many apps its last step will install (label only). */
+  setInstallCount(n: number): void {
+    this.installCount = n;
+    this.buildBootRows();
+  }
+
+  /** Build the four step rows (label, icon slot, time) and paint them for the current step. */
+  private buildBootRows(): void {
+    const list = this.bootEl.querySelector<HTMLElement>(".emu-boot__steps")!;
+    list.textContent = "";
+    this.bootRows.length = 0;
+    BOOT_STEP_LABELS(this.installCount).forEach((text) => {
+      const li = document.createElement("li");
+      li.className = "emu-boot__step";
+      const ico = document.createElement("span");
+      ico.className = "emu-boot__ico";
+      const label = document.createElement("span");
+      label.className = "emu-boot__label";
+      label.textContent = text;
+      const time = document.createElement("span");
+      time.className = "emu-boot__time";
+      li.append(ico, label, time);
+      list.append(li);
+      this.bootRows.push(li);
+    });
+    this.paintBoot();
+  }
+
+  private resetBootSteps(): void {
+    this.bootStep = 0;
+    this.bootStepMs.length = 0;
+    this.bootStepStartedAt = Date.now();
+    this.paintBoot();
+  }
+
+  /** A boot-progress note arrived: move the stepper forward (never back) and time the steps it finished. */
+  private advanceBoot(msg: string): void {
+    if (this.state !== "booting") return;
+    const next = bootStepFor(msg, this.bootStep);
+    if (next === this.bootStep) return;
+    const now = Date.now();
+    for (let i = this.bootStep; i < next; i++) {
+      this.bootStepMs[i] = now - this.bootStepStartedAt;
+      this.bootStepStartedAt = now;
+    }
+    this.bootStep = next;
+    this.paintBoot();
+  }
+
+  private paintBoot(): void {
+    this.bootRows.forEach((li, i) => {
+      const done = i < this.bootStep;
+      const current = i === this.bootStep;
+      li.classList.toggle("is-done", done);
+      li.classList.toggle("is-current", current);
+      if (current) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
+      const ico = li.querySelector<HTMLElement>(".emu-boot__ico")!;
+      ico.textContent = "";
+      if (done) {
+        ico.append(icon("check", { size: 14 }));
+      } else if (current) {
+        const sp = document.createElement("span");
+        sp.className = "emu-boot__spin";
+        sp.setAttribute("aria-hidden", "true");
+        ico.append(sp);
+      }
+      li.querySelector<HTMLElement>(".emu-boot__time")!.textContent =
+        done && this.bootStepMs[i] !== undefined ? formatStepTime(this.bootStepMs[i]) : "";
+    });
+    this.bootFill.style.width = `${((this.bootStep + 1) / 4) * 100}%`;
+  }
+
+  /** Show the stepper while booting, and the plain-word notice when stopped responding or a launch failed. */
+  private syncBootOverlay(): void {
+    const s = this.state;
+    this.bootEl.hidden = s !== "booting";
+    const failed = s === "stopped" && this.launchFailed;
+    const notice = failed || s === "unresponsive";
+    this.noticeEl.hidden = !notice;
+    if (!notice) return;
+    this.noticeMsg.textContent = failed ? "The watch didn't start" : "The watch stopped responding";
+    this.noticeDetail.textContent = failed ? this.lastFailDetail : "";
   }
 
   /** E: remove the launch-failure highlight ring from the Launch button. */
@@ -1485,11 +1607,12 @@ export class EmulatorView {
     this.currentPlatform = platformId;
     // The session log is NOT wiped on boot (it persists across launch/crash so a
     // crash can be inspected after the fact) — just mark the start of this attempt.
-    this.logEvent("info", `▶ Booting ${info.label}`);
+    this.logEvent("info", `Booting ${info.label}`);
     this.clearLaunchAttn(); // E: a new attempt clears any prior failure highlight
     this.disconnectVnc();
     this.beginSwitch();
     this.applyGeometry(platformId);
+    this.resetBootSteps();
     this.status.textContent = `Booting ${info.label}…`;
     this.status.classList.remove("emu-status--live");
     this.status.classList.remove("emu-status--dead");
@@ -1508,9 +1631,9 @@ export class EmulatorView {
       this.status.classList.remove("emu-status--dead");
       // E: draw the eye to the Launch button; the caption reads Error.
       this.launchFailed = true;
-      this.relaunchBtn.classList.add("emu-action--attn");
+      this.lastFailDetail = errText(err);
       console.error("[emu] start failed", err);
-      this.logEvent("error", `✖ Failed to start ${info.label}: ${errText(err)}`);
+      this.logEvent("error", `Failed to start ${info.label}: ${errText(err)}`);
       this.updateLifecycleButtons();
       return;
     }
@@ -1534,7 +1657,7 @@ export class EmulatorView {
     this.armAutoRelaunchReset();
     // Boot succeeded — mark it in the session log (NOT cleared; the boot steps stay
     // so a "loads then crashes" sequence shows the boot + the crash together).
-    this.logEvent("live", "● Live");
+    this.logEvent("live", "Live");
 
     // Install library apps FIRST so the user's watchface appears on screen as
     // soon as possible after "Live" — `pebble install` launches the app it pushes.
@@ -1586,7 +1709,7 @@ export class EmulatorView {
         const r = await window.studio.activateHealth();
         lastStatus = r.status;
         if (r.ok) {
-          this.logEvent("live", "● Pebble Health activated");
+          this.logEvent("live", "Pebble Health activated");
           return;
         }
       } catch (e) {
