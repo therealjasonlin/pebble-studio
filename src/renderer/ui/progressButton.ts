@@ -46,17 +46,23 @@ export function progressButton(opts: { label: string; doneLabel: string }): Prog
     bar.setAttribute("aria-valuenow", String(v));
   };
 
-  // Lock the width to the widest label so progress text never reflows the layout.
-  // Needs layout, so it runs at creation and again on first use once attached.
-  const lock = (): void => {
-    if (locked || !el.isConnected) return;
+  // Lock the width to the widest state so progress text never reflows the layout.
+  // Needs layout, so when created detached it retries after the element is attached.
+  const lock = (): boolean => {
+    if (locked) return true;
+    if (!el.isConnected) return false;
     let widest = 0;
-    for (const text of [opts.label, "Installing 100%", opts.doneLabel]) {
-      setLabel(text);
+    for (const [text, check] of [[opts.label, false], ["Installing 100%", false], [opts.doneLabel, true]] as const) {
+      setLabel(text, check);
       widest = Math.max(widest, face.getBoundingClientRect().width);
     }
     setLabel(opts.label);
     if (widest > 0) { face.style.minWidth = `${Math.ceil(widest)}px`; locked = true; }
+    return locked;
+  };
+  const lockWhenAttached = (tries = 0): void => {
+    if (lock() || tries > 600 || typeof requestAnimationFrame !== "function") return;
+    requestAnimationFrame(() => lockWhenAttached(tries + 1));
   };
 
   const clearStates = (): void => {
@@ -65,7 +71,7 @@ export function progressButton(opts: { label: string; doneLabel: string }): Prog
   };
 
   setLabel(opts.label);
-  lock();
+  lockWhenAttached();
 
   return {
     el,

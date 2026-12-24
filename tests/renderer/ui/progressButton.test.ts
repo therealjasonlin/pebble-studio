@@ -31,3 +31,23 @@ describe("progressButton", () => {
     p.setProgress(33.4); expect(p.el.textContent).toContain("Installing 33%");
   });
 });
+
+describe("progressButton width lock", () => {
+  it("locks to the widest state after being attached post-creation", () => {
+    const widths: Record<string, number> = { Install: 60, "Installing 100%": 110, Installed: 90 };
+    const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const w = this.classList.contains("ui-prog__face")
+        ? (widths[this.textContent ?? ""] ?? 0) + (this.querySelector("svg") ? 20 : 0)
+        : 0;
+      return { width: w } as DOMRect;
+    });
+    const p = progressButton({ label: "Install", doneLabel: "Installed" });
+    const face = p.el.querySelector<HTMLElement>(".ui-prog__face")!;
+    expect(face.style.minWidth).toBe("");
+    document.body.append(p.el);
+    vi.advanceTimersByTime(50);
+    expect(face.style.minWidth).toBe("110px");
+    expect(p.el.textContent).toContain("Install");
+    spy.mockRestore();
+  });
+});

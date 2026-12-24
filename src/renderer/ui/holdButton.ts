@@ -67,6 +67,15 @@ export function holdButton(opts: {
     }, SETTLE_MS);
   };
 
+  const fail = (err: unknown): void => {
+    console.error("holdButton: onComplete failed", err);
+    mode = "idle";
+    setFill(0);
+    setLabel(opts.label);
+    el.classList.add("is-error");
+    settle = setTimeout(() => { settle = undefined; el.classList.remove("is-error"); }, SETTLE_MS);
+  };
+
   const complete = (): void => {
     stopLoop();
     removeGlobal();
@@ -74,24 +83,32 @@ export function holdButton(opts: {
     setFill(1);
     mode = "busy";
     let r: void | Promise<unknown>;
-    try { r = opts.onComplete(); } catch { r = undefined; }
+    try { r = opts.onComplete(); } catch (err) { fail(err); return; }
     if (r && typeof (r as Promise<unknown>).then === "function") {
       el.disabled = true;
       el.setAttribute("aria-busy", "true");
-      (r as Promise<unknown>).then(finishDone, () => {
-        mode = "idle";
+      (r as Promise<unknown>).then(finishDone, (err) => {
         el.disabled = false;
         el.removeAttribute("aria-busy");
-        setFill(0);
-        setLabel(opts.label);
+        fail(err);
       });
     } else {
       finishDone();
     }
   };
 
+  const abort = (): void => {
+    stopLoop();
+    removeGlobal();
+    mode = "idle";
+    el.classList.remove("is-armed");
+    setFill(0);
+    setLabel(opts.label);
+  };
+
   const tick = (): void => {
     raf = undefined;
+    if (!el.isConnected || el.disabled) { abort(); return; }
     const now = performance.now();
     const dt = now - last;
     last = now;
@@ -117,6 +134,7 @@ export function holdButton(opts: {
   function start(): void {
     if (mode !== "idle" && mode !== "draining") return;
     if (settle !== undefined) { clearTimeout(settle); settle = undefined; }
+    el.classList.remove("is-error");
     ms = reducedMotion() ? REDUCED_HOLD_MS : (opts.holdMs ?? 2000);
     stopLoop();
     mode = "holding";
@@ -143,6 +161,7 @@ export function holdButton(opts: {
     else if (e.key === " " || e.key === "Enter") e.preventDefault();
   });
   el.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") cancel(); });
+  el.addEventListener("blur", cancel);
   el.addEventListener("click", (e) => e.preventDefault());
 
   setFill(0);

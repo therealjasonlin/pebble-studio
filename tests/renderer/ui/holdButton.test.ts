@@ -84,3 +84,40 @@ describe("holdButton", () => {
     expect(b.el.textContent).toContain("Hold for 0.4 seconds");
   });
 });
+
+describe("holdButton hardening", () => {
+  it("blur cancels a keyboard hold", () => {
+    const done = vi.fn();
+    const { el } = make(done);
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    vi.advanceTimersByTime(500);
+    el.dispatchEvent(new FocusEvent("blur"));
+    vi.advanceTimersByTime(3000);
+    expect(done).not.toHaveBeenCalled();
+  });
+  it("a hold on a removed element never completes", () => {
+    const done = vi.fn();
+    const { el } = make(done);
+    down(el); vi.advanceTimersByTime(500);
+    el.remove();
+    vi.advanceTimersByTime(3000);
+    expect(done).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["throws", () => { throw new Error("boom"); }],
+    ["rejects", () => Promise.reject(new Error("boom"))],
+  ])("onComplete that %s does not show success", async (_n, fn) => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { el } = make(fn as () => void);
+    down(el); vi.advanceTimersByTime(2100);
+    await Promise.resolve(); await Promise.resolve();
+    expect(el.textContent).not.toContain("Watch cleared");
+    expect(el.textContent).toContain("Hold to clear watch");
+    expect(el.classList.contains("is-error")).toBe(true);
+    expect(el.disabled).toBe(false);
+    expect(spy).toHaveBeenCalled();
+    vi.advanceTimersByTime(1800);
+    expect(el.classList.contains("is-error")).toBe(false);
+    spy.mockRestore();
+  });
+});
