@@ -166,6 +166,20 @@ describe("shell", () => {
     expect(bl.getAttribute("aria-pressed")).toBe("false");
   });
 
+  it("the Backlight tooltip names the shake side effect", async () => {
+    vi.useFakeTimers();
+    try {
+      const view = new EmulatorView();
+      document.body.append(view.el);
+      view.el.querySelector<HTMLButtonElement>("#emu-backlight")!.dispatchEvent(new Event("focus"));
+      vi.advanceTimersByTime(500);
+      expect(document.querySelector(".ui-tooltip")!.textContent)
+        .toBe("Keep the screen lit (shakes the watch every second; change in Capture)");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("the Relaunch tooltip follows its label", async () => {
     vi.useFakeTimers();
     try {

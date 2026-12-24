@@ -7,14 +7,19 @@ import {
 beforeEach(() => localStorage.clear());
 
 describe("backlight keepalive preference", () => {
-  it("defaults to off with the Back-press method", () => {
+  it("defaults to off with the Motion method (Back-press would navigate the watch)", () => {
     expect(loadBacklightAlways()).toBe(false);
-    expect(loadBacklightMethod()).toBe("back");
+    expect(loadBacklightMethod()).toBe("motion");
   });
-  it("migrates the old three-way method: Off means not always-on", () => {
+  it("migrates the old three-way method: Off means not always-on, with the Motion default", () => {
     localStorage.setItem("pebble-studio:backlight-method", "off");
     expect(loadBacklightAlways()).toBe(false);
+    expect(loadBacklightMethod()).toBe("motion");
+  });
+  it("keeps an explicitly saved Back-press (old or new)", () => {
+    localStorage.setItem("pebble-studio:backlight-method", "back");
     expect(loadBacklightMethod()).toBe("back");
+    expect(loadBacklightAlways()).toBe(true);
   });
   it("migrates the old three-way method: Back-press or Motion means always-on", () => {
     localStorage.setItem("pebble-studio:backlight-method", "motion");

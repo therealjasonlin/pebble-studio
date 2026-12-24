@@ -527,7 +527,7 @@ export class EmulatorView {
     this.relaunchTipDispose = attachTooltip(this.relaunchBtn, "Boot the watch");
     this.forceCloseBtn = this.el.querySelector<HTMLButtonElement>("#emu-force-close")!;
     attachTooltip(this.el.querySelector<HTMLElement>("#emu-timeline")!, "Timeline quick view");
-    attachTooltip(this.el.querySelector<HTMLElement>("#emu-backlight")!, "Keep the backlight on");
+    attachTooltip(this.el.querySelector<HTMLElement>("#emu-backlight")!, "Keep the screen lit (shakes the watch every second; change in Capture)");
     attachTooltip(this.forceCloseBtn, "Stop the emulator");
     this.stage = this.el.querySelector<HTMLElement>("#emu-stage")!;
     this.viewport = this.el.querySelector<HTMLElement>(".emu-viewport")!;

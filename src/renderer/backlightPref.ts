@@ -19,9 +19,13 @@ export function loadBacklightAlways(store: Storage = localStorage): boolean {
   return old === "back" || old === "motion";
 }
 
-/** The keepalive method. The old "off" (or nothing saved) gives "back". */
+/**
+ * The keepalive method. Default "motion": a Back press every second navigates
+ * the watch. Only an explicitly saved "back" (old or new key value) keeps Back;
+ * the old "off" (or nothing saved) gives the default.
+ */
 export function loadBacklightMethod(store: Storage = localStorage): KeepaliveMethod {
-  return store.getItem(METHOD_KEY) === "motion" ? "motion" : "back";
+  return store.getItem(METHOD_KEY) === "back" ? "back" : "motion";
 }
 
 export function saveBacklightMethod(m: KeepaliveMethod, store: Storage = localStorage): void {

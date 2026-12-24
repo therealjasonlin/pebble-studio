@@ -151,7 +151,8 @@ export function createBacklightController(
 ): BacklightController {
   let always = false;
   let captureHold = false;
-  let method: BacklightMethod = "back";
+  // Default matches the renderer (backlightPref.ts): motion never navigates.
+  let method: BacklightMethod = "motion";
   let timer: ReturnType<typeof setInterval> | null = null;
   // Guard so a slow fire (shell read + TCP) doesn't overlap the next interval.
   let ticking = false;

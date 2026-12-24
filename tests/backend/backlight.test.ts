@@ -96,9 +96,18 @@ describe("createBacklightController", () => {
     vi.useRealTimers();
   });
 
-  it("method 'back' (default): a tick reads the monitor and tries to send a key", async () => {
+  it("method 'motion' is the default: a tick sends motion, never a Back key", async () => {
     const ctrl = makeController();
-    ctrl.setAlways(true); // sync() fires once immediately (back is the default)
+    ctrl.setAlways(true); // sync() fires once immediately
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendMotion).toHaveBeenCalled();
+    expect(readPort).not.toHaveBeenCalled();
+  });
+
+  it("method 'back': a tick reads the monitor and tries to send a key", async () => {
+    const ctrl = makeController();
+    ctrl.setMethod("back");
+    ctrl.setAlways(true); // sync() fires once immediately
     await vi.advanceTimersByTimeAsync(0);
     expect(readPort).toHaveBeenCalled();
     // The read returned no port, so motion was never used.
@@ -143,6 +152,7 @@ describe("createBacklightController", () => {
 
   it("setMethod('off') stops a running interval even with always set", async () => {
     const ctrl = makeController();
+    ctrl.setMethod("back");
     ctrl.setAlways(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(readPort).toHaveBeenCalled();

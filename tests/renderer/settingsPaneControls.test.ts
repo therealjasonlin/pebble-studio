@@ -114,8 +114,10 @@ describe("SettingsPane on the shared controls", () => {
     expect(q(src, "[role=radio]").map((r) => r.textContent)).toEqual(["System", "Custom"]);
     const bl = group(p.capturesEl, "Backlight keepalive");
     expect(q(bl, "[role=radio]").map((r) => r.textContent)).toEqual(["Back-press", "Motion"]);
-    q<HTMLButtonElement>(bl, "[role=radio]")[1].click();
-    expect(localStorage.getItem("pebble-studio:backlight-method")).toBe("motion");
+    // Nothing saved: Motion is selected.
+    expect(q(bl, "[role=radio]").map((r) => r.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+    q<HTMLButtonElement>(bl, "[role=radio]")[0].click();
+    expect(localStorage.getItem("pebble-studio:backlight-method")).toBe("back");
     expect(group(p.emulatorEl, "Temperature unit")).not.toBeNull();
   });
 
