@@ -46,6 +46,7 @@ const studio = {
     ipcRenderer.invoke("capture:save", name, bytes),
   nextCaptureName: (base: string, ext: string): Promise<string> =>
     ipcRenderer.invoke("capture:nextName", base, ext),
+  captureReveal: (file: string): Promise<void> => ipcRenderer.invoke("capture:reveal", file),
   // Backlight keepalive toggles (Task K).
   backlightAlways: (on: boolean): Promise<void> =>
     ipcRenderer.invoke("emu:backlightAlways", on),

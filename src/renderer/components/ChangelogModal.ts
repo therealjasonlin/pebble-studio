@@ -1,5 +1,6 @@
 import { CHANGELOG, type ChangelogEntry } from "../../shared/changelog.js";
 import { logoMark } from "../ui/logo.js";
+import { iconButton } from "../ui/iconButton.js";
 
 /** Pure: flatten changelog entries into render-ready sections (testable). */
 export function renderChangelogSections(
@@ -10,7 +11,7 @@ export function renderChangelogSections(
 
 /**
  * In-app "What's New / Changelog" modal. Built lazily; opened from the Help menu.
- * Reuses theme tokens. Close via the ✕, backdrop click, or Esc.
+ * Reuses theme tokens. Close via the close button, backdrop click, or Esc.
  */
 export interface ChangelogSdkInfo {
   version: string;
@@ -36,7 +37,7 @@ export class ChangelogModal {
     const v = await this.version().catch(() => "");
     const sdk = this.sdkInfo ? await this.sdkInfo().catch(() => null) : null;
     const sdkLine = sdk
-      ? `<div class="cl-sdk type-caption">SDK ${escapeHtml(sdk.version)} · ${sdk.source === "custom" ? "custom" : "bundled"}</div>`
+      ? `<div class="cl-sdk type-caption">SDK ${escapeHtml(sdk.version)}, ${sdk.source === "custom" ? "custom" : "bundled"}</div>`
       : "";
     const overlay = document.createElement("div");
     overlay.className = "cl-overlay";
@@ -49,7 +50,7 @@ export class ChangelogModal {
             <div class="cl-version">v${escapeHtml(v)}</div>
             ${sdkLine}
           </div>
-          <button class="cl-close" type="button" aria-label="Close">✕</button>
+          <span class="cl-close-slot"></span>
         </div>
         <div class="cl-body"></div>
       </div>`;
@@ -64,8 +65,9 @@ export class ChangelogModal {
       body.appendChild(sec);
     }
     const close = (): void => this.close();
-    const closeBtn = overlay.querySelector<HTMLButtonElement>(".cl-close")!;
-    closeBtn.addEventListener("click", close);
+    const closeBtn = iconButton({ icon: "close", label: "Close", onClick: close });
+    closeBtn.classList.add("cl-close");
+    overlay.querySelector(".cl-close-slot")!.replaceWith(closeBtn);
     overlay.addEventListener("mousedown", (e) => { if (e.target === overlay) close(); });
     this.onKey = (e: KeyboardEvent): void => {
       if (e.key === "Escape") { close(); return; }

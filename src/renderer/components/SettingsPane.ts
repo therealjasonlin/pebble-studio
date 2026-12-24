@@ -15,6 +15,7 @@ import {
 import {
   detectHostTimezone,
   DEFAULT_TIME_CONFIG,
+  RATE_MULT,
   type TimeConfig,
   type Rate,
 } from "../../main/backend/timeController.js";
@@ -29,11 +30,56 @@ import { loadBacklightAlways, loadBacklightMethod, saveBacklightMethod, type Kee
 import { LanguagePanel } from "./LanguagePanel.js";
 import { openDialog } from "./ConfirmDialog.js";
 import { planFullLauncherApply } from "../fullLauncherPlan.js";
+import { switchControl } from "../ui/switchControl.js";
+import { segmented, type Segmented } from "../ui/segmented.js";
+import { scrubNumber, type ScrubNumber } from "../ui/scrubNumber.js";
+import { button, type UiButton } from "../ui/button.js";
+import { statusDot } from "../ui/statusDot.js";
+import { icon } from "../ui/icons.js";
 
 type ThemeChoice = "light" | "dark";
 type BootMode = "auto" | "manual";
+type TimeSource = "system" | "custom";
 /** A switch row whose visual/closure state can be set externally without firing its onToggle. */
 type SwitchRow = HTMLElement & { setOn: (on: boolean) => void };
+
+/** The time rates in scrub order: the Rate scrub number steps through these. */
+const RATES: readonly Rate[] = ["frozen", "1x", "2x", "4x", "10x"];
+/** Scrub index for a stored rate; anything unknown falls back to 1×, never Frozen. */
+const rateIndex = (r: string | null): number => {
+  const i = RATES.indexOf(r as Rate);
+  return i >= 0 ? i : RATES.indexOf("1x");
+};
+
+/**
+ * Append `text` then a help `tip` to `line`, keeping the tip on the same line as
+ * the label's last word: that word and the tip share a no-wrap tail, so a long
+ * label wraps before its last word rather than leaving the icon alone on a line.
+ * Returns the text spans (so callers can style, hide or wire them).
+ */
+function appendLabelWithTip(line: HTMLElement, text: string, tip: HTMLElement, cls: string): HTMLElement[] {
+  const cut = text.lastIndexOf(" ");
+  const head = cut >= 0 ? text.slice(0, cut + 1) : "";
+  const last = cut >= 0 ? text.slice(cut + 1) : text;
+  const spans: HTMLElement[] = [];
+  if (head) {
+    const h = document.createElement("span");
+    h.className = cls;
+    h.textContent = head;
+    line.append(h);
+    spans.push(h);
+  }
+  const tail = document.createElement("span");
+  tail.className = "settings-label-tail";
+  const l = document.createElement("span");
+  l.className = cls;
+  l.textContent = last;
+  tail.append(l, tip);
+  line.append(tail);
+  spans.push(l);
+  return spans;
+}
+const rateText = (i: number): string => (i === 0 ? "Frozen" : `${RATE_MULT[RATES[i]]}\xD7`);
 
 /** Options for the boot-mode + capture-location + diagnostics controls (owned by main.ts). */
 interface SettingsOptions {
@@ -117,8 +163,8 @@ export function makeHelpTip(text: string): HTMLElement {
   tip.setAttribute("aria-label", text);
   const glyph = document.createElement("span");
   glyph.className = "help-tip__glyph";
-  glyph.textContent = "?";
   glyph.setAttribute("aria-hidden", "true");
+  glyph.append(icon("info", { size: 14 }));
   const bubble = document.createElement("span");
   bubble.className = "help-tip__bubble";
   bubble.textContent = text;
@@ -215,14 +261,14 @@ const ACTION_LABELS: Record<KeyAction, string> = {
   record: "Record GIF",
 };
 
-/** Pretty-print a bound key for display (e.g. ArrowLeft → "←", " " → "Space"). */
+/** Pretty-print a bound key for display (e.g. ArrowLeft is "Left arrow", " " is "Space"). */
 function keyLabel(key: string | null): string {
   if (key === null) return "Unbound";
   switch (key) {
-    case "ArrowLeft": return "←";
-    case "ArrowUp": return "↑";
-    case "ArrowRight": return "→";
-    case "ArrowDown": return "↓";
+    case "ArrowLeft": return "Left arrow";
+    case "ArrowUp": return "Up arrow";
+    case "ArrowRight": return "Right arrow";
+    case "ArrowDown": return "Down arrow";
     case " ": return "Space";
     case "Escape": return "Esc";
     default: return key.length === 1 ? key.toUpperCase() : key;
@@ -254,9 +300,7 @@ export class SettingsPane {
   readonly defaultWatchSlot: HTMLElement;
 
   private themeMode: ThemeChoice;
-  private readonly switchEl: HTMLButtonElement;
   private readonly watchSelect: HTMLSelectElement;
-  private readonly bootSwitchEl: HTMLButtonElement;
   private readonly captureDirValue: HTMLSpanElement;
   private readonly sdkVersionValue: HTMLSpanElement;
   private readonly sdkStatus: HTMLSpanElement;
@@ -303,8 +347,8 @@ export class SettingsPane {
   private hourSelect!: HTMLSelectElement;
   private minuteSelect!: HTMLSelectElement;
   private ampmSelect!: HTMLSelectElement;
-  private rateSelect!: HTMLSelectElement;
-  private sourceSelect!: HTMLSelectElement;
+  private rateScrub!: ScrubNumber;
+  private sourceSeg!: Segmented<TimeSource>;
   private runBtn!: HTMLButtonElement;
   private resetBtn!: HTMLButtonElement;
   private timeStatusEl!: HTMLElement;
@@ -358,32 +402,12 @@ export class SettingsPane {
     apprHeading.className = "settings-section-title type-body-strong";
     apprHeading.textContent = "Appearance";
 
-    const themeRow = document.createElement("div");
-    themeRow.className = "settings-row";
-
-    const themeText = document.createElement("div");
-    themeText.className = "settings-row-text";
-    const themeLabel = document.createElement("span");
-    themeLabel.className = "settings-row-label type-body";
-    themeLabel.textContent = "Dark theme";
-    const themeDesc = document.createElement("span");
-    themeDesc.className = "settings-row-desc type-caption";
-    themeDesc.textContent = "Switch between the light and dark Fluent themes.";
-    themeText.append(themeLabel, themeDesc);
-
-    // Fluent toggle switch (pill track + knob).
-    this.switchEl = document.createElement("button");
-    this.switchEl.type = "button";
-    this.switchEl.className = "fluent-switch";
-    this.switchEl.setAttribute("role", "switch");
-    this.switchEl.setAttribute("aria-label", "Dark theme");
-    const knob = document.createElement("span");
-    knob.className = "fluent-switch-knob";
-    knob.setAttribute("aria-hidden", "true");
-    this.switchEl.appendChild(knob);
-    this.switchEl.addEventListener("click", () => this.toggleTheme());
-
-    themeRow.append(themeText, this.switchEl);
+    const themeRow = this.makeSwitchRow(
+      "Dark theme",
+      "Switch between the light and dark themes.",
+      this.themeMode === "dark",
+      (on) => this.setTheme(on ? "dark" : "light"),
+    );
     appearance.append(apprHeading, themeRow);
 
     // ── Default watch section ─────────────────────────────────────────────
@@ -434,34 +458,12 @@ export class SettingsPane {
 
     // Boot mode row: Auto/Manual Fluent switch ("on" = auto-boot on selection;
     // "off" = manual, load chrome and wait for Launch). Default Manual.
-    const bootRow = document.createElement("div");
-    bootRow.className = "settings-row";
-
-    const bootText = document.createElement("div");
-    bootText.className = "settings-row-text";
-    const bootLabelLine = document.createElement("div");
-    bootLabelLine.className = "settings-row-labelline";
-    const bootLabel = document.createElement("span");
-    bootLabel.className = "settings-row-label type-body";
-    bootLabel.textContent = "Auto-boot on switch";
-    bootLabelLine.append(
-      bootLabel,
-      makeHelpTip("On: boot when a model is selected. Off: load the chrome and wait for Launch."),
+    const bootRow = this.makeSwitchRow(
+      "Auto-boot on switch",
+      "On: boot when a model is selected. Off: load the chrome and wait for Launch.",
+      this.bootMode === "auto",
+      (on) => this.setBootMode(on ? "auto" : "manual"),
     );
-    bootText.append(bootLabelLine);
-
-    this.bootSwitchEl = document.createElement("button");
-    this.bootSwitchEl.type = "button";
-    this.bootSwitchEl.className = "fluent-switch";
-    this.bootSwitchEl.setAttribute("role", "switch");
-    this.bootSwitchEl.setAttribute("aria-label", "Auto-boot on switch");
-    const bootKnob = document.createElement("span");
-    bootKnob.className = "fluent-switch-knob";
-    bootKnob.setAttribute("aria-hidden", "true");
-    this.bootSwitchEl.appendChild(bootKnob);
-    this.bootSwitchEl.addEventListener("click", () => this.toggleBootMode());
-
-    bootRow.append(bootText, this.bootSwitchEl);
 
     // Pre-boot on app start (Task 5): warm-boot the startup watch in the
     // background right after launch so the first Launch attaches near-instantly.
@@ -499,32 +501,28 @@ export class SettingsPane {
       localStorage.removeItem("pebble-studio:time-custom");
     }
 
-    // Time source dropdown (System / Custom).
-    const sourceControl = document.createElement("label");
+    // Time source: live host time, or a fixed custom date/time. System greys
+    // out the custom date/time/rate controls. Built once; startup sets System.
+    const sourceControl = document.createElement("div");
     sourceControl.className = "settings-watch-control";
     const sourceLabel = document.createElement("span");
     sourceLabel.className = "settings-watch-label type-body";
     sourceLabel.textContent = "Time source";
-    this.sourceSelect = document.createElement("select");
-    this.sourceSelect.className = "settings-watch-select";
-    // Two mutually-exclusive intents: live host time, or a fixed custom date/time.
-    // System greys out the custom date/time/rate controls.
-    for (const [value, text] of [
-      ["system", "System"],
-      ["custom", "Custom date & time"],
-    ]) {
-      const opt = document.createElement("option");
-      opt.value = value;
-      opt.textContent = text;
-      this.sourceSelect.appendChild(opt);
-    }
-    // Coerce a stored "zone" source (removed feature) back to "system" so an
-    // upgrading user isn't stranded in a mode that no longer exists.
-    {
-      const storedSource = localStorage.getItem(TIME_SOURCE_KEY);
-      this.sourceSelect.value = storedSource === "custom" ? "custom" : "system";
-    }
-    sourceControl.append(sourceLabel, this.sourceSelect);
+    this.sourceSeg = segmented<TimeSource>({
+      label: "Time source",
+      options: [
+        { value: "system", label: "System" },
+        { value: "custom", label: "Custom" },
+      ],
+      value: "system",
+      onChange: (mode) => this.onSourceChange(mode),
+    });
+    sourceControl.append(sourceLabel, this.sourceSeg.el);
+
+    const markDirty = (): void => {
+      this.timeDirty = true;
+      this.renderTimeStatus();
+    };
 
     // Custom date input (enabled only when source === "custom").
     const dateControl = document.createElement("label");
@@ -587,25 +585,23 @@ export class SettingsPane {
     timeSelects.append(this.hourSelect, this.minuteSelect, this.ampmSelect);
     timeControl.append(timeInputLabel, timeSelects);
 
-    // Rate dropdown (Custom only): Frozen / 1× / 2× / 4× / 10×. Rates drive the
-    // emulator's clock shim — exact multipliers, and Frozen stops seconds too
-    // (see timeController's control-file contract).
-    const rateControl = document.createElement("label");
-    rateControl.className = "settings-watch-control";
-    const rateLabel = document.createElement("span");
-    rateLabel.className = "settings-watch-label type-body";
-    rateLabel.textContent = "Rate";
-    this.rateSelect = document.createElement("select");
-    this.rateSelect.className = "settings-watch-select";
-    for (const [value, text] of [
-      ["frozen", "Frozen"], ["1x", "1×"], ["2x", "2×"], ["4x", "4×"], ["10x", "10×"],
-    ]) {
-      const opt = document.createElement("option");
-      opt.value = value;
-      opt.textContent = text;
-      this.rateSelect.appendChild(opt);
-    }
-    rateControl.append(rateLabel, this.rateSelect);
+    // Rate (Custom only): a scrub number stepping through Frozen, 1×, 2×, 4×
+    // and 10×. Rates drive the emulator's clock shim: exact multipliers, and
+    // Frozen stops seconds too (see timeController's control-file contract).
+    this.rateScrub = scrubNumber({
+      label: "Rate",
+      value: rateIndex("1x"),
+      min: 0,
+      max: RATES.length - 1,
+      step: 1,
+      pxPerStep: 16,
+      format: rateText,
+      onChange: (i) => {
+        localStorage.setItem(TIME_RATE_KEY, RATES[i]);
+        markDirty();
+      },
+    });
+    const rateControl = this.rateScrub.el;
 
     // 24-hour clock toggle (default OFF — 12-hour is the default).
     const hour24Row = this.makeSwitchRow(
@@ -632,44 +628,18 @@ export class SettingsPane {
     // Run / Reset buttons + status line.
     const timeButtons = document.createElement("div");
     timeButtons.className = "settings-time-buttons";
-    this.runBtn = document.createElement("button");
-    this.runBtn.type = "button";
-    this.runBtn.className = "lib-pick-btn";
-    this.runBtn.textContent = "Run custom time";
-    this.resetBtn = document.createElement("button");
-    this.resetBtn.type = "button";
-    this.resetBtn.className = "lib-pick-btn";
-    this.resetBtn.textContent = "Reset to system";
+    this.runBtn = button({ label: "Run custom time", onClick: () => this.applyCustom() }).el;
+    this.resetBtn = button({
+      label: "Reset to system",
+      variant: "quiet",
+      onClick: () => { this.sourceSeg.set("system"); this.selectSystem(); },
+    }).el;
     timeButtons.append(this.runBtn, this.resetBtn);
 
     this.timeStatusEl = document.createElement("div");
     this.timeStatusEl.className = "settings-time-status";
 
     // ── Apply model: edits only mark dirty; watch changes on explicit apply. ──
-    this.sourceSelect.addEventListener("change", () => {
-      const mode = this.sourceSelect.value;
-      if (mode === "custom") {
-        // Fixed instant in the host zone: prefill now, default Frozen.
-        // Explicit apply via "Run custom time" — don't push on select.
-        const { date, time: t } = nowDateTimeLocal();
-        this.dateInput.value = date;
-        localStorage.setItem(TIME_CUSTOM_DATE_KEY, date);
-        this.setCustomTime24(t); // t is canonical 24h "HH:MM"
-        this.rateSelect.value = "frozen";
-        localStorage.setItem(TIME_RATE_KEY, "frozen");
-        localStorage.setItem(TIME_SOURCE_KEY, "custom");
-        this.timeDirty = true;
-        this.syncTimeEnabled();
-        this.renderTimeStatus();
-      } else {
-        this.selectSystem();
-      }
-    });
-
-    const markDirty = (): void => {
-      this.timeDirty = true;
-      this.renderTimeStatus();
-    };
     this.dateInput.addEventListener("change", () => {
       localStorage.setItem(TIME_CUSTOM_DATE_KEY, this.dateInput.value);
       markDirty();
@@ -684,15 +654,6 @@ export class SettingsPane {
     this.hourSelect.addEventListener("change", onTimeSelectChange);
     this.minuteSelect.addEventListener("change", onTimeSelectChange);
     this.ampmSelect.addEventListener("change", onTimeSelectChange);
-    this.rateSelect.addEventListener("change", () => {
-      localStorage.setItem(TIME_RATE_KEY, this.rateSelect.value);
-      markDirty();
-    });
-    this.runBtn.addEventListener("click", () => this.applyCustom());
-    this.resetBtn.addEventListener("click", () => {
-      this.sourceSelect.value = "system";
-      this.selectSystem();
-    });
 
     this.timeNoteEl = document.createElement("p");
     this.timeNoteEl.className = "settings-row-desc type-caption";
@@ -717,39 +678,50 @@ export class SettingsPane {
     const rawPct = localStorage.getItem(BAT_PCT_KEY);
     const startPct = rawPct !== null ? Math.max(0, Math.min(100, Number(rawPct) || 0)) : 80;
 
-    const pctControl = document.createElement("label");
-    pctControl.className = "settings-watch-control";
-    const pctLabel = document.createElement("span");
-    pctLabel.className = "settings-watch-label type-body";
-    pctLabel.textContent = "Level";
-    const pctReadout = document.createElement("span");
-    pctReadout.className = "type-body";
-    pctReadout.textContent = `${startPct}%`;
-    const pctSlider = document.createElement("input");
-    pctSlider.type = "range";
-    pctSlider.min = "0";
-    pctSlider.max = "100";
-    pctSlider.step = "1";
-    pctSlider.value = String(startPct);
-
     let batteryDirty = false;
-    const batBtn = document.createElement("button");
-    batBtn.type = "button";
-    batBtn.className = "lib-pick-btn";
-    batBtn.textContent = "Set battery";
     const batStatus = document.createElement("span");
     batStatus.className = "settings-row-desc type-caption";
+    const pctScrub = scrubNumber({
+      label: "Battery level",
+      value: startPct,
+      min: 0,
+      max: 100,
+      step: 10,
+      format: (v) => `${v}%`,
+      onChange: (v) => {
+        localStorage.setItem(BAT_PCT_KEY, String(v));
+        markBatteryDirty();
+      },
+    });
+    const batBtn = button({
+      label: "Set battery",
+      doneLabel: "Battery set",
+      onClick: () => {
+        // Pre-check liveness: setBattery against a stopped watch fails with a raw
+        // IPC error. Give a friendly nudge instead. (Absent injection = assume live.)
+        if (this.isEmuLive && !this.isEmuLive()) {
+          batStatus.textContent = "The watch isn't running. Launch it first.";
+          return;
+        }
+        const [pct, charging] = buildBatteryCall(String(pctScrub.value), localStorage.getItem(BAT_CHG_KEY));
+        batStatus.textContent = "";
+        return window.studio.setBattery(pct, charging).then(
+          () => {
+            batStatus.textContent = `Set to ${pct}%${charging ? ", charging" : ""}.`;
+            batteryDirty = false;
+            batBtn.el.classList.remove("needs-apply");
+          },
+          (e: unknown) => {
+            batStatus.textContent = `Failed: ${e instanceof Error ? e.message : String(e)}`;
+            throw e;
+          },
+        );
+      },
+    });
     const markBatteryDirty = (): void => {
       batteryDirty = true;
-      batBtn.classList.toggle("lib-pick-btn--needs-apply", true);
+      batBtn.el.classList.toggle("needs-apply", batteryDirty);
     };
-
-    pctSlider.addEventListener("input", () => {
-      pctReadout.textContent = `${pctSlider.value}%`;
-      localStorage.setItem(BAT_PCT_KEY, pctSlider.value);
-      markBatteryDirty();
-    });
-    pctControl.append(pctLabel, pctSlider, pctReadout);
 
     const chargeRow = this.makeSwitchRow(
       "Charging",
@@ -758,25 +730,7 @@ export class SettingsPane {
       (on) => { localStorage.setItem(BAT_CHG_KEY, on ? "true" : "false"); markBatteryDirty(); },
     );
 
-    batBtn.addEventListener("click", () => {
-      // Pre-check liveness: setBattery against a stopped watch fails with a raw IPC
-      // error. Give a friendly nudge instead. (Absent injection = assume live.)
-      if (this.isEmuLive && !this.isEmuLive()) {
-        batStatus.textContent = "Watch isn't running — launch it first.";
-        return;
-      }
-      const [pct, charging] = buildBatteryCall(pctSlider.value, localStorage.getItem(BAT_CHG_KEY));
-      batStatus.textContent = "Setting…";
-      void window.studio.setBattery(pct, charging)
-        .then(() => {
-          batStatus.textContent = `Set to ${pct}%${charging ? " (charging)" : ""}.`;
-          batteryDirty = false;
-          batBtn.classList.remove("lib-pick-btn--needs-apply");
-        })
-        .catch((e: unknown) => { batStatus.textContent = `Failed: ${e instanceof Error ? e.message : String(e)}`; });
-    });
-
-    battery.append(batteryHeading, pctControl, chargeRow, batBtn, batStatus);
+    battery.append(batteryHeading, pctScrub.el, chargeRow, batBtn.el, batStatus);
 
     // ── Simulated environment (location + weather) ────────────────────────
     const sim = document.createElement("section");
@@ -797,17 +751,14 @@ export class SettingsPane {
       isDay: DEFAULT_SIM_ENV.weather.isDay,
     };
 
-    const simApplyBtn = document.createElement("button");
-    simApplyBtn.type = "button";
-    simApplyBtn.className = "lib-pick-btn";
-    simApplyBtn.textContent = "Apply";
+    const simApplyBtn = button({ label: "Apply", doneLabel: "Applied", onClick: () => applySim() });
     const simStatus = document.createElement("span");
     simStatus.className = "settings-row-desc type-caption";
 
     let simDirty = false;
     const markSimDirty = (): void => {
       simDirty = true;
-      simApplyBtn.classList.toggle("lib-pick-btn--needs-apply", true);
+      simApplyBtn.el.classList.add("needs-apply");
     };
 
     // Enable toggle.
@@ -895,7 +846,7 @@ export class SettingsPane {
     condControl.append(condLabel, condSelect);
 
     // Temperature + unit toggle.
-    const tempControl = document.createElement("label");
+    const tempControl = document.createElement("div");
     tempControl.className = "settings-watch-control";
     const tempLabel = document.createElement("span");
     tempLabel.className = "settings-watch-label type-body";
@@ -903,23 +854,24 @@ export class SettingsPane {
     const tempInput = document.createElement("input");
     tempInput.type = "number"; tempInput.step = "1"; tempInput.value = String(simState.tempInput);
     tempInput.className = "settings-watch-select"; tempInput.style.width = "5em";
-    const unitBtn = document.createElement("button");
-    unitBtn.type = "button"; unitBtn.className = "lib-pick-btn";
-    unitBtn.textContent = `°${simState.units}`;
-    unitBtn.title = "Toggle the unit you enter the temperature in (does not change what the watch shows)";
-    unitBtn.addEventListener("click", () => {
-      // Convert the current displayed value to the other unit so the meaning is preserved.
-      const asC = tempInputToC(Number(tempInput.value) || 0, simState.units);
-      simState.units = simState.units === "F" ? "C" : "F";
-      simState.tempInput = Math.round(tempCToDisplay(asC, simState.units));
-      tempInput.value = String(simState.tempInput);
-      unitBtn.textContent = `°${simState.units}`;
-      markSimDirty();
+    // The unit you ENTER the temperature in (does not change what the watch
+    // shows). Switching converts the current value so its meaning is kept.
+    const unitSeg = segmented<"F" | "C">({
+      label: "Temperature unit",
+      options: [{ value: "F", label: "°F" }, { value: "C", label: "°C" }],
+      value: simState.units,
+      onChange: (units) => {
+        const asC = tempInputToC(Number(tempInput.value) || 0, simState.units);
+        simState.units = units;
+        simState.tempInput = Math.round(tempCToDisplay(asC, simState.units));
+        tempInput.value = String(simState.tempInput);
+        markSimDirty();
+      },
     });
     tempInput.addEventListener("input", () => { simState.tempInput = Number(tempInput.value) || 0; markSimDirty(); });
     const tempWrap = document.createElement("div");
     tempWrap.className = "settings-time-selects";
-    tempWrap.append(tempInput, unitBtn);
+    tempWrap.append(tempInput, unitSeg.el);
     tempControl.append(tempLabel, tempWrap);
 
     // Day/night.
@@ -930,9 +882,9 @@ export class SettingsPane {
       (on) => { simState.isDay = on; markSimDirty(); },
     );
 
-    simApplyBtn.addEventListener("click", () => {
+    const applySim = (): Promise<void> => {
       const cfg = buildSimConfigFromUi(simState);
-      simStatus.textContent = "Applying…";
+      simStatus.textContent = "";
       // Arm bridge-dead suppression BEFORE the round-trip: if the backend reboots
       // the live emulator, the health monitor would otherwise see the expected
       // restart as a crash and race an auto-relaunch against the refresh. The
@@ -940,10 +892,10 @@ export class SettingsPane {
       // throw), so suppression is never left stuck on and never depends on the
       // reconnect handler being wired.
       this.onWeatherRefreshBegin?.();
-      void window.studio.simSet(cfg)
+      return window.studio.simSet(cfg)
         .then(async (res) => {
           simDirty = false;
-          simApplyBtn.classList.remove("lib-pick-btn--needs-apply");
+          simApplyBtn.el.classList.remove("needs-apply");
           // When live, the backend rebooted the emulator to clear watchface fetch
           // caches; reconnect the VNC canvas (it's pointing at the dead qemu) the
           // same way "Clear emulator" does, else the screen stays black.
@@ -957,11 +909,12 @@ export class SettingsPane {
         })
         .catch((e: unknown) => {
           simStatus.textContent = `Failed: ${e instanceof Error ? e.message : String(e)}`;
+          throw e;
         })
         .finally(() => { this.onWeatherRefreshEnd?.(); });
-    });
+    };
 
-    sim.append(simHeading, enableRow, locControl, customRow, condControl, tempControl, dayRow, simApplyBtn, simStatus);
+    sim.append(simHeading, enableRow, locControl, customRow, condControl, tempControl, dayRow, simApplyBtn.el, simStatus);
 
     // Hydrate from the persisted control file (falls back to the seeded defaults).
     void window.studio.simGet().then((cfg) => {
@@ -976,12 +929,12 @@ export class SettingsPane {
       latInput.value = String(cfg.location.lat); lonInput.value = String(cfg.location.lon);
       condSelect.value = cfg.weather.condition;
       tempInput.value = String(simState.tempInput);
-      unitBtn.textContent = `°${cfg.units}`;
+      unitSeg.set(cfg.units);
       enableRow.setOn(cfg.enabled);
       dayRow.setOn(cfg.weather.isDay);
       syncCustomVisibility();
       simDirty = false;
-      simApplyBtn.classList.remove("lib-pick-btn--needs-apply");
+      simApplyBtn.el.classList.remove("needs-apply");
     }).catch(() => { /* keep seeded defaults */ });
 
     // ── Health section ────────────────────────────────────────────────────
@@ -1020,13 +973,9 @@ export class SettingsPane {
     this.captureDirValue.textContent = storedDir ?? "Downloads (default)";
     captureText.append(captureLabel, this.captureDirValue);
 
-    const captureBtn = document.createElement("button");
-    captureBtn.type = "button";
-    captureBtn.className = "lib-pick-btn";
-    captureBtn.textContent = "Change…";
-    captureBtn.addEventListener("click", () => void this.pickCaptureDir());
+    const captureBtn = button({ label: "Change folder", onClick: () => { void this.pickCaptureDir(); } });
 
-    captureRow.append(captureText, captureBtn);
+    captureRow.append(captureText, captureBtn.el);
     capture.append(captureHeading, captureRow);
 
     // K: "Backlight during capture" — briefly presses Back to wake the backlight
@@ -1042,35 +991,29 @@ export class SettingsPane {
 
     // Backlight keepalive METHOD (Back-press / Motion). The on/off is the toolbar's
     // Backlight toggle (backlightPref.ts).
-    const blMethodControl = document.createElement("label");
+    const blMethodControl = document.createElement("div");
     blMethodControl.className = "settings-watch-control";
     const blMethodLabelLine = document.createElement("div");
     blMethodLabelLine.className = "settings-row-labelline";
-    const blMethodLabel = document.createElement("span");
-    blMethodLabel.className = "settings-watch-label type-body";
-    blMethodLabel.textContent = "Backlight keepalive";
-    blMethodLabelLine.append(
-      blMethodLabel,
+    appendLabelWithTip(
+      blMethodLabelLine,
+      "Backlight keepalive",
       makeHelpTip("How the toolbar's Backlight toggle keeps the screen lit: Back-press wakes it but navigates menus; Motion wakes it but triggers shake handlers."),
+      "settings-watch-label type-body",
     );
-    const blMethodSelect = document.createElement("select");
-    blMethodSelect.className = "settings-watch-select settings-watch-select--compact";
-    for (const [value, text] of [
-      ["back", "Back-press"],
-      ["motion", "Motion"],
-    ]) {
-      const opt = document.createElement("option");
-      opt.value = value;
-      opt.textContent = text;
-      blMethodSelect.appendChild(opt);
-    }
-    blMethodSelect.value = loadBacklightMethod();
-    blMethodSelect.addEventListener("change", () => {
-      const value: KeepaliveMethod = blMethodSelect.value === "motion" ? "motion" : "back";
-      saveBacklightMethod(value);
-      void window.studio.backlightMethod(value).catch(() => {});
+    const blMethodSeg = segmented<KeepaliveMethod>({
+      label: "Backlight keepalive",
+      options: [
+        { value: "back", label: "Back-press" },
+        { value: "motion", label: "Motion" },
+      ],
+      value: loadBacklightMethod(),
+      onChange: (value) => {
+        saveBacklightMethod(value);
+        void window.studio.backlightMethod(value).catch(() => {});
+      },
     });
-    blMethodControl.append(blMethodLabelLine, blMethodSelect);
+    blMethodControl.append(blMethodLabelLine, blMethodSeg.el);
 
     // Apply the persisted keepalive to main on startup. Default OFF: the keepalive
     // sends real Back presses / motion taps that can navigate menus, so it's opt-in.
@@ -1107,13 +1050,9 @@ export class SettingsPane {
     keyHeading.textContent = "Keyboard";
     keyHeader.append(keyHeading, makeHelpTip("Bind keys to emulator buttons (active only while live)."));
 
-    const resetBtn = document.createElement("button");
-    resetBtn.type = "button";
-    resetBtn.className = "lib-pick-btn";
-    resetBtn.textContent = "Reset to defaults";
-    resetBtn.addEventListener("click", () => this.resetBindings());
+    const resetBtn = button({ label: "Reset to defaults", variant: "quiet", onClick: () => this.resetBindings() });
 
-    keyboard.append(keyHeader, this.keyRowsHost, resetBtn);
+    keyboard.append(keyHeader, this.keyRowsHost, resetBtn.el);
     this.renderKeyRows();
 
     // ── Advanced section (J) ──────────────────────────────────────────────
@@ -1210,24 +1149,12 @@ export class SettingsPane {
     sdkRow.append(sdkText);
 
     // Buttons on their own row below the version.
-    const sdkUploadBtn = document.createElement("button");
-    sdkUploadBtn.type = "button";
-    sdkUploadBtn.className = "lib-pick-btn";
-    sdkUploadBtn.textContent = "Upload archive";
+    const sdkUploadBtn = button({ label: "Upload archive" }).el;
     // Windows' open dialog cannot pick a file and a directory in one picker, so
     // an extracted SDK tree needs its own entry point into the same install path.
-    const sdkUploadDirBtn = document.createElement("button");
-    sdkUploadDirBtn.type = "button";
-    sdkUploadDirBtn.className = "lib-pick-btn";
-    sdkUploadDirBtn.textContent = "Upload folder";
-    const sdkResetBtn = document.createElement("button");
-    sdkResetBtn.type = "button";
-    sdkResetBtn.className = "lib-pick-btn";
-    sdkResetBtn.textContent = "Reset to bundled";
-    const sdkFullBtn = document.createElement("button");
-    sdkFullBtn.type = "button";
-    sdkFullBtn.className = "lib-pick-btn";
-    sdkFullBtn.textContent = "Make full-featured";
+    const sdkUploadDirBtn = button({ label: "Upload folder" }).el;
+    const sdkResetBtn = button({ label: "Reset to bundled" }).el;
+    const sdkFullBtn = button({ label: "Make full-featured" }).el;
     sdkFullBtn.disabled = true; // enabled by applySdkInfo when a custom SDK is active
     this.sdkFullBtn = sdkFullBtn;
 
@@ -1281,9 +1208,6 @@ export class SettingsPane {
       }
     }
 
-    this.syncSwitch();
-    this.syncBootSwitch();
-
     // ── Time startup: restore persisted values, then apply once (resume). ──
     {
       const stored = nowDateTimeLocal();
@@ -1291,14 +1215,14 @@ export class SettingsPane {
       // Legacy values were written by a native time input (always 24h "HH:MM"),
       // so parseTimeInput accepts them; fall back to "now" if absent/invalid.
       this.customTime24 = parseTimeInput(localStorage.getItem(TIME_CUSTOM_TIME_KEY) ?? "") ?? stored.time;
-      this.rateSelect.value = localStorage.getItem(TIME_RATE_KEY) ?? "1x";
+      this.rateScrub.set(rateIndex(localStorage.getItem(TIME_RATE_KEY)));
       this.hour24 = localStorage.getItem(TIME_HOUR24_KEY) === "true"; // default OFF (12h)
       this.writeCanonToSelects(this.customTime24);
       // Time source always starts at System on launch — a persisted Custom time
       // (often a now-stale timestamp) shouldn't silently drive the watch across
       // restarts. The custom field values above stay populated so switching to
       // Custom restores the last-used date/time/timezone.
-      this.sourceSelect.value = "system";
+      this.sourceSeg.set("system");
       localStorage.setItem(TIME_SOURCE_KEY, "system");
       this.syncTimeEnabled();
       this.applySystem();
@@ -1314,6 +1238,31 @@ export class SettingsPane {
   /** Current state of the 24-hour toggle. */
   private read24h(): boolean {
     return this.hour24;
+  }
+
+  /** The Rate the scrub number points at. */
+  private rateValue(): Rate {
+    return RATES[this.rateScrub.value] ?? "1x";
+  }
+
+  /** Time source segmented control changed. Custom stages a fixed instant in the
+   * host zone (prefilled with now, Frozen) for an explicit "Run custom time";
+   * System applies right away. */
+  private onSourceChange(mode: TimeSource): void {
+    if (mode === "custom") {
+      const { date, time: t } = nowDateTimeLocal();
+      this.dateInput.value = date;
+      localStorage.setItem(TIME_CUSTOM_DATE_KEY, date);
+      this.setCustomTime24(t); // t is canonical 24h "HH:MM"
+      this.rateScrub.set(rateIndex("frozen"));
+      localStorage.setItem(TIME_RATE_KEY, "frozen");
+      localStorage.setItem(TIME_SOURCE_KEY, "custom");
+      this.timeDirty = true;
+      this.syncTimeEnabled();
+      this.renderTimeStatus();
+    } else {
+      this.selectSystem();
+    }
   }
 
   /** Read the three custom-time selects and fold them back into the canonical
@@ -1385,12 +1334,14 @@ export class SettingsPane {
    *  - Custom: date/time/rate enabled; Run + Reset.
    */
   private syncTimeEnabled(): void {
-    const custom = this.sourceSelect.value === "custom";
+    const custom = this.sourceSeg.value === "custom";
     this.dateInput.disabled = !custom;
     this.hourSelect.disabled = !custom;
     this.minuteSelect.disabled = !custom;
     this.ampmSelect.disabled = !custom;
-    this.rateSelect.disabled = !custom;
+    // scrubNumber has no disabled state: make it inert (no focus, no pointer).
+    this.rateScrub.el.inert = !custom;
+    this.rateScrub.el.classList.toggle("is-disabled", !custom);
     this.runBtn.disabled = !custom;
     // Contextual buttons: Run + Reset only in Custom; hidden in System.
     this.runBtn.hidden = !custom;
@@ -1461,7 +1412,7 @@ export class SettingsPane {
     return {
       ...DEFAULT_TIME_CONFIG,
       source: "custom",
-      rate: this.rateSelect.value as Rate,
+      rate: this.rateValue(),
       timezone: detectHostTimezone(),
       hour24: this.read24h(),
       customWallMs: customWallMs(this.dateInput.value, this.customTime24),
@@ -1482,7 +1433,7 @@ export class SettingsPane {
     }
     localStorage.setItem(TIME_CUSTOM_DATE_KEY, this.dateInput.value);
     localStorage.setItem(TIME_CUSTOM_TIME_KEY, this.customTime24);
-    localStorage.setItem(TIME_RATE_KEY, this.rateSelect.value);
+    localStorage.setItem(TIME_RATE_KEY, this.rateValue());
     localStorage.setItem(TIME_SOURCE_KEY, "custom");
     this.applyConfig(this.buildCustomConfig());
     this.renderTimeStatus();
@@ -1491,13 +1442,13 @@ export class SettingsPane {
   /** Update the status line under the Run/Reset buttons. */
   private renderTimeStatus(): void {
     const el = this.timeStatusEl;
-    const mode = this.sourceSelect.value;
+    const mode = this.sourceSeg.value;
     // Highlight the apply button whenever a staged custom config (date, time, or
     // rate) hasn't been pushed to the watch yet, so it's obvious that editing a
     // control — e.g. switching the rate to 2×/4×/10× — does nothing until "Run
     // custom time" is pressed. Platform-agnostic: the apply model is shared.
     this.runBtn.classList.toggle(
-      "lib-pick-btn--needs-apply",
+      "needs-apply",
       mode === "custom" && this.timeDirty,
     );
     if (mode !== "custom") {
@@ -1506,7 +1457,7 @@ export class SettingsPane {
       return;
     }
     if (this.timeDirty) {
-      el.textContent = 'Edited — press "Run custom time" to apply';
+      el.textContent = "Edited. Press Run custom time to apply.";
       el.classList.add("settings-time-status--edited");
       el.classList.remove("settings-time-status--running");
       return;
@@ -1527,12 +1478,15 @@ export class SettingsPane {
       timeStr = `${h}:${mm} ${ampm}`;
     }
     const when = `${months[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()} ${timeStr}`;
-    const rate = this.rateSelect.value;
+    const rate = this.rateValue();
     const suffix =
       rate === "frozen" ? "frozen"
-      : rate === "1x" ? "ticking at 1×"
-      : `running at ${rate}`;
-    el.textContent = `● ${when} · ${suffix}`;
+      : rate === "1x" ? "ticking at 1\xD7"
+      : `at ${RATE_MULT[rate]}\xD7`;
+    const text = document.createElement("span");
+    text.className = "settings-time-status__text";
+    text.textContent = `${when}, ${suffix}`;
+    el.replaceChildren(statusDot("running").el, text);
     el.classList.add("settings-time-status--running");
     el.classList.remove("settings-time-status--edited");
   }
@@ -1548,21 +1502,38 @@ export class SettingsPane {
     onToggle: (on: boolean) => void,
   ): SwitchRow {
     const row = document.createElement("div");
-    row.className = "settings-row";
+    row.className = "settings-row settings-switch-row";
+
+    // The visible label sits on the left so a "?" help tip can follow its last
+    // word; the switch keeps the same label as its accessible name (visually
+    // hidden inside it, see .ui-switch--bare), so the visible copy is
+    // aria-hidden and clicking it flips the switch.
+    const sc = switchControl({ label, checked: initialOn, onChange: onToggle });
+    sc.el.classList.add("ui-switch--bare");
+    const switchBtn = sc.el.querySelector<HTMLButtonElement>("button")!;
 
     const text = document.createElement("div");
     text.className = "settings-row-text";
     const labelLine = document.createElement("div");
     labelLine.className = "settings-row-labelline";
-    const labelEl = document.createElement("span");
-    labelEl.className = "settings-row-label type-body";
-    labelEl.textContent = label;
     // A blurb longer than one line goes behind a "?" tooltip right after the
     // label's last word; a short one stays inline below the label. (The tooltip
     // clamps itself inside the pane, so the trailing "?" can't cause overflow.)
     const longDesc = desc.length > ONE_LINE_DESC_CHARS;
-    labelLine.append(labelEl);
-    if (longDesc) labelLine.append(makeHelpTip(desc));
+    let labelSpans: HTMLElement[];
+    if (longDesc) {
+      labelSpans = appendLabelWithTip(labelLine, label, makeHelpTip(desc), "settings-row-label type-body");
+    } else {
+      const labelEl = document.createElement("span");
+      labelEl.className = "settings-row-label type-body";
+      labelEl.textContent = label;
+      labelLine.append(labelEl);
+      labelSpans = [labelEl];
+    }
+    for (const span of labelSpans) {
+      span.setAttribute("aria-hidden", "true");
+      span.addEventListener("click", () => switchBtn.click());
+    }
     text.append(labelLine);
     if (!longDesc) {
       const descEl = document.createElement("span");
@@ -1571,33 +1542,8 @@ export class SettingsPane {
       text.append(descEl);
     }
 
-    const sw = document.createElement("button");
-    sw.type = "button";
-    sw.className = "fluent-switch";
-    sw.setAttribute("role", "switch");
-    sw.setAttribute("aria-label", label);
-    const knob = document.createElement("span");
-    knob.className = "fluent-switch-knob";
-    knob.setAttribute("aria-hidden", "true");
-    sw.appendChild(knob);
-
-    let on = initialOn;
-    const sync = (): void => {
-      sw.classList.toggle("fluent-switch--on", on);
-      sw.setAttribute("aria-checked", on ? "true" : "false");
-    };
-    sw.addEventListener("click", () => {
-      on = !on;
-      sync();
-      onToggle(on);
-    });
-    sync();
-
-    row.append(text, sw);
-    (row as unknown as SwitchRow).setOn = (next: boolean): void => {
-      on = next;
-      sync();
-    };
+    row.append(text, sc.el);
+    (row as unknown as SwitchRow).setOn = (next: boolean): void => sc.set(next);
     return row as unknown as SwitchRow;
   }
 
@@ -1618,13 +1564,11 @@ export class SettingsPane {
       keyEl.textContent = keyLabel(this.bindings[action]);
       text.append(labelEl, keyEl);
 
-      const rebindBtn = document.createElement("button");
-      rebindBtn.type = "button";
-      rebindBtn.className = "lib-pick-btn";
-      rebindBtn.textContent = "Rebind";
-      rebindBtn.addEventListener("click", () => this.startRebind(action, rebindBtn));
+      const rebindBtn = button({ label: "Rebind" });
+      rebindBtn.el.setAttribute("aria-label", `Rebind ${ACTION_LABELS[action]}`);
+      rebindBtn.el.addEventListener("click", () => this.startRebind(action, rebindBtn));
 
-      row.append(text, rebindBtn);
+      row.append(text, rebindBtn.el);
       this.keyRowsHost.appendChild(row);
     }
   }
@@ -1633,10 +1577,11 @@ export class SettingsPane {
    * Enter rebind-capture for an action: the next keydown (other than Esc) becomes
    * that action's key, persists, and notifies EmulatorView. Esc cancels.
    */
-  private startRebind(action: KeyAction, btn: HTMLButtonElement): void {
+  private startRebind(action: KeyAction, ui: UiButton): void {
     this.cancelRebind(); // only one capture at a time
-    btn.textContent = "Press a key…";
-    btn.classList.add("lib-pick-btn--active");
+    const btn = ui.el;
+    ui.setState("rest", "Press a key");
+    btn.classList.add("is-armed");
 
     // Tear down the capture and repaint the rows (restoring the "Rebind" label and
     // reflecting any binding change). `rebound` gates the change notification.
@@ -1706,17 +1651,10 @@ export class SettingsPane {
     if (this.watchSelect.value !== id) this.watchSelect.value = id;
   }
 
-  /** Toggle Auto/Manual boot, persist + notify main.ts via the injected callback. */
-  private toggleBootMode(): void {
-    this.bootMode = this.bootMode === "auto" ? "manual" : "auto";
-    this.syncBootSwitch();
+  /** Set Auto/Manual boot, persist + notify main.ts via the injected callback. */
+  private setBootMode(mode: BootMode): void {
+    this.bootMode = mode;
     this.onBootModeChange(this.bootMode);
-  }
-
-  private syncBootSwitch(): void {
-    const on = this.bootMode === "auto";
-    this.bootSwitchEl.classList.toggle("fluent-switch--on", on);
-    this.bootSwitchEl.setAttribute("aria-checked", on ? "true" : "false");
   }
 
   /**
@@ -1743,10 +1681,10 @@ export class SettingsPane {
     this.captureDirValue.textContent = dir;
   }
 
-  /** Format "4.17 (custom · full launcher)" / "4.9.169 (bundled · full launcher)". */
+  /** Format "4.17 (custom, full launcher)" / "4.9.169 (bundled, full launcher)". */
   private sdkLabel(info: { version: string; source: "custom" | "bundled"; fullLauncher: boolean }): string {
     const fw = info.fullLauncher ? "full launcher" : "stock firmware";
-    return `${info.version} (${info.source} · ${fw})`;
+    return `${info.version} (${info.source}, ${fw})`;
   }
 
   /** Render the active SDK's version + drive the full-launcher toggle's state. */
@@ -1972,16 +1910,9 @@ export class SettingsPane {
     return null; // cancel / dismissed
   }
 
-  private toggleTheme(): void {
-    this.themeMode = this.themeMode === "dark" ? "light" : "dark";
+  private setTheme(mode: ThemeChoice): void {
+    this.themeMode = mode;
     applyTheme(resolveTheme(this.themeMode as ThemeMode));
     localStorage.setItem("pebble-studio:theme", this.themeMode);
-    this.syncSwitch();
-  }
-
-  private syncSwitch(): void {
-    const on = this.themeMode === "dark";
-    this.switchEl.classList.toggle("fluent-switch--on", on);
-    this.switchEl.setAttribute("aria-checked", on ? "true" : "false");
   }
 }

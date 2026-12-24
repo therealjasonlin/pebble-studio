@@ -45,6 +45,7 @@ interface StudioApi {
   getAppLogHistory(): Promise<string[]>;
   setLogCapture(on: boolean): Promise<void>;
   nextCaptureName(base: string, ext: string): Promise<string>;
+  captureReveal(file: string): Promise<void>;
   backlightAlways(on: boolean): Promise<void>;
   backlightCaptureHold(on: boolean): Promise<void>;
   backlightMethod(m: string): Promise<void>;
