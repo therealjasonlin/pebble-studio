@@ -897,6 +897,8 @@ body {
 .settings-row-labelline .help-tip {
   margin-left: 5px;
 }
+/* The label's last word plus its help tip: never split across lines. */
+.settings-label-tail { white-space: nowrap; }
 /* "?" help icon whose explanation appears in a tooltip on hover/focus, so long
    descriptions don't crowd the always-visible layout. */
 .help-tip {
@@ -1362,14 +1364,13 @@ body {
 }
 .cl-head { display: flex; align-items: center; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--border); }
 .cl-title { flex: 1; }
-.cl-version { color: var(--text-secondary); font-size: var(--type-caption); }
+.cl-version { color: var(--text-secondary); font-size: var(--type-caption); font-variant-numeric: tabular-nums; }
 .cl-sdk { color: var(--text-secondary); font-size: var(--type-caption); opacity: 0.85; margin-top: 1px; }
 .cl-body { padding: 8px 18px 18px; overflow-y: auto; }
 .cl-entry { padding: 12px 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
 .cl-entry:last-child { border-bottom: none; }
 .cl-entry-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
 .cl-ev { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
-.cl-version { font-variant-numeric: tabular-nums; }
 .cl-entry ul { margin: 4px 0 0; padding-left: 18px; }
 .cl-entry li { margin: 2px 0; }
 
@@ -1407,7 +1408,7 @@ body {
 .dlg-btn:hover { background: var(--surface-2); }
 .dlg-btn:active { transform: scale(.97); }
 .dlg-btn--primary { background: var(--text); color: var(--bg); border-color: transparent; }
-.dlg-btn--primary:hover { background: var(--text); }
+.dlg-btn--primary:hover { background: color-mix(in srgb, var(--text) 86%, var(--bg)); }
 .dlg-btn--danger { color: var(--danger-text); }
 .dlg-btn--danger:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
 

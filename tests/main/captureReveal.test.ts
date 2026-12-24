@@ -30,6 +30,11 @@ describe("isInsideDir", () => {
     expect(isInsideDir("D:\\a.png", "D:\\")).toBe(true);
   });
 
+  it("accepts a child whose name starts with two dots", () => {
+    expect(isInsideDir("C:\\caps\\..foo.png", "C:\\caps")).toBe(true);
+    expect(isInsideDir("C:\\caps\\..", "C:\\caps")).toBe(false);
+  });
+
   it("refuses non-string input", () => {
     expect(isInsideDir(undefined as unknown as string, "C:\\caps")).toBe(false);
     expect(isInsideDir(42 as unknown as string, "C:\\caps")).toBe(false);
@@ -44,6 +49,9 @@ describe("revealCapture", () => {
     outside = fs.mkdtempSync(path.join(os.tmpdir(), "ps-other-"));
     fs.writeFileSync(path.join(dir, "shot-1.png"), "x");
     fs.writeFileSync(path.join(outside, "secret.png"), "x");
+    fs.writeFileSync(path.join(dir, "..dots.png"), "x");
+    // A junction inside the capture dir that points outside it.
+    fs.symlinkSync(outside, path.join(dir, "link"), "junction");
   });
   afterAll(() => {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -69,6 +77,17 @@ describe("revealCapture", () => {
     expect(await revealCapture(sneaky, dir, show)).toBe(false);
     expect(await revealCapture(path.join(outside, "secret.png"), dir, show)).toBe(false);
     expect(show).not.toHaveBeenCalled();
+  });
+
+  it("refuses a file reached through a junction that points outside the dir", async () => {
+    const show = vi.fn();
+    expect(await revealCapture(path.join(dir, "link", "secret.png"), dir, show)).toBe(false);
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it("shows a real child named with two leading dots", async () => {
+    const show = vi.fn();
+    expect(await revealCapture(path.join(dir, "..dots.png"), dir, show)).toBe(true);
   });
 
   it("does nothing for the capture dir itself or a non-string", async () => {

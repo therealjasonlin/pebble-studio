@@ -140,4 +140,21 @@ describe("SettingsPane on the shared controls", () => {
     const p = make();
     for (const root of all(p)) expect(root.textContent).not.toMatch(/[●✕▸▾←↑→↓·]/);
   });
+
+  it("an unknown stored rate falls back to 1x, not Frozen", () => {
+    localStorage.setItem("pebble-studio:time-rate", "7x");
+    const p = make();
+    expect(slider(p.emulatorEl, "Rate").getAttribute("aria-valuetext")).toBe("1×");
+  });
+
+  it("a help tip stays on the line with the label's last word", () => {
+    const p = make();
+    const tip = [...p.el.querySelectorAll(".help-tip")].find((t) =>
+      t.parentElement?.textContent?.includes("start"))!;
+    const tail = tip.parentElement!;
+    expect(tail.classList.contains("settings-label-tail")).toBe(true);
+    expect(tail.textContent).toBe("start" + tip.textContent);
+    const bl = [...p.capturesEl.querySelectorAll(".settings-label-tail")].map((t) => t.firstChild!.textContent);
+    expect(bl).toContain("keepalive");
+  });
 });

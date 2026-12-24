@@ -1,7 +1,18 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-vi.mock("gif.js", () => ({ default: class { on(): void {} addFrame(): void {} render(): void {} } }));
+const gifs = vi.hoisted(() => [] as Array<{ handlers: Record<string, (a?: unknown) => void>; abort: () => void; rendered: boolean }>);
+vi.mock("gif.js", () => ({
+  default: class {
+    handlers: Record<string, (a?: unknown) => void> = {};
+    rendered = false;
+    abort = vi.fn();
+    constructor() { gifs.push(this); }
+    on(ev: string, cb: (a?: unknown) => void): void { this.handlers[ev] = cb; }
+    addFrame(): void {}
+    render(): void { this.rendered = true; }
+  },
+}));
 vi.mock("../../src/renderer/captureCanvas.js", () => ({
   grabUpscaled: () => ({ data: new Uint8Array(4), width: 1, height: 1 }),
   rgbaToBlob: async () => ({ arrayBuffer: async () => new ArrayBuffer(4) }),
@@ -19,6 +30,9 @@ const flush = async (n = 8): Promise<void> => {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  gifs.length = 0;
+  HTMLCanvasElement.prototype.getContext = (() => ({ putImageData(): void {} })) as never;
+  (globalThis as unknown as { ImageData: unknown }).ImageData = class { constructor(public data: unknown, public width: number, public height: number) {} };
   localStorage.clear();
   localStorage.setItem("pebble-studio:backlight-capture", "false"); // no rise delay
   studio = {
@@ -42,6 +56,10 @@ function make(): { bar: CaptureBar; host: HTMLElement } {
   document.body.append(bar.el);
   return { bar, host };
 }
+
+const btnByText = (bar: CaptureBar, t: string): HTMLButtonElement =>
+  [...bar.el.querySelectorAll<HTMLButtonElement>("button.ui-btn")].find((b) => b.textContent!.includes(t))!;
+const recBtn = (bar: CaptureBar): HTMLButtonElement => bar.el.querySelector<HTMLButtonElement>('[data-act="record"]')!;
 
 const shotBtn = (bar: CaptureBar): HTMLButtonElement =>
   [...bar.el.querySelectorAll<HTMLButtonElement>("button.ui-btn")].find((b) => b.textContent!.includes("Screenshot"))!;
@@ -92,5 +110,61 @@ describe("CaptureBar", () => {
     await flush();
     expect(btn.classList.contains("is-working")).toBe(false);
     expect(bar.el.querySelector(".capture-status")!.textContent).toContain("launch it first");
+  });
+
+  it("the one-shot backlight action reads Wake screen, with no icon, distinct from the toolbar toggle", async () => {
+    const { bar } = make();
+    const wake = btnByText(bar, "Wake screen");
+    expect(wake).toBeDefined();
+    expect(wake.querySelector("svg")).toBeNull();
+    expect(bar.el.textContent).not.toContain("Backlight");
+    wake.click();
+    await flush();
+    expect(studio.backlightPulse).toHaveBeenCalledTimes(1);
+  });
+
+  it("an encoder that never finishes errors after 60 s and a new recording can start", async () => {
+    const { bar } = make();
+    recBtn(bar).click();
+    await flush();
+    expect(gifs).toHaveLength(1);
+    recBtn(bar).click(); // Stop
+    expect(gifs[0].rendered).toBe(true);
+    expect(recBtn(bar).classList.contains("is-working")).toBe(true);
+    vi.advanceTimersByTime(59_000);
+    expect(recBtn(bar).classList.contains("is-working")).toBe(true);
+    vi.advanceTimersByTime(1_000);
+    expect(recBtn(bar).classList.contains("is-error")).toBe(true);
+    expect(gifs[0].abort).toHaveBeenCalled();
+    // A late "finished" from the abandoned encoder is ignored.
+    gifs[0].handlers.finished?.({ arrayBuffer: async () => new ArrayBuffer(4) });
+    await flush(20);
+    expect(studio.saveCapture).not.toHaveBeenCalled();
+    recBtn(bar).click();
+    await flush();
+    expect(gifs).toHaveLength(2);
+    expect(recBtn(bar).textContent).toContain("Stop GIF");
+  });
+
+  it("an encoder abort resets the record button to error", async () => {
+    const { bar } = make();
+    recBtn(bar).click();
+    await flush();
+    recBtn(bar).click();
+    gifs[0].handlers.abort?.();
+    expect(recBtn(bar).classList.contains("is-error")).toBe(true);
+  });
+
+  it("the record shortcut while encoding says so instead of doing nothing", async () => {
+    const { bar } = make();
+    recBtn(bar).click();
+    await flush();
+    recBtn(bar).click();
+    window.dispatchEvent(new Event("pebble-studio:capture-record"));
+    await flush();
+    expect(document.querySelector(".toast__msg")!.textContent).toBe("Still saving the last GIF");
+    // (Bars from earlier tests also listen on window, so count this bar's state, not gifs.)
+    expect(recBtn(bar).classList.contains("is-working")).toBe(true);
+    expect(recBtn(bar).textContent).toContain("Encoding");
   });
 });

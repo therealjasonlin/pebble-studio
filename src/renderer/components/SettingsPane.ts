@@ -45,7 +45,40 @@ type SwitchRow = HTMLElement & { setOn: (on: boolean) => void };
 
 /** The time rates in scrub order: the Rate scrub number steps through these. */
 const RATES: readonly Rate[] = ["frozen", "1x", "2x", "4x", "10x"];
-const rateIndex = (r: string | null): number => Math.max(0, RATES.indexOf((r ?? "1x") as Rate));
+/** Scrub index for a stored rate; anything unknown falls back to 1×, never Frozen. */
+const rateIndex = (r: string | null): number => {
+  const i = RATES.indexOf(r as Rate);
+  return i >= 0 ? i : RATES.indexOf("1x");
+};
+
+/**
+ * Append `text` then a help `tip` to `line`, keeping the tip on the same line as
+ * the label's last word: that word and the tip share a no-wrap tail, so a long
+ * label wraps before its last word rather than leaving the icon alone on a line.
+ * Returns the text spans (so callers can style, hide or wire them).
+ */
+function appendLabelWithTip(line: HTMLElement, text: string, tip: HTMLElement, cls: string): HTMLElement[] {
+  const cut = text.lastIndexOf(" ");
+  const head = cut >= 0 ? text.slice(0, cut + 1) : "";
+  const last = cut >= 0 ? text.slice(cut + 1) : text;
+  const spans: HTMLElement[] = [];
+  if (head) {
+    const h = document.createElement("span");
+    h.className = cls;
+    h.textContent = head;
+    line.append(h);
+    spans.push(h);
+  }
+  const tail = document.createElement("span");
+  tail.className = "settings-label-tail";
+  const l = document.createElement("span");
+  l.className = cls;
+  l.textContent = last;
+  tail.append(l, tip);
+  line.append(tail);
+  spans.push(l);
+  return spans;
+}
 const rateText = (i: number): string => (i === 0 ? "Frozen" : `${RATE_MULT[RATES[i]]}\xD7`);
 
 /** Options for the boot-mode + capture-location + diagnostics controls (owned by main.ts). */
@@ -962,12 +995,11 @@ export class SettingsPane {
     blMethodControl.className = "settings-watch-control";
     const blMethodLabelLine = document.createElement("div");
     blMethodLabelLine.className = "settings-row-labelline";
-    const blMethodLabel = document.createElement("span");
-    blMethodLabel.className = "settings-watch-label type-body";
-    blMethodLabel.textContent = "Backlight keepalive";
-    blMethodLabelLine.append(
-      blMethodLabel,
+    appendLabelWithTip(
+      blMethodLabelLine,
+      "Backlight keepalive",
       makeHelpTip("How the toolbar's Backlight toggle keeps the screen lit: Back-press wakes it but navigates menus; Motion wakes it but triggers shake handlers."),
+      "settings-watch-label type-body",
     );
     const blMethodSeg = segmented<KeepaliveMethod>({
       label: "Backlight keepalive",
@@ -1484,17 +1516,24 @@ export class SettingsPane {
     text.className = "settings-row-text";
     const labelLine = document.createElement("div");
     labelLine.className = "settings-row-labelline";
-    const labelEl = document.createElement("span");
-    labelEl.className = "settings-row-label type-body";
-    labelEl.textContent = label;
-    labelEl.setAttribute("aria-hidden", "true");
-    labelEl.addEventListener("click", () => switchBtn.click());
     // A blurb longer than one line goes behind a "?" tooltip right after the
     // label's last word; a short one stays inline below the label. (The tooltip
     // clamps itself inside the pane, so the trailing "?" can't cause overflow.)
     const longDesc = desc.length > ONE_LINE_DESC_CHARS;
-    labelLine.append(labelEl);
-    if (longDesc) labelLine.append(makeHelpTip(desc));
+    let labelSpans: HTMLElement[];
+    if (longDesc) {
+      labelSpans = appendLabelWithTip(labelLine, label, makeHelpTip(desc), "settings-row-label type-body");
+    } else {
+      const labelEl = document.createElement("span");
+      labelEl.className = "settings-row-label type-body";
+      labelEl.textContent = label;
+      labelLine.append(labelEl);
+      labelSpans = [labelEl];
+    }
+    for (const span of labelSpans) {
+      span.setAttribute("aria-hidden", "true");
+      span.addEventListener("click", () => switchBtn.click());
+    }
     text.append(labelLine);
     if (!longDesc) {
       const descEl = document.createElement("span");

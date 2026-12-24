@@ -7,14 +7,15 @@ import fs from "node:fs/promises";
  * with `path.resolve`, so ".." segments are collapsed before the check, and a
  * relative `file` is refused outright (it would resolve against main's cwd).
  * `path.relative` handles the hard cases: a sibling that shares a prefix
- * ("C:\\caps2" vs "C:\\caps") comes back starting with "..", and another drive
+ * ("C:\\caps2" vs "C:\\caps") comes back as "..\\caps2…", and another drive
  * comes back absolute.
  */
 export function isInsideDir(file: string, dir: string): boolean {
   if (typeof file !== "string" || typeof dir !== "string" || !file || !dir) return false;
   if (!path.isAbsolute(file)) return false;
   const rel = path.relative(path.resolve(dir), path.resolve(file));
-  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  // ".." or "../…" climbs out; a child merely NAMED "..foo.png" is inside.
+  return rel !== "" && rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
 }
 
 /**

@@ -6,6 +6,7 @@ import { applySunlightLut } from "../sunlightLut.js";
 import { button, type UiButton } from "../ui/button.js";
 import { segmented, type Segmented } from "../ui/segmented.js";
 import { showToast } from "../ui/toast.js";
+import { attachTooltip } from "../ui/tooltip.js";
 
 /** Magenta key color used as the transparent index in round GIFs. */
 const GIF_TRANSPARENT_COLOR = 0xff00ff;
@@ -38,6 +39,14 @@ const GIF_BACKLIGHT_PREROLL_MS = 400;
  */
 const GIF_BACKLIGHT_POSTROLL_MS = 700;
 
+/**
+ * Ceiling (ms) on encoding + saving a GIF after Stop. gif.js reports failure
+ * only through "abort" (a dead worker just never sends "finished"), so past
+ * this the encode is abandoned: the record button shows the error and a new
+ * recording is allowed.
+ */
+export const GIF_ENCODE_TIMEOUT_MS = 60_000;
+
 export class CaptureBar {
   readonly el: HTMLElement;
   private readonly upscale: Segmented<"1" | "2" | "4" | "8">;
@@ -49,6 +58,10 @@ export class CaptureBar {
 
   private recording = false;
   private gif: InstanceType<typeof GIF> | null = null;
+  /** The encoder currently running after Stop (null when none), and the timer
+   * that abandons it. A "finished" from any other encoder is ignored. */
+  private encoding: InstanceType<typeof GIF> | null = null;
+  private encodeTimer: ReturnType<typeof setTimeout> | null = null;
   private recTimer: ReturnType<typeof setInterval> | null = null;
   /** Pending post-roll backlight release from stopRecord(); tracked so a new
    * capture started within the post-roll window can cancel it before it releases
@@ -112,10 +125,12 @@ export class CaptureBar {
     this.recBtn.el.dataset.act = "record";
     this.recBtn.el.addEventListener("click", () => void this.toggleRecord());
 
-    // "Backlight": fire a single backlight pulse on demand (always available,
-    // independent of the automatic capture keepalive).
-    this.lightBtn = button({ label: "Backlight", icon: "light", onClick: () => window.studio.backlightPulse() });
+    // "Wake screen": a single backlight pulse on demand. Named and drawn
+    // differently from the toolbar's Backlight toggle (a keepalive): this one
+    // lights the screen once and lets it time out as usual.
+    this.lightBtn = button({ label: "Wake screen", onClick: () => window.studio.backlightPulse() });
     this.lightBtn.el.dataset.act = "light";
+    attachTooltip(this.lightBtn.el, "Light the screen once");
 
     const actions = document.createElement("div");
     actions.className = "capture-actions";
@@ -333,7 +348,12 @@ export class CaptureBar {
   }
 
   private async startRecord(): Promise<void> {
-    if (this.recBtn.state === "working") return; // the last GIF is still encoding
+    if (this.encoding) {
+      // The last GIF is still encoding (the button shows it); say so for the
+      // keyboard shortcut too, rather than silently ignoring the press.
+      showToast({ message: "Still saving the last GIF" });
+      return;
+    }
     const host = this.getHost();
     if (!host) { this.setStatus("No emulator screen", true); return; }
     if (!this.hasLiveScreen()) { this.setStatus("Emulator isn't running — launch it first.", true); return; }
@@ -409,19 +429,22 @@ export class CaptureBar {
 
     const gifRef = this.gif;
 
+    gifRef.on("abort", () => this.encodeFailed(gifRef, "GIF encoding stopped."));
     gifRef.on("finished", (blob: Blob) => {
+      if (this.encoding !== gifRef) return; // abandoned (timed out / aborted)
       void blob.arrayBuffer().then(async (ab) => {
         const bytes = new Uint8Array(ab);
         // G: pebble-rec-<codename>-<n>.gif (n = next free integer from main).
         const base = `pebble-rec-${platformId}`;
         const name = await window.studio.nextCaptureName(base, "gif");
         const saved = await window.studio.saveCapture(name, bytes);
+        if (this.encoding !== gifRef) return; // timed out while saving
+        this.endEncoding();
         this.recBtn.setState("done");
         this.announceSaved(saved);
       }).catch((err: unknown) => {
-        this.recBtn.setState("error");
-        this.setStatus(`GIF save failed: ${String(err)}`, true);
         console.error("[capture] gif save error", err);
+        this.encodeFailed(gifRef, `GIF save failed: ${String(err)}`);
       });
     });
 
@@ -511,10 +534,37 @@ export class CaptureBar {
       void this.setBacklightHold(false);
     }, GIF_BACKLIGHT_POSTROLL_MS);
     if (this.gif) {
-      this.gif.render();
+      const gif = this.gif;
       this.gif = null;
+      this.encoding = gif;
       this.recBtn.setState("working", "Encoding");
       this.setStatus("");
+      this.encodeTimer = setTimeout(() => {
+        this.encodeTimer = null;
+        try { gif.abort(); } catch { /* already dead */ }
+        this.encodeFailed(gif, "GIF encoding took too long and was stopped.");
+      }, GIF_ENCODE_TIMEOUT_MS);
+      try {
+        gif.render();
+      } catch (err) {
+        console.error("[capture] gif render error", err);
+        this.encodeFailed(gif, `GIF encoding failed: ${String(err)}`);
+      }
     }
+  }
+
+  /** Clear the in-flight encode and its timeout. */
+  private endEncoding(): void {
+    if (this.encodeTimer !== null) { clearTimeout(this.encodeTimer); this.encodeTimer = null; }
+    this.encoding = null;
+  }
+
+  /** The encode of `gif` failed (abort, timeout, render or save error): if it is
+   * still the current one, show the error and allow a new recording. */
+  private encodeFailed(gif: InstanceType<typeof GIF>, message: string): void {
+    if (this.encoding !== gif) return;
+    this.endEncoding();
+    this.recBtn.setState("error");
+    this.setStatus(message, true);
   }
 }
