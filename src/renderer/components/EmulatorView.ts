@@ -161,6 +161,11 @@ const SWITCH_EASE = "cubic-bezier(0.23, 1, 0.32, 1)";
 /** Style px value rounded to 2 decimals (frame rects carry float noise like -52.00000000000001). */
 const px = (n: number): string => `${Math.round(n * 100) / 100}px`;
 
+/** Minimum hit area for the watch buttons (constraints: hit targets at least 24 px). */
+const MIN_HIT_PX = 24;
+
+const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n));
+
 /** Absolutely place `el` at a stage/layer-relative box. */
 function place(el: HTMLElement, b: { left: number; top: number; w: number; h: number }): void {
   el.style.left = px(b.left);
@@ -179,6 +184,12 @@ function pressShift(p: PlatformId, m: FrameModel, id: ButtonId): [number, number
     return [-Math.cos(a) * PRESS_SHIFT_PX, -Math.sin(a) * PRESS_SHIFT_PX];
   }
   return [id === "back" ? PRESS_SHIFT_PX : -PRESS_SHIFT_PX, 0];
+}
+
+/** Unit vector pointing away from the screen for a button (the reverse of pressShift). */
+function outward(p: PlatformId, m: FrameModel, id: ButtonId): [number, number] {
+  const [dx, dy] = pressShift(p, m, id);
+  return [-dx / PRESS_SHIFT_PX, -dy / PRESS_SHIFT_PX];
 }
 
 /**
@@ -209,10 +220,16 @@ export class EmulatorView {
   private timelinePeek = false;
   /** `.emu-stage`: clips the frame (straps fade at its edges); scrolls when the case is too big. */
   private readonly stage: HTMLElement;
-  /** `.emu-viewport`: the stage's scrollable content box; holds the layer + screen host. */
+  /** `.emu-viewport`: the stage's scrollable content box; holds the clip, the screen host and the hits. */
   private readonly viewport: HTMLElement;
-  /** The four persistent hit buttons; moved into each new `.emu-layer`. */
+  /** `.emu-frame-clip`: holds only the frame layer and carries the strap-fade mask. */
+  private readonly frameClip: HTMLElement;
+  /** `.emu-hits`: unmasked box over the layer (same left/top/size) holding the hit buttons. */
+  private readonly hits: HTMLElement;
+  /** The four persistent hit buttons (children of `hits`). */
   private readonly buttonEls: HTMLButtonElement[] = [];
+  /** platform@scale the stage scroll was last centred for (re-centre only when it changes). */
+  private scrollCentredFor = "";
   /** Current zoom level; "fit" sizes the case to the stage (re-run on stage resize). */
   private zoom: ZoomLevel = "1";
   /** The scale last applied (CSS px per emulator px). Kept when Fit can't measure. */
@@ -369,9 +386,11 @@ export class EmulatorView {
     this.el.innerHTML = `
       <div class="emu-stage" id="emu-stage">
         <div class="emu-viewport">
+          <div class="emu-frame-clip"></div>
           <div class="emu-screen-host">
             <div class="emu-screen" id="emu-screen"></div>
           </div>
+          <div class="emu-hits"></div>
         </div>
       </div>
       <div class="emu-caption" id="emu-caption"></div>
@@ -444,6 +463,8 @@ export class EmulatorView {
     this.forceCloseBtn = this.el.querySelector<HTMLButtonElement>("#emu-force-close")!;
     this.stage = this.el.querySelector<HTMLElement>("#emu-stage")!;
     this.viewport = this.el.querySelector<HTMLElement>(".emu-viewport")!;
+    this.frameClip = this.el.querySelector<HTMLElement>(".emu-frame-clip")!;
+    this.hits = this.el.querySelector<HTMLElement>(".emu-hits")!;
     // The old round-only black/white bezel choice becomes a finish, once, before any
     // finish is loaded.
     migrateBezel();
@@ -569,6 +590,8 @@ export class EmulatorView {
     // re-fitting under Fit).
     this.stageObserver = new ResizeObserver(() => this.layoutFrame());
     this.stageObserver.observe(this.stage);
+    // The strap-fade mask follows the visible stage area while it scrolls.
+    this.stage.addEventListener("scroll", () => this.syncFadeMask());
 
     // Restore saved zoom
     const savedZoom = this.normalizeZoom(localStorage.getItem(ZOOM_KEY));
@@ -725,6 +748,14 @@ export class EmulatorView {
    * 420 ms (WAAPI; skipped under reduced motion, where CSS holds the glow instead). */
   private pressFeedback(el: HTMLButtonElement, down: boolean): void {
     el.classList.toggle("is-pressed", down);
+    // The drawn button (its <g data-btn> in the frame SVG) moves 3 px into the case
+    // too, in frame units (CSS px in the SVG's user space = 3 / scale).
+    const id = el.dataset.button as ButtonId;
+    const g = this.layer?.querySelector<SVGGElement>(`[data-btn="${id}"]`);
+    if (g && this.layerPlatform && this.layerModel) {
+      const [dx, dy] = pressShift(this.layerPlatform, this.layerModel, id);
+      g.style.transform = down ? `translate(${px(dx / this.scale)}, ${px(dy / this.scale)})` : "";
+    }
     if (!down) return;
     const glow = el.querySelector<HTMLElement>(".emu-hit__glow");
     if (glow && typeof glow.animate === "function" && !reducedMotion()) {
@@ -776,18 +807,30 @@ export class EmulatorView {
     const scale = this.scale;
     const L = frameLayout(m, scale, stage);
     place(layer, L.layer);
+    place(this.hits, L.layer);
     place(this.screenFrame, L.screen);
     this.screenFrame.style.borderRadius = m.round ? "50%" : "";
     // The model-switch crossfade scales both about the case centre.
     const cx = (m.caseBox.x - m.vb.x + m.caseBox.w / 2) * scale;
     const cy = (m.caseBox.y - m.vb.y + m.caseBox.h / 2) * scale;
     layer.style.transformOrigin = `${px(cx)} ${px(cy)}`;
+    this.hits.style.transformOrigin = layer.style.transformOrigin;
     this.screenFrame.style.transformOrigin = `${px(L.layer.left + cx - L.screen.left)} ${px(L.layer.top + cy - L.screen.top)}`;
 
     for (const el of this.buttonEls) {
       const id = el.dataset.button as ButtonId;
       const b = m.buttons[id];
       place(el, { left: (b.x - m.vb.x) * scale, top: (b.y - m.vb.y) * scale, w: b.w * scale, h: b.h * scale });
+      // Invisible ::before extension so the hit area is at least 24 x 24 px. It grows
+      // outward, away from the screen (along the outward radial on round pushers),
+      // and is centred on the other axis for square buttons.
+      const [ox, oy] = outward(this.layerPlatform!, m, id);
+      const needW = Math.max(0, MIN_HIT_PX - b.w * scale);
+      const needH = Math.max(0, MIN_HIT_PX - b.h * scale);
+      el.style.setProperty("--hit-l", px(needW * (1 - ox) / 2));
+      el.style.setProperty("--hit-r", px(needW * (1 + ox) / 2));
+      el.style.setProperty("--hit-t", px(needH * (1 - oy) / 2));
+      el.style.setProperty("--hit-b", px(needH * (1 + oy) / 2));
       const glow = el.querySelector<HTMLElement>(".emu-hit__glow")!;
       const pusher = this.layerPlatform ? pusherRect(this.layerPlatform, id) : null;
       if (pusher) {
@@ -812,7 +855,28 @@ export class EmulatorView {
     this.viewport.style.width = px(Math.max(stage.w, caseRight));
     this.viewport.style.height = px(Math.max(stage.h, caseBottom));
     const fits = m.caseBox.w * scale + 2 * EDGE <= stage.w && m.caseBox.h * scale + 2 * EDGE <= stage.h;
-    this.stage.classList.toggle("emu-stage--scroll", this.zoom !== "fit" && !fits);
+    const scrolls = this.zoom !== "fit" && !fits;
+    this.stage.classList.toggle("emu-stage--scroll", scrolls);
+
+    // When a new scale or model makes the stage scroll, open it with the screen
+    // centre at the stage centre (clamped), not at the top-left corner.
+    const key = `${this.layerPlatform}@${scale}`;
+    if (scrolls && key !== this.scrollCentredFor) {
+      const sx = L.screen.left + L.screen.w / 2 - this.stage.clientWidth / 2;
+      const sy = L.screen.top + L.screen.h / 2 - this.stage.clientHeight / 2;
+      this.stage.scrollLeft = clamp(sx, 0, Math.max(0, this.stage.scrollWidth - this.stage.clientWidth));
+      this.stage.scrollTop = clamp(sy, 0, Math.max(0, this.stage.scrollHeight - this.stage.clientHeight));
+    }
+    this.scrollCentredFor = scrolls ? key : "";
+    this.syncFadeMask();
+  }
+
+  /** Keep the strap-fade mask on the visible stage area: the frame clip spans the whole
+   * scroll content, so its mask is one stage tall, placed at the current scroll offset. */
+  private syncFadeMask(): void {
+    const c = this.frameClip.style;
+    c.setProperty("--fade-h", px(this.stage.clientHeight));
+    c.setProperty("--fade-y", px(this.stage.scrollTop));
   }
 
   /**
@@ -835,7 +899,7 @@ export class EmulatorView {
     this.swapping = true;
     const out: Keyframe[] = [{ opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(0.97)" }];
     const opts: KeyframeAnimationOptions = { duration: SWITCH_OUT_MS, easing: SWITCH_EASE, fill: "forwards" };
-    const anims = [old.animate(out, opts), this.screenFrame.animate(out, opts)];
+    const anims = [old.animate(out, opts), this.screenFrame.animate(out, opts), this.hits.animate(out, opts)];
     const next = (): void => {
       for (const a of anims) a.cancel();
       this.swapping = false;
@@ -846,12 +910,13 @@ export class EmulatorView {
       const inOpts: KeyframeAnimationOptions = { duration: SWITCH_IN_MS, delay: SWITCH_IN_DELAY_MS, easing: SWITCH_EASE, fill: "backwards" };
       this.layer?.animate(inn, inOpts);
       this.screenFrame.animate(inn, inOpts);
+      this.hits.animate(inn, inOpts);
     };
     void anims[0].finished.then(next, next);
   }
 
-  /** Replace the mounted layer with a fresh one for `p` (its saved finish), move the
-   * hit buttons into it and lay it out. The screen host is only repositioned. */
+  /** Replace the mounted layer with a fresh one for `p` (its saved finish), set the hit
+   * buttons' press vectors and lay it all out. The screen host is only repositioned. */
   private mountLayer(p: PlatformId): void {
     const m = frameModel(p);
     const layer = document.createElement("div");
@@ -864,10 +929,9 @@ export class EmulatorView {
       const [dx, dy] = pressShift(p, m, id);
       el.style.setProperty("--press-x", px(dx));
       el.style.setProperty("--press-y", px(dy));
-      layer.appendChild(el);
     }
     this.layer?.remove();
-    this.viewport.insertBefore(layer, this.screenFrame);
+    this.frameClip.appendChild(layer);
     this.layer = layer;
     this.layerModel = m;
     this.layerPlatform = p;
@@ -884,9 +948,12 @@ export class EmulatorView {
     svgHost.innerHTML = frameSvg(this.layerPlatform, this.finishKey, { idPrefix: "emu-frame" });
   }
 
-  /** The finish key drawn on the current watch frame ("" before the first model). */
+  /** The finish of the current watch ("" before the first model). Mid-switch this is the
+   * incoming model's saved finish, not the one still drawn on the outgoing layer. */
   get finish(): string {
-    return this.finishKey;
+    const p = this.framePlatform;
+    if (!p) return "";
+    return p === this.layerPlatform ? this.finishKey : loadFinish(p);
   }
 
   /**
@@ -895,12 +962,16 @@ export class EmulatorView {
    * `pebble-studio:finish-changed` ({ platform, key }) on window.
    */
   setFinish(key: string): void {
-    const p = this.layerPlatform;
+    // The target model: mid-switch the outgoing layer is left alone, and the incoming
+    // one loads the saved finish when it mounts.
+    const p = this.framePlatform;
     if (!p) return;
     const f = resolveFinish(p, key);
-    this.finishKey = f.key;
-    this.renderFinish();
     saveFinish(p, f.key);
+    if (p === this.layerPlatform) {
+      this.finishKey = f.key;
+      this.renderFinish();
+    }
     window.dispatchEvent(new CustomEvent(FINISH_EVENT, { detail: { platform: p, key: f.key } }));
   }
 
@@ -1705,8 +1776,8 @@ export class EmulatorView {
 
   /**
    * Create the four hit buttons ONCE (constructor). They are transparent hit
-   * areas over the frame's drawn buttons, moved into each new `.emu-layer` and
-   * placed by layoutFrame from the model's button rects. A pointer press sends
+   * areas over the frame's drawn buttons, kept in `.emu-hits` (outside the masked
+   * frame clip) and placed by layoutFrame from the model's button rects. A pointer press sends
    * hold, and release (pointer up, cancel, or leaving the button) sends release.
    */
   private createButtons(): void {
@@ -1738,6 +1809,10 @@ export class EmulatorView {
       el.addEventListener("pointerup", release);
       el.addEventListener("pointercancel", release);
       el.addEventListener("pointerleave", release); // dragging off the button releases
+      // pointerdown's preventDefault doesn't stop the compat mousedown from focusing
+      // the button, which would leave a :focus-visible ring after a click.
+      el.addEventListener("mousedown", (e) => e.preventDefault());
+      this.hits.appendChild(el);
       this.buttonEls.push(el);
     }
   }

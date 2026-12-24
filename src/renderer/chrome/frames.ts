@@ -151,8 +151,9 @@ function defs(id: string, f: Finish): string {
 export const roundRect = (x: number, y: number, w: number, h: number, r: number): string =>
   `M${x + r} ${y}H${x + w - r}Q${x + w} ${y} ${x + w} ${y + r}V${y + h - r}Q${x + w} ${y + h} ${x + w - r} ${y + h}H${x + r}Q${x} ${y + h} ${x} ${y + h - r}V${y + r}Q${x} ${y} ${x + r} ${y}Z`;
 
-const btnSvg = (id: string, b: Box, r: number, knurl?: boolean): string =>
-  `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="${r}" fill="url(#${id}-${knurl ? "knurl" : "btn"})"/><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="${r}" fill="none" stroke="#000" stroke-opacity="0.35" stroke-width="0.8"/>`;
+// Each drawn button is wrapped in <g data-btn="..."> so EmulatorView can shift it on press.
+const btnSvg = (id: string, which: ButtonId, b: Box, r: number, knurl?: boolean): string =>
+  `<g data-btn="${which}"><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="${r}" fill="url(#${id}-${knurl ? "knurl" : "btn"})"/><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="${r}" fill="none" stroke="#000" stroke-opacity="0.35" stroke-width="0.8"/></g>`;
 const strap = (id: string, x: number, y: number, w: number, h: number, r: number): string =>
   `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="url(#${id}-strap)"/><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="url(#${id}-strapfade)"/>`;
 
@@ -271,13 +272,13 @@ function pusherBox(p: PlatformId, clockDeg: number): Box {
   return { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 };
 }
 
-function pusherSvg(id: string, p: PlatformId, clockDeg: number): string {
+function pusherSvg(id: string, p: PlatformId, which: ButtonId, clockDeg: number): string {
   const { rect: r, rx } = pusherSpec(p);
   const { cx, cy, rotDeg } = pusherPose(p, clockDeg);
-  return `<g transform="translate(${cx} ${cy}) rotate(${rotDeg})"><rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="${rx}" fill="url(#${id}-btn)"/><rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="${rx}" fill="none" stroke="#000" stroke-opacity="0.35" stroke-width="0.8"/></g>`;
+  return `<g data-btn="${which}"><g transform="translate(${cx} ${cy}) rotate(${rotDeg})"><rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="${rx}" fill="url(#${id}-btn)"/><rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="${rx}" fill="none" stroke="#000" stroke-opacity="0.35" stroke-width="0.8"/></g></g>`;
 }
 
-const pushers = (id: string, p: RoundId): string => PUSHER_ORDER.map((b) => pusherSvg(id, p, PUSHERS[p].clock[b])).join("");
+const pushers = (id: string, p: RoundId): string => PUSHER_ORDER.map((b) => pusherSvg(id, p, b, PUSHERS[p].clock[b])).join("");
 
 function roundButtons(p: RoundId): Record<ButtonId, Box> {
   const out = {} as Record<ButtonId, Box>;
@@ -323,8 +324,8 @@ function boxy(id: string, f: Finish, face: FaceFn): string {
   return `
     <ellipse cx="72" cy="250" rx="125" ry="20" fill="#000" opacity="0.45" filter="url(#${id}-shadow)"/>
     ${strap(id, 6, -150, 132, 112, 10)}${strap(id, 6, 186, 132, 132, 10)}
-    ${btnSvg(id, b.back, 3)}
-    ${btnSvg(id, b.up, 3)}${btnSvg(id, b.select, 3)}${btnSvg(id, b.down, 3)}
+    ${btnSvg(id, "back", b.back, 3)}
+    ${btnSvg(id, "up", b.up, 3)}${btnSvg(id, "select", b.select, 3)}${btnSvg(id, "down", b.down, 3)}
     <path d="${outer}" fill="url(#${id}-side)"/>
     <path d="${top}" fill="url(#${id}-case)"/>
     <path d="${top}" fill="none" stroke="url(#${id}-bevel)" stroke-width="1.5"/>
@@ -349,8 +350,8 @@ const MODELS: Record<PlatformId, ModelDef> = {
       return `
         <ellipse cx="100" cy="${B+40}" rx="150" ry="26" fill="#000" opacity="0.45" filter="url(#${id}-shadow)"/>
         ${strap(id, 18, T-90, 164, 110, 14)}${strap(id, 18, B-20, 164, 110, 14)}
-        ${btnSvg(id, b.back, 4, true)}
-        ${btnSvg(id, b.up, 4, true)}${btnSvg(id, b.select, 4, true)}${btnSvg(id, b.down, 4, true)}
+        ${btnSvg(id, "back", b.back, 4, true)}
+        ${btnSvg(id, "up", b.up, 4, true)}${btnSvg(id, "select", b.select, 4, true)}${btnSvg(id, "down", b.down, 4, true)}
         <path d="${body}" fill="url(#${id}-side)"/>
         <g transform="translate(100 110) scale(0.972 0.985) translate(-100 -110)">
           <path d="${body}" fill="url(#${id}-case)"/>${brushed(id, f, body)}
@@ -407,8 +408,8 @@ const MODELS: Record<PlatformId, ModelDef> = {
         <ellipse cx="72" cy="280" rx="140" ry="22" fill="#000" opacity="0.45" filter="url(#${id}-shadow)"/>
         ${strap(id, -2, -172, 148, 112, 10)}${strap(id, -2, 218, 148, 123, 10)}
         <path d="${base}" fill="${shade(f.side, -0.05)}"/><path d="${base}" fill="none" stroke="#000" stroke-opacity="0.4"/>
-        ${btnSvg(id, b.back, 4)}
-        ${btnSvg(id, b.up, 4)}${btnSvg(id, b.select, 4)}${btnSvg(id, b.down, 4)}
+        ${btnSvg(id, "back", b.back, 4)}
+        ${btnSvg(id, "up", b.up, 4)}${btnSvg(id, "select", b.select, 4)}${btnSvg(id, "down", b.down, 4)}
         <path d="${caseD}" fill="url(#${id}-case)"/>${brushed(id, f, caseD)}
         <path d="${caseD}" fill="none" stroke="url(#${id}-bevel)" stroke-width="2"/>
         <path d="${roundRect(-31, -37, 206, 243, 25)}" fill="${shade(f.front, -0.3)}"/>
@@ -475,8 +476,8 @@ const MODELS: Record<PlatformId, ModelDef> = {
       return `
         <ellipse cx="72" cy="${APLITE_CASE.B + 30}" rx="150" ry="24" fill="#000" opacity="0.45" filter="url(#${id}-shadow)"/>
         ${strap(id, -21, -175, 186, 135, 12)}${strap(id, -21, 244, 186, 151, 12)}
-        ${btnSvg(id, b.back, 2)}
-        ${btnSvg(id, b.up, 2)}${btnSvg(id, b.select, 2)}${btnSvg(id, b.down, 2)}
+        ${btnSvg(id, "back", b.back, 2)}
+        ${btnSvg(id, "up", b.up, 2)}${btnSvg(id, "select", b.select, 2)}${btnSvg(id, "down", b.down, 2)}
         <path d="${caseD}" fill="url(#${id}-case)"/>
         <path d="${caseD}" fill="none" stroke="url(#${id}-bevel)" stroke-width="2"/>
         <rect x="-25" y="-47" width="194" height="5" fill="#000" opacity="0.3"/>

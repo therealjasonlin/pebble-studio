@@ -12,6 +12,7 @@ vi.mock("@novnc/novnc", () => ({
 
 import { EmulatorView } from "../../src/renderer/components/EmulatorView.js";
 import { frameModel } from "../../src/renderer/chrome/frames.js";
+import type { PlatformId } from "../../src/shared/types.js";
 import { frameLayout } from "../../src/renderer/chrome/frameLayout.js";
 
 const STAGE = { w: 800, h: 700 };
@@ -83,7 +84,7 @@ describe("EmulatorView watch frame", () => {
     await view.show("emery", { boot: false });
     const m = frameModel("emery");
     for (const id of ["back", "up", "select", "down"] as const) {
-      const b = view.el.querySelector<HTMLElement>(`.emu-layer .emu-hit--${id}`)!;
+      const b = view.el.querySelector<HTMLElement>(`.emu-hits .emu-hit--${id}`)!;
       expect(b).not.toBeNull();
       expect(parseFloat(b.style.left)).toBeCloseTo(m.buttons[id].x - m.vb.x, 2);
       expect(parseFloat(b.style.top)).toBeCloseTo(m.buttons[id].y - m.vb.y, 2);
@@ -179,5 +180,99 @@ describe("EmulatorView watch frame", () => {
     expect(parseFloat(sel.style.getPropertyValue("--press-y"))).toBeCloseTo(0, 2);
     const back = view.el.querySelector<HTMLButtonElement>(".emu-hit--back")!; // 9 o'clock
     expect(back.style.getPropertyValue("--press-x")).toBe("3px");
+  });
+
+  it("only the frame layer sits in the masked clip; the screen host and hits stay outside", async () => {
+    const view = makeView();
+    await view.show("emery", { boot: false });
+    const clip = view.el.querySelector<HTMLElement>(".emu-frame-clip")!;
+    expect(clip.querySelector(".emu-layer svg.watch")).not.toBeNull();
+    expect(clip.querySelector(".emu-screen-host, .emu-hit")).toBeNull();
+    expect(clip.children.length).toBe(1);
+    // The mask is one stage tall, at the scroll offset.
+    expect(clip.style.getPropertyValue("--fade-h")).toBe("700px");
+    expect(clip.style.getPropertyValue("--fade-y")).toBe("0px");
+  });
+
+  it.each(["emery", "basalt", "chalk", "gabbro"] as PlatformId[])(
+    "%s: every hit area is at least 24 px and clear of the screen host at 1x", async (p) => {
+      const view = makeView();
+      await view.show(p, { boot: false });
+      const n = (el: HTMLElement, k: string): number => parseFloat(el.style.getPropertyValue(k) || "0");
+      const hits = view.el.querySelector<HTMLElement>(".emu-hits")!;
+      const host = view.el.querySelector<HTMLElement>(".emu-screen-host")!;
+      const hr = { l: n(host, "left"), t: n(host, "top"), r: n(host, "left") + n(host, "width"), b: n(host, "top") + n(host, "height") };
+      for (const id of ["back", "up", "select", "down"] as const) {
+        const b = view.el.querySelector<HTMLElement>(`.emu-hit--${id}`)!;
+        const l = n(hits, "left") + n(b, "left") - n(b, "--hit-l");
+        const t = n(hits, "top") + n(b, "top") - n(b, "--hit-t");
+        const r = n(hits, "left") + n(b, "left") + n(b, "width") + n(b, "--hit-r");
+        const btm = n(hits, "top") + n(b, "top") + n(b, "height") + n(b, "--hit-b");
+        expect(r - l).toBeGreaterThanOrEqual(24 - 0.01);
+        expect(btm - t).toBeGreaterThanOrEqual(24 - 0.01);
+        const overlaps = l < hr.r && r > hr.l && t < hr.b && btm > hr.t;
+        expect(overlaps, `${p} ${id} overlaps the screen`).toBe(false);
+      }
+    });
+
+  it("the drawn button group shifts on press and resets on release", async () => {
+    const view = makeView();
+    await view.show("emery", { boot: true });
+    const sel = view.el.querySelector<HTMLButtonElement>(".emu-hit--select")!;
+    const g = () => view.el.querySelector<SVGGElement>('.emu-layer [data-btn="select"]')!;
+    expect(g()).not.toBeNull();
+    sel.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    expect(g().style.transform).toBe("translate(-3px, 0px)"); // 3 px / scale 1, inward (left)
+    sel.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+    expect(g().style.transform).toBe("");
+  });
+
+  it("setFinish mid-switch saves and announces the incoming model", async () => {
+    let finish!: () => void;
+    const finished = new Promise<void>((res) => { finish = res; });
+    const proto = Element.prototype as unknown as { animate?: unknown };
+    proto.animate = vi.fn(() => ({ finished, cancel() {} }));
+    try {
+      const view = makeView();
+      await view.show("emery", { boot: false }); // first mount: instant
+      await view.show("chalk", { boot: false }); // fade-out in flight
+      const seen: unknown[] = [];
+      window.addEventListener("pebble-studio:finish-changed", (e) => seen.push((e as CustomEvent).detail));
+      view.setFinish("silver20");
+      expect(localStorage.getItem("pebble-studio:finish:chalk")).toBe("silver20");
+      expect(localStorage.getItem("pebble-studio:finish:emery")).toBeNull();
+      expect(seen).toEqual([{ platform: "chalk", key: "silver20" }]);
+      expect(view.finish).toBe("silver20");
+      // The outgoing emery layer is not re-rendered with a chalk finish.
+      expect(view.el.querySelector("svg.watch")!.getAttribute("aria-label")).toBe("Pebble Time 2, Black");
+      finish();
+      await finished; await Promise.resolve();
+      expect(view.el.querySelector("svg.watch")!.getAttribute("aria-label")).toContain("Silver 20 mm");
+    } finally {
+      delete proto.animate;
+    }
+  });
+
+  it("a zoom that makes the stage scroll opens with the screen centred", async () => {
+    localStorage.setItem("pebble-studio:emu-zoom", "3");
+    const view = makeView();
+    const stage = view.el.querySelector<HTMLElement>(".emu-stage")!;
+    const SW = 1400, SH = 1600;
+    let sl = 0, st = 0;
+    Object.defineProperty(stage, "scrollWidth", { configurable: true, get: () => SW });
+    Object.defineProperty(stage, "scrollHeight", { configurable: true, get: () => SH });
+    Object.defineProperty(stage, "scrollLeft", { configurable: true, get: () => sl, set: (v: number) => { sl = v; } });
+    Object.defineProperty(stage, "scrollTop", { configurable: true, get: () => st, set: (v: number) => { st = v; } });
+    await view.show("gabbro", { boot: false });
+    expect(stage.classList.contains("emu-stage--scroll")).toBe(true);
+    const L = frameLayout(frameModel("gabbro"), 3, STAGE);
+    const clampTo = (v: number, hi: number) => Math.min(hi, Math.max(0, v));
+    expect(sl).toBeCloseTo(clampTo(L.screen.left + L.screen.w / 2 - STAGE.w / 2, SW - STAGE.w), 5);
+    expect(st).toBeCloseTo(clampTo(L.screen.top + L.screen.h / 2 - STAGE.h / 2, SH - STAGE.h), 5);
+    expect(st).toBeGreaterThan(0);
+    // A later relayout at the same scale (e.g. a resize) doesn't fight the user's scroll.
+    sl = 5; st = 7;
+    (view as unknown as { layoutFrame(): void }).layoutFrame();
+    expect([sl, st]).toEqual([5, 7]);
   });
 });

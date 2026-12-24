@@ -463,20 +463,20 @@ body {
 
 /* ── Watch frame (spec §4) ───────────────────────────────────────────────────
    The stage fills the panel's free height and clips the SVG watch frame, so the
-   straps run off its top and bottom edges and fade out over the last 48 px. The
-   viewport is the stage's content box (sized by EmulatorView.layoutFrame to the
-   case plus a 24 px margin, so the stage scrolls at 2x/3x only when the case
-   itself doesn't fit). The layer holds the frame SVG and the four hit buttons;
-   the screen host sits exactly over the drawn glass and holds the noVNC
-   container. The SVG draws its own shadow, so nothing here adds a box-shadow. */
+   straps run off its top and bottom edges. The viewport is the stage's content
+   box (sized by EmulatorView.layoutFrame to the case plus a 24 px margin, so the
+   stage scrolls at 2x/3x only when the case itself doesn't fit). The frame clip
+   holds only the frame layer (SVG) and carries the strap-fade mask: one stage
+   tall, placed at the scroll offset (--fade-h / --fade-y), so the straps fade
+   over the last 48 px of the visible stage. The screen host (noVNC) and the hit
+   buttons sit outside the clip and never fade. The SVG draws its own shadow, so
+   nothing here adds a box-shadow. */
 .emu-stage {
   position: relative;
   flex: 1 1 auto;
   align-self: stretch;
   min-height: 240px;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
 }
 .emu-stage--scroll { overflow: auto; }
 
@@ -485,7 +485,29 @@ body {
   overflow: hidden;
 }
 
+.emu-frame-clip {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
+  -webkit-mask-size: 100% var(--fade-h, 100%);
+  mask-size: 100% var(--fade-h, 100%);
+  -webkit-mask-position: 0 var(--fade-y, 0px);
+  mask-position: 0 var(--fade-y, 0px);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+
 .emu-layer { position: absolute; }
+/* Drawn buttons shift into the case on press (EmulatorView sets the transform). */
+.emu-layer [data-btn] { transition: transform var(--t-press) var(--ease); }
+
+.emu-hits {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+}
 .emu-layer__svg { position: absolute; inset: 0; }
 .emu-layer__svg > svg { display: block; width: 100%; height: 100%; }
 
@@ -542,7 +564,21 @@ body {
   background: transparent;
   cursor: pointer;
   font-size: 0;
+  pointer-events: auto;
+  /* A drifting touch press must not start a pan of the scroll stage (that would
+     cancel the held button). */
+  touch-action: none;
   transition: transform var(--t-press) var(--ease);
+}
+/* Invisible extension: the hit area is at least 24 x 24 px, grown away from the
+   screen (amounts from EmulatorView.layoutFrame). The glow stays on the drawn rect. */
+.emu-hit::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--hit-l, 0px));
+  right: calc(-1 * var(--hit-r, 0px));
+  top: calc(-1 * var(--hit-t, 0px));
+  bottom: calc(-1 * var(--hit-b, 0px));
 }
 .emu-hit:disabled { cursor: default; }
 .emu-hit:focus { outline: none; }
