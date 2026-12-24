@@ -257,25 +257,33 @@ export class AppLibrary {
 
   /**
    * Drop and the file picker: run each path through the add / install flow, refresh,
-   * then flash each new row and toast the outcome ("<name> installed", or queued for
-   * the next start when the watch isn't running).
+   * flash the rows that are new to the library, and toast the outcome once: "<name>
+   * installed" (or queued for the next start when the watch isn't running) for one
+   * file, a count for several.
    */
   private async addPaths(paths: string[]): Promise<void> {
     this.errorMsg.textContent = "";
+    const known = new Set(this.entries.map((x) => x.path));
     const done: { path: string; installed: boolean }[] = [];
     for (const p of paths) {
       const r = await this.installPath(p, { quiet: true });
       if (r !== "failed") done.push({ path: p, installed: r === "installed" });
     }
     await this.refresh();
-    for (const d of done) {
-      this.flash(d.path, "on");
-      const entry = this.entries.find((x) => x.path === d.path);
-      const name = entry ? displayName(entry) : basename(d.path);
-      showToast({
-        message: d.installed ? `${name} installed` : `${name} added; it will install when the watch starts`,
-      });
+    for (const d of done) if (!known.has(d.path)) this.flash(d.path, "on");
+    if (done.length === 0) return;
+    const installed = done.every((d) => d.installed);
+    let message: string;
+    if (done.length === 1) {
+      const entry = this.entries.find((x) => x.path === done[0].path);
+      const name = entry ? displayName(entry) : basename(done[0].path);
+      message = installed ? `${name} installed` : `${name} added; it will install when the watch starts`;
+    } else {
+      message = installed
+        ? `${done.length} apps installed`
+        : `${done.length} apps added; they will install when the watch starts`;
     }
+    showToast({ message });
   }
 
   /** Public entry point for the File → Install PBW… menu item. */
@@ -317,7 +325,7 @@ export class AppLibrary {
       if (!this.live()) {
         if (!opts.quiet) {
           this.errorMsg.classList.add("lib-error--info");
-          this.errorMsg.textContent = `Added ${name} — it will install when the watch launches`;
+          this.errorMsg.textContent = `Added ${name} — it will install when the watch starts`;
         }
         return "queued";
       }

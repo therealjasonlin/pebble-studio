@@ -35,10 +35,33 @@ describe("holdButton", () => {
     down(el);
     vi.advanceTimersByTime(1000);
     el.dispatchEvent(new PointerEvent(ev, { bubbles: true }));
-    vi.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(300); // half a fill drains at 4x in 250 ms
     expect(done).not.toHaveBeenCalled();
     expect(el.textContent).toContain("Hold for 2 seconds");
     expect(Number(el.style.getPropertyValue("--fill"))).toBe(0);
+    vi.advanceTimersByTime(3000);
+    expect(done).not.toHaveBeenCalled();
+  });
+  it("after the drain, the hint settles back to the action label (the accessible name)", () => {
+    const { el } = make(vi.fn());
+    down(el);
+    vi.advanceTimersByTime(1000);
+    el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    vi.advanceTimersByTime(300);
+    expect(el.textContent).toBe("Hold for 2 seconds");
+    vi.advanceTimersByTime(1800);
+    expect(el.textContent).toBe("Hold to clear watch");
+  });
+  it("a new hold during the hint keeps holding and is not relabelled mid-hold", () => {
+    const done = vi.fn();
+    const { el } = make(done);
+    down(el); vi.advanceTimersByTime(1000);
+    el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    vi.advanceTimersByTime(300);
+    down(el); vi.advanceTimersByTime(1900);
+    expect(el.textContent).toBe("Hold for 2 seconds");
+    vi.advanceTimersByTime(200);
+    expect(done).toHaveBeenCalledTimes(1);
   });
   it("window blur cancels a hold", () => {
     const done = vi.fn();

@@ -28,6 +28,10 @@ export function beginRowDrag(o: RowDragOptions): void {
   const from = rows().indexOf(row);
   const startY = start.clientY;
   const startTop = row.getBoundingClientRect().top;
+  // The handle that took the press (begin is called from its pointerdown, so
+  // currentTarget is still set) and the one pointer this drag follows.
+  const captureEl = (start.currentTarget ?? start.target) as Element | null;
+  const pointerId = start.pointerId;
   let active = false;
   let gap: number | null = null;
   let ghost: HTMLElement | null = null;
@@ -66,6 +70,7 @@ export function beginRowDrag(o: RowDragOptions): void {
   };
 
   const onMove = (e: PointerEvent): void => {
+    if (e.pointerId !== pointerId) return;
     if (!active) {
       if (Math.abs(e.clientY - startY) < DRAG_THRESHOLD) return;
       activate();
@@ -88,6 +93,9 @@ export function beginRowDrag(o: RowDragOptions): void {
     window.removeEventListener("pointercancel", onCancel);
     window.removeEventListener("keydown", onKey, true);
     window.removeEventListener("blur", onCancel);
+    try {
+      if (captureEl?.hasPointerCapture?.(pointerId)) captureEl.releasePointerCapture(pointerId);
+    } catch { /* pointer already gone */ }
     ghost?.remove();
     line?.remove();
     row.style.opacity = "";
@@ -96,8 +104,12 @@ export function beginRowDrag(o: RowDragOptions): void {
     o.onEnd();
     if (drop && active && target !== null) o.onDrop(target);
   };
-  const onUp = (): void => end(true);
-  const onCancel = (): void => end(false);
+  const onUp = (e: PointerEvent): void => { if (e.pointerId === pointerId) end(true); };
+  /** pointercancel for our pointer, or the window losing focus. */
+  const onCancel = (e: Event): void => {
+    if (e instanceof PointerEvent && e.pointerId !== pointerId) return;
+    end(false);
+  };
   const onKey = (e: KeyboardEvent): void => {
     if (e.key !== "Escape") return;
     e.preventDefault();
@@ -106,7 +118,7 @@ export function beginRowDrag(o: RowDragOptions): void {
   };
 
   // Keep the pointer stream even if it leaves the window mid-drag.
-  try { (start.target as Element | null)?.setPointerCapture?.(start.pointerId); } catch { /* no active pointer */ }
+  try { captureEl?.setPointerCapture?.(pointerId); } catch { /* no active pointer */ }
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
   window.addEventListener("pointercancel", onCancel);

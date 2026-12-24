@@ -155,7 +155,7 @@ describe("AppLibrary reinstall button", () => {
     await flush();
     await flush();
     expect(studio.install).not.toHaveBeenCalled();
-    expect(errorText(lib)).toBe("Added a.pbw — it will install when the watch launches");
+    expect(errorText(lib)).toBe("Added a.pbw — it will install when the watch starts");
   });
 
   it("shows file-not-found when the .pbw has moved", async () => {
@@ -758,3 +758,111 @@ describe("AppLibrary onForeground after every install", () => {
   });
 });
 
+
+describe("AppLibrary drag pointer capture", () => {
+  let captured: Set<number>;
+  let release: ReturnType<typeof vi.fn>;
+  const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+  beforeEach(() => {
+    captured = new Set();
+    release = vi.fn((id: number) => captured.delete(id));
+    proto.setPointerCapture = (id: number) => captured.add(id);
+    proto.hasPointerCapture = (id: number) => captured.has(id);
+    proto.releasePointerCapture = release;
+  });
+  afterEach(() => {
+    delete proto.setPointerCapture;
+    delete proto.hasPointerCapture;
+    delete proto.releasePointerCapture;
+  });
+  async function dragF3(): Promise<AppLibrary> {
+    studio.libList.mockResolvedValue([face("f1"), face("f2"), face("f3")]);
+    const lib = mount();
+    await lib.refresh();
+    stubRowRects(lib);
+    grip(lib, "f3").dispatchEvent(pointer("pointerdown", 100));
+    window.dispatchEvent(pointer("pointermove", 0));
+    expect(captured.has(1)).toBe(true);
+    return lib;
+  }
+
+  it.each([
+    ["Escape", () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))],
+    ["window blur", () => window.dispatchEvent(new Event("blur"))],
+    ["pointercancel", () => window.dispatchEvent(pointer("pointercancel", 0))],
+  ])("%s releases the pointer capture and makes no IPC", async (_name, cancel) => {
+    const lib = await dragF3();
+    cancel();
+    window.dispatchEvent(pointer("pointerup", 0));
+    await settle();
+    expect(release).toHaveBeenCalledWith(1);
+    expect(studio.libMove).not.toHaveBeenCalled();
+    expect(row(lib, "f3")!.style.opacity).toBe("");
+  });
+
+  it("a drop releases the pointer capture", async () => {
+    await dragF3();
+    window.dispatchEvent(pointer("pointerup", 0));
+    await settle();
+    expect(release).toHaveBeenCalledWith(1);
+    expect(studio.libMove).toHaveBeenCalledWith("f3", 0);
+  });
+
+  it("a second pointer neither moves, drops nor cancels the drag", async () => {
+    const lib = await dragF3();
+    const other = (type: string, y: number) =>
+      new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 2, clientX: 10, clientY: y });
+    window.dispatchEvent(other("pointerup", 0));
+    window.dispatchEvent(other("pointercancel", 0));
+    expect(document.querySelector(".lib-drag-ghost")).not.toBeNull();
+    expect(row(lib, "f3")!.style.opacity).toBe("0.4");
+    window.dispatchEvent(other("pointermove", 115)); // would be "after f3": ignored
+    window.dispatchEvent(pointer("pointerup", 0));
+    await settle();
+    expect(studio.libMove).toHaveBeenCalledTimes(1);
+    expect(studio.libMove).toHaveBeenCalledWith("f3", 0);
+  });
+});
+
+describe("AppLibrary multi-file drop", () => {
+  const drop = (lib: AppLibrary, paths: string[]) => {
+    const ev = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "dataTransfer", { value: { files: paths.map((p) => ({ path: p })), types: ["Files"] } });
+    lib.el.querySelector(".lib-drop-zone")!.dispatchEvent(ev);
+  };
+  let animate: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    (studio as unknown as { pathForFile: (f: { path: string }) => string }).pathForFile = (f) => f.path;
+    animate = vi.fn(function (this: HTMLElement) { return { finished: Promise.resolve(), cancel() {} }; });
+    (HTMLElement.prototype as unknown as { animate: unknown }).animate = animate;
+    document.documentElement.style.setProperty("--on", "#55FFAA");
+  });
+  afterEach(() => {
+    delete (HTMLElement.prototype as unknown as { animate?: unknown }).animate;
+    document.documentElement.style.removeProperty("--on");
+  });
+
+  it("shows one summary toast while live, and flashes only rows new to the library", async () => {
+    const EC2: LibraryEntry = { path: C, info: { ...INFO, uuid: "u-c", name: "c" } };
+    studio.libList.mockResolvedValue([EA]);
+    const lib = mount();
+    await lib.refresh();
+    studio.libList.mockResolvedValue([EA, EB, EC2]);
+    drop(lib, [A, B, C]);
+    await settle();
+    expect(studio.install).toHaveBeenCalledTimes(3);
+    expect(document.querySelectorAll(".toast")).toHaveLength(1);
+    expect(document.querySelector(".toast__msg")!.textContent).toBe("3 apps installed");
+    const flashed = animate.mock.contexts.map((el) => (el as HTMLElement).dataset.path);
+    expect(flashed.sort()).toEqual([B, C]);
+  });
+
+  it("uses the queued wording for a multi-file drop while stopped", async () => {
+    live = false;
+    const lib = mount();
+    await lib.refresh();
+    drop(lib, [A, B]);
+    await settle();
+    expect(document.querySelector(".toast__msg")!.textContent).toBe("2 apps added; they will install when the watch starts");
+  });
+});
