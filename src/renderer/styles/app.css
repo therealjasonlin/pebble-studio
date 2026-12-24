@@ -1181,13 +1181,7 @@ body {
 .lib-drop-icon {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 16px;
-  font-weight: 700;
+  color: var(--text-tertiary);
 }
 .lib-drop-label {
   color: var(--text-tertiary);
@@ -1215,7 +1209,7 @@ body {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
 }
 .lib-error {
-  color: var(--danger);
+  color: var(--danger-text);
   font-size: var(--type-caption);
   min-height: 1em;
 }
@@ -1224,124 +1218,156 @@ body {
   color: var(--text-secondary);
 }
 
+/* Groups: "Watchfaces 3" / "Apps 2", sentence case, count in tertiary. */
+.lib-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.lib-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.lib-group__head {
+  margin: 0 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.lib-group__count {
+  color: var(--text-tertiary);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
 .lib-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
 }
+/* Rows are flat inside the card (no card-in-card): colour-only hover. */
 .lib-item {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  background: var(--control);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-control);
-  font-size: var(--type-body);
-  word-break: break-all;
-  transition: background var(--t-hover) var(--ease);
+  gap: 12px;
+  min-height: 56px;
+  padding: 8px;
+  border-radius: var(--r-md);
+  font-size: 13px;
+  transition: background-color var(--t-hover) var(--ease);
 }
-.lib-item:hover { background: var(--control-hover); }
-.lib-remove {
-  flex-shrink: 0;
-  background: transparent;
-  border: none;
-  color: var(--text-tertiary);
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 2px 7px;
-  border-radius: var(--radius-sm);
-  transition: color var(--t-hover) var(--ease), background var(--t-hover) var(--ease);
-}
-.lib-remove:hover { color: var(--danger); background: var(--danger-soft); }
-/* Per-app Clay config gear — same neutral icon-button pattern as .lib-remove.
-   `margin-left: auto` packs the name (+ loaded pill) to the left and groups the
-   gear right beside the × remove button on the right edge of the row. */
-.lib-gear {
-  flex-shrink: 0;
-  margin-left: auto;
-  background: transparent;
-  border: none;
-  color: var(--text-tertiary);
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 2px 7px;
-  border-radius: var(--radius-sm);
-  transition: color var(--t-hover) var(--ease), background var(--t-hover) var(--ease);
-}
-.lib-gear:hover:not(:disabled) { color: var(--accent); background: var(--control-hover); }
-.lib-gear:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-/* Reinstall (#17) — same icon-button look as the gear; sits between ⚙ and ×.
-   No margin-left:auto here (the gear already pushes the button group right). */
-.lib-reinstall {
-  flex-shrink: 0;
-  background: transparent;
-  border: none;
-  color: var(--text-tertiary);
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 2px 7px;
-  border-radius: var(--radius-sm);
-  transition: color var(--t-hover) var(--ease), background var(--t-hover) var(--ease);
-}
-.lib-reinstall:hover:not(:disabled) { color: var(--accent); background: var(--control-hover); }
-.lib-reinstall:disabled { opacity: 0.35; cursor: default; }
+.lib-item:hover, .lib-item:focus-within { background: var(--surface-2); }
 
-/* Loaded-state header row */
+/* 40 px thumbnail: capture, else the app icon on the dark tile, else a neutral glyph. */
+.lib-thumb {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--r-md);
+  background: var(--control);
+  color: var(--text-tertiary);
+}
+.lib-thumb > img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.lib-thumb--icon { background: #0C0D0E; box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+.lib-thumb--icon > img { width: 28px; height: 28px; object-fit: contain; image-rendering: pixelated; }
+.lib-thumb--round { border-radius: 50%; }
+
+.lib-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lib-name {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Meta items are separated by a 6 px gap, never a middle dot. */
+.lib-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.lib-meta__item--warn { color: var(--warn-text); }
+.lib-meta--done { color: var(--on-text); }
+.lib-meta--done svg { flex: none; }
+
+/* Settings + Reinstall reveal on row hover or focus-within; a 10 px gap; Remove always visible. */
+.lib-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.lib-actions__reveal {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--t-hover) var(--ease);
+}
+.lib-item:hover .lib-actions__reveal,
+.lib-item:focus-within .lib-actions__reveal,
+.lib-actions__reveal:has([aria-busy="true"]) { opacity: 1; }
+.lib-reinstall[aria-busy="true"]:disabled { opacity: 1; }
+.lib-reinstall .ui-btn__spinner { color: var(--accent); }
+@media (hover: none) { .lib-actions__reveal { opacity: 1; } }
+
+/* Header row: filter, on-watch count, Clear */
 .lib-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   min-height: 24px;
 }
 .lib-loaded-count {
+  margin-left: auto;
   font-size: var(--type-caption);
-  color: var(--success);
-  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
-/* "● loaded" pill on individual list items */
-.lib-loaded-pill {
-  flex-shrink: 0;
-  font-size: var(--type-caption);
-  font-weight: 600;
-  color: var(--success);
-  background: color-mix(in srgb, var(--success) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--success) 30%, transparent);
-  border-radius: 999px;
-  padding: 1px 7px;
-  white-space: nowrap;
-  margin-right: 4px;
-}
-/* Clear emulator button (Fluent subtle / danger style) */
+/* Clear emulator button (subtle danger). Task 16 replaces it with the hold button. */
 .lib-clear-btn {
   flex-shrink: 0;
   background: transparent;
   border: 1px solid var(--danger);
-  color: var(--danger);
+  color: var(--danger-text);
+  font: inherit;
   font-size: var(--type-caption);
   font-weight: 500;
+  min-height: 24px;
   padding: 3px 10px;
   border-radius: var(--radius-control);
   cursor: pointer;
-  transition: background var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
 }
+.lib-loaded-count:empty + .lib-clear-btn { margin-left: auto; }
 .lib-clear-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 .lib-clear-btn:disabled {
   opacity: 0.35;
   cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lib-item, .lib-actions__reveal, .lib-clear-btn { transition: none; }
 }
 
 /* ── Capture bar ─────────────────────────────────────────────────────────── */
