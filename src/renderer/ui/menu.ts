@@ -140,6 +140,7 @@ export function openMenu(opts: {
     if (openMenuHandle === handle) openMenuHandle = null;
     document.removeEventListener("pointerdown", onPointerDown, true);
     window.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("blur", onBlur);
     if (isEl) (opts.anchor as HTMLElement).setAttribute("aria-expanded", "false");
     const finish = (): void => {
       const a = document.activeElement;
@@ -161,6 +162,7 @@ export function openMenu(opts: {
     if (el.contains(t) || (opts.anchor instanceof HTMLElement && opts.anchor.contains(t))) return;
     close();
   }
+  function onBlur(): void { close(); }
   function onScroll(): void {
     if (Date.now() - openedAt > SCROLL_GRACE_MS) close();
   }
@@ -194,9 +196,13 @@ export function openMenu(opts: {
 
   document.addEventListener("pointerdown", onPointerDown, true);
   window.addEventListener("scroll", onScroll, true);
+  // Alt-tab or a click into another app: don't leave the menu over an unfocused window.
+  window.addEventListener("blur", onBlur);
 
   const handle: OpenHandle = { el, close, returnFocus, anchor: opts.anchor };
   openMenuHandle = handle;
-  focusAt(0);
+  // Start on the checked item (e.g. the current model), else the first.
+  const checked = opts.items.findIndex((i) => i.checked);
+  focusAt(checked >= 0 ? checked : 0);
   return handle;
 }

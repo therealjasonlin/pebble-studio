@@ -24,6 +24,8 @@ export class NavRail {
   private readonly buttons = new Map<string, HTMLButtonElement>();
   private readonly indicator: HTMLElement;
   private selectedId: string;
+  /** False until the indicator has been placed on a laid-out item. */
+  private placed = false;
 
   constructor(
     private readonly items: NavItem[],
@@ -93,6 +95,18 @@ export class NavRail {
     const btn = this.buttons.get(this.selectedId);
     if (!btn) return;
     const y = btn.offsetTop + (btn.offsetHeight - INDICATOR_H) / 2;
-    this.indicator.style.transform = `translateY(${Math.round(y * 100) / 100}px)`;
+    const transform = `translateY(${Math.round(y * 100) / 100}px)`;
+    const s = this.indicator.style;
+    if (this.placed || btn.offsetHeight === 0) {
+      s.transform = transform;
+      return;
+    }
+    // First real placement: jump there (nothing moves on its own), then restore
+    // the slide for later selections.
+    this.placed = true;
+    s.transition = "none";
+    s.transform = transform;
+    void this.indicator.offsetWidth; // commit the jump before the transition returns
+    s.transition = "";
   }
 }

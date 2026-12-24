@@ -418,11 +418,12 @@ body {
   overflow: hidden;
 }
 /* Zoom: the segmented control in the stage's top-right corner (it stays put
-   while the stage scrolls). */
+   while the stage scrolls), inset past the 8 px scrollbar so the thumb stays
+   visible and grabbable at 2x/3x. */
 .emu-zoom {
   position: absolute;
-  top: 0;
-  right: 0;
+  top: 8px;
+  right: 16px;
   z-index: 3;
 }
 .emu-stage--scroll { overflow: auto; }
@@ -824,10 +825,9 @@ body {
 
 .card-title {
   margin: 0;
-  font-size: var(--type-caption);
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
 }
 
 /* ── Settings pane ───────────────────────────────────────────────────────── */
@@ -1529,7 +1529,7 @@ body {
 /* ---- Value controls: segmented, switch, scrub ---- */
 .ui-seg {
   position: relative; display: inline-flex; padding: 3px; border-radius: var(--r-lg);
-  background: var(--surface); border: 1px solid var(--line); font-size: 13px;
+  background: var(--surface); border: 1px solid var(--hairline); font-size: 13px;
 }
 .ui-seg__opt {
   position: relative; z-index: 1; flex: 1; min-height: 24px; padding: 4px 12px; border: 0; border-radius: var(--r-md);
@@ -1574,7 +1574,7 @@ body {
 .ui-scrub { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 32px; font-size: 13px; }
 .ui-scrub__value {
   min-width: 64px; padding: 3px 8px; border-radius: var(--r-sm); text-align: center; font-weight: 600;
-  font-variant-numeric: tabular-nums; background: var(--surface); border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums; background: var(--surface); border: 1px solid var(--hairline);
   cursor: ew-resize; touch-action: none; user-select: none;
   transition: border-color var(--t-hover) var(--ease);
 }

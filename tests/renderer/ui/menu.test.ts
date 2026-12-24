@@ -61,6 +61,23 @@ describe("openMenu", () => {
     expect(r[1].querySelector("svg")).toBeNull();
   });
 
+  it("focuses the checked item when there is one, else the first", () => {
+    const t = document.createElement("button"); document.body.append(t);
+    const m = openMenu({ anchor: t, label: "L", items: [
+      { id: "a", label: "A", checked: false, onSelect: vi.fn() },
+      { id: "b", label: "B", checked: true, onSelect: vi.fn() },
+      { id: "c", label: "C", checked: false, onSelect: vi.fn() }] });
+    expect(document.activeElement).toBe(m.el.querySelector("[data-id=b]"));
+  });
+
+  it("window blur closes the menu", () => {
+    const { closed } = mk();
+    window.dispatchEvent(new Event("blur"));
+    vi.advanceTimersByTime(140);
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".ui-menu")).toBeNull();
+  });
+
   it("Escape closes; Tab closes; onClose fires once", () => {
     const a = mk(); key(a.m.el, "Escape"); a.m.close(); vi.advanceTimersByTime(140);
     expect(a.closed).toHaveBeenCalledTimes(1);

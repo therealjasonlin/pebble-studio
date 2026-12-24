@@ -14,8 +14,11 @@ import { VersionSwitcher } from "../../src/renderer/components/VersionSwitcher.j
 import { EmulatorView } from "../../src/renderer/components/EmulatorView.js";
 import { FINISHES, frameModel } from "../../src/renderer/chrome/frames.js";
 
+let backlightAlways: ReturnType<typeof vi.fn>;
+
 function stubStudio(): void {
-  const known: Record<string, unknown> = { getAppLogHistory: () => Promise.resolve([]) };
+  backlightAlways = vi.fn(() => Promise.resolve());
+  const known: Record<string, unknown> = { getAppLogHistory: () => Promise.resolve([]), backlightAlways };
   (window as unknown as { studio: unknown }).studio = new Proxy(known, {
     get(target, name: string) {
       if (name in target) return target[name];
@@ -133,5 +136,74 @@ describe("shell", () => {
     expect(Array.from(zoom[0].querySelectorAll("[role=radio]")).map((b) => b.textContent))
       .toEqual(["1×", "1.5×", "2×", "3×", "Fit"]);
     expect(view.el.textContent).not.toMatch(/zoom/i);
+  });
+
+  it("Backlight toggles the always-on keepalive with aria-pressed", async () => {
+    const view = new EmulatorView();
+    document.body.append(view.el);
+    await view.show("emery", { boot: false });
+    const bl = view.el.querySelector<HTMLButtonElement>("#emu-backlight")!;
+    expect(bl.getAttribute("aria-pressed")).toBe("false");
+    bl.click();
+    expect(bl.getAttribute("aria-pressed")).toBe("true");
+    expect(backlightAlways).toHaveBeenLastCalledWith(true);
+    bl.click();
+    expect(bl.getAttribute("aria-pressed")).toBe("false");
+    expect(backlightAlways).toHaveBeenLastCalledWith(false);
+  });
+
+  it("Backlight reflects a change made elsewhere and the saved value at start", async () => {
+    localStorage.setItem("pebble-studio:backlight-always", "true");
+    const view = new EmulatorView();
+    const bl = view.el.querySelector<HTMLButtonElement>("#emu-backlight")!;
+    expect(bl.getAttribute("aria-pressed")).toBe("true");
+    window.dispatchEvent(new CustomEvent("pebble-studio:backlight-always-changed", { detail: { on: false } }));
+    expect(bl.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("the Relaunch tooltip follows its label", async () => {
+    vi.useFakeTimers();
+    try {
+      const view = new EmulatorView();
+      document.body.append(view.el);
+      await view.show("emery", { boot: false });
+      const btn = view.el.querySelector<HTMLButtonElement>("#emu-relaunch")!;
+      expect(btn.textContent).toBe("Launch");
+      btn.dispatchEvent(new Event("focus"));
+      vi.advanceTimersByTime(500);
+      expect(document.querySelector(".ui-tooltip")!.textContent).toBe("Boot the watch");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rail places its indicator at first layout without a transition, then slides", async () => {
+    let fire: () => void = () => {};
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+      constructor(cb: () => void) { fire = cb; }
+      observe(): void {}
+      disconnect(): void {}
+    };
+    const r = new NavRail([{ id: "apps", label: "Apps", icon: "apps" }, { id: "settings", label: "Settings", icon: "settings" }], vi.fn(), "apps");
+    const ind = r.el.querySelector<HTMLElement>(".nav-indicator")!;
+    const [apps, settings] = r.el.querySelectorAll<HTMLElement>(".nav-rail-item");
+    Object.defineProperty(apps, "offsetTop", { value: 8 });
+    Object.defineProperty(apps, "offsetHeight", { value: 52 });
+    Object.defineProperty(settings, "offsetTop", { value: 400 });
+    Object.defineProperty(settings, "offsetHeight", { value: 52 });
+    // Each style write is recorded with the style it replaced.
+    const mo = new MutationObserver(() => {});
+    mo.observe(ind, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+    fire();
+    const seen = mo.takeRecords().map((rec) => rec.oldValue ?? "");
+    mo.disconnect();
+    expect(ind.style.transform).toBe("translateY(22px)");
+    expect(ind.style.transition).toBe("");
+    // The transform was written while transitions were off.
+    expect(seen.some((c) => c.includes("transition: none") && c.includes("translateY(22px)"))).toBe(true);
+    // Later moves keep the transition.
+    r.select("settings");
+    expect(ind.style.transform).toBe("translateY(414px)");
+    expect(ind.style.transition).toBe("");
   });
 });

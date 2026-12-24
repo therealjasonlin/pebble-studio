@@ -37,3 +37,26 @@ describe("app.css strap fade", () => {
     expect(clip).toContain("var(--fade-y, 0px)");
   });
 });
+
+/** The declarations of the first rule whose selector is exactly `sel`. */
+const rule = (sel: string): string => {
+  const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return css.match(new RegExp(`(^|\\n)${esc} \\{([^}]*)\\}`))![2];
+};
+
+describe("app.css shell fixes", () => {
+  it("card titles are sentence case, 13 px / 600", () => {
+    const t = rule(".card-title");
+    expect(t).not.toMatch(/text-transform|letter-spacing/);
+    expect(t).toMatch(/font-size: 13px;/);
+    expect(t).toMatch(/font-weight: 600;/);
+  });
+  it("zoom sits clear of the 8 px stage scrollbar", () => {
+    const z = rule(".emu-zoom");
+    expect(parseFloat(z.match(/top: (\d+)px/)![1])).toBeGreaterThanOrEqual(8);
+    expect(parseFloat(z.match(/right: (\d+)px/)![1])).toBeGreaterThanOrEqual(8 + 8);
+  });
+  it("uses no undefined --line token", () => {
+    expect(css).not.toMatch(/var\(--line\)/);
+  });
+});

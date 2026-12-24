@@ -8,6 +8,7 @@ import { button, type UiButton } from "../ui/button.js";
 import { segmented, type Segmented } from "../ui/segmented.js";
 import { statusDot, type Status } from "../ui/statusDot.js";
 import { attachTooltip } from "../ui/tooltip.js";
+import { BACKLIGHT_ALWAYS_EVENT, loadBacklightAlways, setBacklightAlways } from "../backlightPref.js";
 import { getPlatform } from "../../main/backend/emulatorRegistry.js"; // pure module, bundled by Vite
 import { connectVnc, type VncHandle } from "../vncClient.js";
 import { loadBindings, resolveAction, type Bindings } from "../keybindings.js";
@@ -44,15 +45,8 @@ const AUTO_RELAUNCH_KEY = "pebble-studio:auto-relaunch";
 const EMU_LOGS_KEY = "pebble-studio:emu-logs";
 const EMU_LOGS_EVENT = "pebble-studio:emu-logs-changed";
 const EMU_LOGS_CAP = 2000; // mirror the main-side AppLogStream cap
-/**
- * How the main-page "Backlight" button wakes the screen (SettingsPane writes
- * this). "back" = a Back-button press (reliable wake, can navigate inside an
- * app); "shake" = an accelerometer nudge (like a real Pebble's motion trigger,
- * won't navigate). Default "back".
- */
-const BACKLIGHT_ACTIVATION_KEY = "pebble-studio:backlight-activation";
-
-/** The two ways the Backlight button can wake the screen. */
+/** The two ways a one-shot backlight wake can be sent (kept for the tested helper below;
+ *  since v3.2 the toolbar Backlight is the always-on toggle, see backlightPref.ts). */
 export type BacklightActivation = "shake" | "back";
 
 /** Emulator lifecycle state for the live preview. */
@@ -232,6 +226,8 @@ export class EmulatorView {
   /** Zoom segmented control (top-right of the stage). Built once: it has no destroy(). */
   private readonly zoomSeg: Segmented<ZoomLevel>;
   private readonly relaunchUi: UiButton;
+  /** Removes the Relaunch tooltip; it is re-attached when the label changes. */
+  private relaunchTipDispose: (() => void) | null = null;
   private readonly relaunchBtn: HTMLButtonElement;
   private readonly forceCloseBtn: HTMLButtonElement;
   private readonly tapBtn: HTMLButtonElement;
@@ -502,10 +498,10 @@ export class EmulatorView {
     this.relaunchBtn.id = "emu-relaunch";
     this.relaunchBtn.classList.add("emu-relaunch");
     this.el.querySelector(".emu-relaunch-slot")!.replaceWith(this.relaunchBtn);
+    this.relaunchTipDispose = attachTooltip(this.relaunchBtn, "Boot the watch");
     this.forceCloseBtn = this.el.querySelector<HTMLButtonElement>("#emu-force-close")!;
     attachTooltip(this.el.querySelector<HTMLElement>("#emu-timeline")!, "Timeline quick view");
-    attachTooltip(this.el.querySelector<HTMLElement>("#emu-backlight")!, "Wake the backlight");
-    attachTooltip(this.relaunchBtn, "Stop and boot the watch again");
+    attachTooltip(this.el.querySelector<HTMLElement>("#emu-backlight")!, "Keep the backlight on");
     attachTooltip(this.forceCloseBtn, "Stop the emulator");
     this.stage = this.el.querySelector<HTMLElement>("#emu-stage")!;
     this.viewport = this.el.querySelector<HTMLElement>(".emu-viewport")!;
@@ -592,15 +588,17 @@ export class EmulatorView {
           this.status.textContent = `Timeline peek failed: ${e instanceof Error ? e.message : String(e)}`;
         });
     });
-    // Backlight — wake the screen once. The activation method (Back-button press
-    // vs accelerometer shake) is chosen in Settings; we read it fresh on each
-    // click so a change applies immediately. Both routes reuse existing IPC.
+    // Backlight: the always-on keepalive toggle (emu:backlightAlways; the method,
+    // Back-press or Motion, is chosen in Settings). A saved preference, so it works
+    // whether or not the watch is running; main applies it while one is.
     this.backlightBtn = this.el.querySelector<HTMLButtonElement>("#emu-backlight")!;
+    const paintBacklight = (on: boolean): void => this.backlightBtn.setAttribute("aria-pressed", String(on));
+    paintBacklight(loadBacklightAlways());
     this.backlightBtn.addEventListener("click", () => {
-      if (this.state !== "live") return;
-      const how = backlightActivationFromSetting(localStorage.getItem(BACKLIGHT_ACTIVATION_KEY));
-      if (how === "shake") void window.studio.accelTap();
-      else void window.studio.button("back");
+      setBacklightAlways(this.backlightBtn.getAttribute("aria-pressed") !== "true", (on) => window.studio.backlightAlways(on));
+    });
+    window.addEventListener(BACKLIGHT_ALWAYS_EVENT, (e) => {
+      paintBacklight(Boolean((e as CustomEvent<{ on: boolean }>).detail?.on));
     });
 
     // Group dividers: each logical group wraps as a unit (CSS), and the row
@@ -1045,7 +1043,14 @@ export class EmulatorView {
     const s = this.state;
     // "Relaunch" label for live or unresponsive; "Launch" otherwise.
     const label = (s === "live" || s === "unresponsive") ? "Relaunch" : "Launch";
-    if (this.relaunchBtn.textContent !== label) this.relaunchUi.setState("rest", label);
+    if (this.relaunchBtn.textContent !== label) {
+      this.relaunchUi.setState("rest", label);
+      this.relaunchTipDispose?.();
+      this.relaunchTipDispose = attachTooltip(
+        this.relaunchBtn,
+        label === "Relaunch" ? "Stop and boot the watch again" : "Boot the watch",
+      );
+    }
     // Caption status: a flat dot plus a word.
     this.statusUi.set(
       s === "live" ? "running"
@@ -1068,7 +1073,6 @@ export class EmulatorView {
     this.tapBtn.disabled = !liveActions;
     this.shakeBtn.disabled = !liveActions;
     this.timelineBtn.disabled = !liveActions;
-    this.backlightBtn.disabled = !liveActions;
     for (const el of this.buttonEls) el.disabled = !liveActions;
 
     // J-runtime: the FPS sampler only runs while diagnostics on AND live.

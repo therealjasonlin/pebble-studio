@@ -25,6 +25,7 @@ import {
   type SimEnvConfig, type ConditionKey,
 } from "../../shared/simEnv.js";
 import { LIVE_SUNLIGHT_KEY, LIVE_SUNLIGHT_EVENT } from "../liveSunlight.js";
+import { loadBacklightAlways, loadBacklightMethod, saveBacklightMethod, type KeepaliveMethod } from "../backlightPref.js";
 import { LanguagePanel } from "./LanguagePanel.js";
 import { openDialog } from "./ConfirmDialog.js";
 import { planFullLauncherApply } from "../fullLauncherPlan.js";
@@ -71,9 +72,6 @@ interface SettingsOptions {
 const CAPTURE_DIR_KEY = "pebble-studio:capture-dir";
 const BACKLIGHT_CAPTURE_KEY = "pebble-studio:backlight-capture";
 const SUNLIGHT_KEY = "pebble-studio:sunlight-correction";
-const BACKLIGHT_METHOD_KEY = "pebble-studio:backlight-method";
-/** How the main-page Backlight button wakes the screen (EmulatorView reads this). "back" | "shake". Default "back". */
-const BACKLIGHT_ACTIVATION_KEY = "pebble-studio:backlight-activation";
 const DIAGNOSTICS_KEY = "pebble-studio:diagnostics";
 /** Auto-relaunch the emulator when the bridge crashes (EmulatorView reads this). Default OFF. */
 const AUTO_RELAUNCH_KEY = "pebble-studio:auto-relaunch";
@@ -1042,7 +1040,8 @@ export class SettingsPane {
       },
     );
 
-    // Backlight keepalive method selector (Back-press / Motion / Off).
+    // Backlight keepalive METHOD (Back-press / Motion). The on/off is the toolbar's
+    // Backlight toggle (backlightPref.ts).
     const blMethodControl = document.createElement("label");
     blMethodControl.className = "settings-watch-control";
     const blMethodLabelLine = document.createElement("div");
@@ -1052,71 +1051,31 @@ export class SettingsPane {
     blMethodLabel.textContent = "Backlight keepalive";
     blMethodLabelLine.append(
       blMethodLabel,
-      makeHelpTip("Back-press wakes the screen but navigates menus; Motion wakes it but triggers shake handlers; Off disables the keepalive."),
+      makeHelpTip("How the toolbar's Backlight toggle keeps the screen lit: Back-press wakes it but navigates menus; Motion wakes it but triggers shake handlers."),
     );
     const blMethodSelect = document.createElement("select");
     blMethodSelect.className = "settings-watch-select settings-watch-select--compact";
     for (const [value, text] of [
       ["back", "Back-press"],
       ["motion", "Motion"],
-      ["off", "Off"],
     ]) {
       const opt = document.createElement("option");
       opt.value = value;
       opt.textContent = text;
       blMethodSelect.appendChild(opt);
     }
-    blMethodSelect.value = localStorage.getItem(BACKLIGHT_METHOD_KEY) ?? "off";
+    blMethodSelect.value = loadBacklightMethod();
     blMethodSelect.addEventListener("change", () => {
-      const value = blMethodSelect.value;
-      localStorage.setItem(BACKLIGHT_METHOD_KEY, value);
+      const value: KeepaliveMethod = blMethodSelect.value === "motion" ? "motion" : "back";
+      saveBacklightMethod(value);
       void window.studio.backlightMethod(value).catch(() => {});
-      if (value !== "off") {
-        void window.studio.backlightAlways(true).catch(() => {});
-      } else {
-        void window.studio.backlightAlways(false).catch(() => {});
-      }
     });
     blMethodControl.append(blMethodLabelLine, blMethodSelect);
 
-    // Apply persisted backlight method to main on startup. Default OFF — the
-    // keepalive sends real Back presses / motion taps that can navigate menus,
-    // so it should be opt-in, not on by default.
-    const initialBlMethod = localStorage.getItem(BACKLIGHT_METHOD_KEY) ?? "off";
-    void window.studio.backlightMethod(initialBlMethod).catch(() => {});
-    void window.studio.backlightAlways(initialBlMethod !== "off").catch(() => {});
-
-    // Backlight BUTTON activation method (separate from the keepalive above):
-    // controls only the one-shot "Backlight" button on the main page. No IPC at
-    // change time — EmulatorView reads this localStorage key when the button is
-    // clicked. Default "back".
-    const blBtnControl = document.createElement("label");
-    blBtnControl.className = "settings-watch-control";
-    const blBtnLabelLine = document.createElement("div");
-    blBtnLabelLine.className = "settings-row-labelline";
-    const blBtnLabel = document.createElement("span");
-    blBtnLabel.className = "settings-watch-label type-body";
-    blBtnLabel.textContent = "Backlight button";
-    blBtnLabelLine.append(
-      blBtnLabel,
-      makeHelpTip("What the main-page Backlight button does: Back button reliably wakes the screen but can navigate inside an app; Shake sends a motion nudge (won't navigate)."),
-    );
-    const blBtnSelect = document.createElement("select");
-    blBtnSelect.className = "settings-watch-select settings-watch-select--compact";
-    for (const [value, text] of [
-      ["back", "Back button"],
-      ["shake", "Shake"],
-    ]) {
-      const opt = document.createElement("option");
-      opt.value = value;
-      opt.textContent = text;
-      blBtnSelect.appendChild(opt);
-    }
-    blBtnSelect.value = localStorage.getItem(BACKLIGHT_ACTIVATION_KEY) ?? "back";
-    blBtnSelect.addEventListener("change", () => {
-      localStorage.setItem(BACKLIGHT_ACTIVATION_KEY, blBtnSelect.value);
-    });
-    blBtnControl.append(blBtnLabelLine, blBtnSelect);
+    // Apply the persisted keepalive to main on startup. Default OFF: the keepalive
+    // sends real Back presses / motion taps that can navigate menus, so it's opt-in.
+    void window.studio.backlightMethod(loadBacklightMethod()).catch(() => {});
+    void window.studio.backlightAlways(loadBacklightAlways()).catch(() => {});
 
     const sunlightRow = this.makeSwitchRow(
       "Sunlight color correction",
@@ -1135,7 +1094,7 @@ export class SettingsPane {
       },
     );
 
-    capture.append(blCaptureRow, sunlightRow, liveSunlightRow, blMethodControl, blBtnControl);
+    capture.append(blCaptureRow, sunlightRow, liveSunlightRow, blMethodControl);
 
     // ── Keyboard section (I) ──────────────────────────────────────────────
     const keyboard = document.createElement("section");
