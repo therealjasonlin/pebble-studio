@@ -1,43 +1,60 @@
 /* ============================================================================
-   Pebble Studio — Windows 11 Fluent Design system
+   Pebble Studio design system (v3.2)
    ----------------------------------------------------------------------------
-   4px spacing grid · 8px window/card radius · 4px control radius · opaque Mica
-   backdrop · Acrylic (blur) only on transient surfaces · hairline strokes with
-   a marginally darker bottom edge · accent used sparingly for primary/selection.
-   Type ramp: Caption 12 / Body 14 / Body Strong 14·600 / Subtitle 20·600 /
-   Title 28·600. Color + elevation tokens live in theme.ts.
+   Solid, opaque surfaces with hairline strokes; no blur, no glow. Corners are
+   6 / 8 / 12 px (--r-sm, --r-md, --r-lg). The accent marks focus, selection and
+   the primary action only; text that needs the accent hue uses --accent-text.
+   Type is Segoe UI Variable at 12, 13, 14, 18 and 24 px, sentence case, with
+   tabular numbers for times, counts and versions. Motion uses one ease and
+   four durations (press, hover, enter, exit); nothing moves on its own except
+   progress, and reduced motion makes everything instant. Colour tokens for
+   both themes live in theme.ts.
    ========================================================================== */
 
 :root {
   /* Static fallbacks (dark) used only for the first paint before theme.ts runs.
      resolveTheme() overrides all of these via inline custom properties. */
-  --bg: #202020;
-  --surface: #2b2b2b;
-  --surface-2: #272727;
-  --raised: #2f2f2f;
-  --text: rgba(255,255,255,0.89);
-  --text-secondary: rgba(255,255,255,0.6);
-  --text-tertiary: rgba(255,255,255,0.45);
-  --border: rgba(255,255,255,0.07);
-  --border-strong: rgba(255,255,255,0.12);
-  --hairline: rgba(255,255,255,0.07);
+  --bg: #141618;
+  --window: #1B1D20;
+  --surface: #222529;
+  --surface-2: #2A2E33;
+  --raised: #2A2E33;
+  --control: #32373D;
+  --text: #ECEEF0;
+  --text-secondary: #A4AAB1;
+  --text-tertiary: #6F767E;
+  --accent: #00AAFF;
+  --accent-text: #00AAFF;
+  --border: rgba(255,255,255,.075);
+  --border-strong: rgba(255,255,255,.13);
+  --hairline: rgba(255,255,255,.075);
+  --line-strong: rgba(255,255,255,.13);
   --control-bottom: rgba(0,0,0,0.30);
   --success: #3fb950;
-  --danger: #ff99a4;
-  --warn: #ca5010;
-  --acrylic: rgba(44,44,44,0.78);
-  --menu-bg: rgba(44,44,44,0.82);
-  --menu-text: rgba(255,255,255,0.89);
-  --menu-text-secondary: rgba(255,255,255,0.55);
+  --on: #55FFAA;
+  --on-text: #9DFFCE;
+  --danger: #FF5500;
+  --danger-text: #FF8A55;
+  --warn: #FFAA00;
+  --warn-text: #FFC24D;
+  --shadow-1: 0 1px 2px rgba(0,0,0,.35);
+  --shadow-2: 0 10px 24px -8px rgba(0,0,0,.6);
+  --acrylic: rgba(34,37,41,0.92);
+  --menu-bg: #2A2E33;
+  --menu-text: #ECEEF0;
+  --menu-text-secondary: #A4AAB1;
   --menu-hover: rgba(255,255,255,0.08);
-  --menu-selected: rgba(96,205,255,0.20);
-  --menu-selected-text: rgba(255,255,255,0.92);
-  --menu-border: rgba(255,255,255,0.10);
+  --menu-selected: rgba(0,170,255,0.20);
+  --menu-selected-text: #ECEEF0;
+  --menu-border: rgba(255,255,255,.13);
 
-  /* Corners: 8px on windows/cards/dialogs, 4px on buttons/inputs/small controls. */
+  /* Corners (v3.2): 6 / 8 / 12. Legacy names map to the nearest step. */
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
   --radius-card: 8px;
-  --radius-control: 4px;
-  --radius-sm: 4px;
+  --radius-control: 6px;
+  --radius-sm: 6px;
 
   /* Type ramp (Fluent). */
   --type-caption: 12px;
@@ -45,9 +62,40 @@
   --type-subtitle: 20px;
   --type-title: 28px;
 
-  /* Motion: standard Fluent ease + duration. */
-  --ease: cubic-bezier(0.33, 0, 0.2, 1);
-  --dur: 160ms;
+  /* Motion (theme-independent). */
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --t-press: 100ms;
+  --t-hover: 150ms;
+  --t-enter: 220ms;
+  --t-exit: 140ms;
+}
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* The hidden attribute always hides, even when a component rule sets display. */
+[hidden] { display: none !important; }
+
+/* Scrollbars, app-wide (every scrolling element: the stage at 2x/3x, the
+   inspector, the library, settings, logs, menus): 8 px, a transparent track and
+   corner, no arrow buttons, and a rounded thumb from the line/text tokens that
+   brightens (dark) or darkens (light) on hover and while dragged. Do not set
+   scrollbar-width / scrollbar-color anywhere: Chromium then ignores these. */
+::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-thumb {
+  min-width: 24px;
+  min-height: 24px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background-color: var(--line-strong);
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background-color: var(--text-tertiary); }
+::-webkit-scrollbar-thumb:active { background-color: var(--text-secondary); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
 }
 
 /* ── Type ramp utility classes ───────────────────────────────────────────── */
@@ -106,49 +154,28 @@ body {
   flex-direction: column;
 }
 
-/* D (v0.0.6): one-shot entrance — the three workspace columns fade/slide in with
-   a small stagger on first paint so the UI never looks frozen. `app-enter` is
-   added in main.ts and removed on animationend. A trailing shell animation
-   drives that `animationend` so it fires after the last column settles. */
-.app-shell.app-enter .nav-rail-host,
-.app-shell.app-enter .stage-col,
-.app-shell.app-enter .inspector {
-  animation: app-enter-col 320ms var(--ease) both;
-}
-.app-shell.app-enter .nav-rail-host { animation-delay: 40ms; }
-.app-shell.app-enter .stage-col     { animation-delay: 100ms; }
-.app-shell.app-enter .inspector     { animation-delay: 160ms; }
-.app-shell.app-enter { animation: app-enter-shell 1ms linear 480ms both; }
-@keyframes app-enter-col {
-  from { opacity: 0; transform: translateY(10px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-@keyframes app-enter-shell { to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  /* Honor reduced-motion: no transform/fade, but the shell still settles so the
-     `app-enter` class is dropped (its animationend still fires). */
-  .app-shell.app-enter .nav-rail-host,
-  .app-shell.app-enter .stage-col,
-  .app-shell.app-enter .inspector { animation: none; }
+/* First paint: the whole shell fades in once, opacity only (no movement, no
+   stagger). `app-enter` is added in main.ts and dropped on its animationend.
+   Reduced motion makes it instant through the global 0 ms rule above, which
+   still fires animationend so the class is dropped. */
+.app-shell.app-enter { animation: app-enter 160ms var(--ease) both; }
+@keyframes app-enter {
+  from { opacity: 0; }
+  to   { opacity: 1; }
 }
 
 /* ── Command bar ─────────────────────────────────────────────────────────── */
+/* The logo mark and name on the left, the model picker on the right. Solid
+   window fill with a hairline under it (no blur). */
 .cmdbar {
   flex: 0 0 auto;
-  height: 56px;
+  height: 48px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 20px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--hairline);
-  /* Acrylic chrome: translucent fill + backdrop blur. */
-  background: var(--acrylic);
-  -webkit-backdrop-filter: blur(30px) saturate(160%);
-  backdrop-filter: blur(30px) saturate(160%);
-  /* `backdrop-filter` makes this a stacking context; without an explicit z-index
-     it sits at `auto` and the later-painted `.workspace` (and its Settings
-     toggles) render ON TOP of the model dropdown popup. Lift the whole command
-     bar above the workspace so the popup (z-index:50 inside here) wins. */
+  background: var(--window);
   position: relative;
   z-index: 100;
 }
@@ -156,47 +183,26 @@ body {
 .cmdbar-brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .brand-mark {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-control);
-  background: linear-gradient(160deg, var(--accent-hover), var(--accent));
-  color: var(--accent-fg);
-  font-weight: 700;
-  font-size: 16px;
-  box-shadow: var(--elev-1);
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+.logo-mark {
+  display: inline-flex;
+  line-height: 0;
 }
 
 .brand-name {
-  font-size: 16px;
-  letter-spacing: 0.1px;
+  font-family: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
 }
-
-.backend-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: 4px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: var(--control);
-  border: 1px solid var(--hairline);
-  font-size: var(--type-caption);
-  color: var(--text-secondary);
-}
-.backend-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--success);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 22%, transparent);
-}
-.backend-pill--error .backend-dot { background: var(--danger); box-shadow: none; }
 
 .cmdbar-actions {
   display: flex;
@@ -204,141 +210,40 @@ body {
   gap: 10px;
 }
 
-/* ── Fluent combobox (version switcher) ──────────────────────────────────── */
-.combo {
+/* ── Model picker (VersionSwitcher) ──────────────────────────────────────── */
+/* Trigger: a 26 px mini watch in the current finish, the model name and a
+   chevron. The menu itself is ui/menu.ts (.ui-menu) and grows from here. */
+.picker { display: inline-flex; }
+.picker-btn {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-}
-.combo-caption {
-  font-size: var(--type-caption);
-  color: var(--text-tertiary);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-}
-/* Custom themed combobox (replaces the native <select> whose option list
-   could not be themed and rendered white-on-white in one theme). */
-.version-combo {
-  position: relative;
-  display: inline-block;
-}
-.version-combo-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 168px;
-  background: var(--raised);
-  color: var(--text);
-  /* Fluent control stroke: 1px hairline all round, marginally darker at bottom. */
-  border: 1px solid var(--border);
-  border-bottom-color: var(--control-bottom);
-  border-radius: var(--radius-control);
-  padding: 7px 12px;
-  font: inherit;
-  font-size: var(--type-body);
-  cursor: pointer;
-  transition: border-color var(--dur) var(--ease), background-color var(--dur) var(--ease);
-}
-.version-combo-label { flex: 1 1 auto; text-align: left; }
-.version-combo-caret {
-  flex: 0 0 auto;
-  color: var(--text-tertiary);
-  font-size: var(--type-caption);
-  line-height: 1;
-}
-.version-combo-btn:hover { background-color: var(--control-hover); border-color: var(--border-strong); }
-.version-combo-btn:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
-.version-combo-btn[aria-expanded="true"] {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
-
-/* Opaque flyout: solid surface (no blur) — user preference. */
-.version-combo-popup {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 50;
-  min-width: 100%;
-  max-height: 320px;
-  overflow-y: auto;
-  padding: 4px;
-  background: var(--surface);
-  color: var(--menu-text);
-  border: 1px solid var(--menu-border);
-  border-radius: var(--radius-card);
-  box-shadow: var(--elev-3);
-}
-.version-combo-popup[hidden] { display: none; }
-.version-combo-option {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  color: var(--menu-text);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.version-combo-opt-label { font-size: var(--type-body); }
-.version-combo-opt-id {
-  font-size: var(--type-caption);
-  color: var(--menu-text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-.version-combo-option.is-active { background: var(--menu-hover); }
-.version-combo-option.is-selected {
-  background: var(--menu-selected);
-  color: var(--menu-selected-text);
-}
-.version-combo-option.is-selected .version-combo-opt-id { color: var(--menu-selected-text); opacity: 0.75; }
-.version-combo-option.is-selected.is-active { background: var(--menu-selected); }
-
-/* ── Fluent toggle switch (pill track + knob, accent when on) ─────────────── */
-.fluent-switch {
-  --switch-w: 40px;
-  --switch-h: 20px;
-  --knob: 12px;
-  position: relative;
-  flex: 0 0 auto;
-  width: var(--switch-w);
-  height: var(--switch-h);
-  padding: 0;
-  border-radius: 999px;
+  height: 34px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--r-md);
   background: var(--control);
-  border: 1px solid var(--text-secondary);
+  border: 1px solid var(--hairline);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
   cursor: pointer;
-  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+  transition: background-color var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease), transform var(--t-press) var(--ease);
 }
-.fluent-switch:hover { background: var(--control-hover); }
-.fluent-switch:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
-.fluent-switch-knob {
-  position: absolute;
-  top: 50%;
-  left: 3px;
-  width: var(--knob);
-  height: var(--knob);
-  border-radius: 50%;
-  background: var(--text-secondary);
-  transform: translateY(-50%);
-  transition: transform var(--dur) var(--ease), background-color var(--dur) var(--ease),
-    width var(--dur) var(--ease), height var(--dur) var(--ease);
+.picker-btn:hover { background: var(--control-hover); }
+.picker-btn:active { transform: scale(.97); }
+.picker-btn[aria-expanded="true"] { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.picker-btn__mini { display: grid; place-items: center; min-width: 20px; height: 26px; }
+.picker-btn__chev {
+  width: 16px;
+  height: 16px;
+  color: var(--text-tertiary);
+  transition: transform var(--t-enter) var(--ease);
 }
-.fluent-switch--on {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-.fluent-switch--on:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-.fluent-switch--on .fluent-switch-knob {
-  background: var(--accent-fg);
-  transform: translate(calc(var(--switch-w) - var(--knob) - 8px), -50%);
-}
+.picker-btn[aria-expanded="true"] .picker-btn__chev { transform: rotate(180deg); }
+.picker-mini { display: grid; place-items: center; line-height: 0; }
+.picker-mini svg { width: auto; }
+/* Menu rows: a fixed-width lead so the 22 px mini watches line up. */
+.ui-menu__lead .picker-mini { width: 22px; height: 22px; }
 
 /* ── Workspace: nav rail + persistent stage + swappable inspector ─────────── */
 .workspace {
@@ -351,57 +256,57 @@ body {
 }
 
 /* ── Left navigation rail ────────────────────────────────────────────────── */
+/* SVG icon over a label, no badges. One 3 px accent indicator slides to the
+   selected item (transform, --t-enter); Settings is pinned to the bottom. */
 .nav-rail-host {
   display: flex;
 }
 .nav-rail {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  width: 64px;
-  padding: 4px;
-  border-radius: var(--radius-card);
+  gap: 2px;
+  width: 72px;
+  padding: 8px;
+  border-radius: var(--r-lg);
   background: var(--surface);
   border: 1px solid var(--hairline);
-  box-shadow: var(--elev-1);
 }
 .nav-rail-item {
-  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 4px;
   width: 100%;
-  height: 56px;
-  padding: 0;
+  min-height: 52px;
+  padding: 8px 0 6px;
   border: none;
   background: transparent;
-  color: var(--text-secondary);
-  border-radius: var(--radius-control);
+  color: var(--text-tertiary);
+  border-radius: var(--r-md);
   cursor: pointer;
   font: inherit;
-  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease), transform var(--t-press) var(--ease);
 }
-.nav-rail-item:hover { background: var(--control-hover); color: var(--text); }
-.nav-rail-item:active { background: var(--control-press); }
-.nav-rail-item:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
-.nav-rail-item--active { color: var(--text); }
-.nav-rail-glyph { font-size: 18px; line-height: 1; }
-.nav-rail-label { font-size: var(--type-caption); line-height: 1; }
-/* Accent pill on the left edge when selected. */
-.nav-rail-pill {
+.nav-rail-item:hover { color: var(--text-secondary); background: var(--menu-hover); }
+.nav-rail-item:active { transform: scale(.97); }
+.nav-rail-item--active,
+.nav-rail-item--active:hover { color: var(--text); background: var(--surface-2); }
+.nav-rail-item[data-nav="settings"] { margin-top: auto; }
+.nav-rail-item svg { width: 22px; height: 22px; flex: none; }
+.nav-rail-label { font-size: 12px; line-height: 1; }
+.nav-indicator {
   position: absolute;
   left: 0;
-  top: 50%;
+  top: 0;
   width: 3px;
-  height: 0;
-  border-radius: 999px;
+  height: 24px;
+  border-radius: 0 3px 3px 0;
   background: var(--accent);
-  transform: translateY(-50%);
-  transition: height var(--dur) var(--ease);
+  pointer-events: none;
+  transition: transform var(--t-enter) var(--ease);
 }
-.nav-rail-item--active .nav-rail-pill { height: 18px; }
 
 /* ── Device stage (hero) ─────────────────────────────────────────────────── */
 .stage-col {
@@ -424,6 +329,11 @@ body {
   align-items: center;
   gap: 16px;
   padding: 24px;
+  /* Fill the stage column so the watch stage (flex: 1) gets the free height. */
+  align-self: stretch;
+  justify-self: stretch;
+  min-width: 0;
+  min-height: 0;
 }
 
 /* A (v0.0.6): at small viewport heights, tighten the panel padding + gap so the
@@ -436,83 +346,135 @@ body {
   .emu-panel { gap: 6px; padding: 8px; }
 }
 
-/* Tasteful device frame around the live stage. The frame is the positioning
-   context for both the live stage and the physical-button overlay; buttons are
-   tucked against the frame edge and partly hidden under a rim pseudo-element so
-   they read as nubs built into the casing. */
-.emu-frame {
-  /* B3 (v0.0.5): the CASE rim is restored to its original (pre-v0.0.4) thickness
-     so the casing reads as a full bezel again — the v0.0.4 6/7px reduction was a
-     mistake. The thin-bezel work now happens on the SCREEN bezel (chromeRegistry
-     margins), not the case. The rim ::after keys off --frame-pad automatically. */
-  --frame-pad: 16px;
-  /* Casing color is fixed black/charcoal — the black/white toggle now drives the
-     SCREEN bezel (--screen-bezel-color on .emu-stage), not the casing. */
-  --case-color: #1a1c1f;
-  --case-hi: rgba(255, 255, 255, 0.06);
+/* ── Watch frame (spec §4) ───────────────────────────────────────────────────
+   The stage fills the panel's free height and clips the SVG watch frame, so the
+   straps run off its top and bottom edges. The viewport is the stage's content
+   box (sized by EmulatorView.layoutFrame to the case plus a 24 px margin, so the
+   stage scrolls at 2x/3x only when the case itself doesn't fit). The frame clip
+   holds only the frame layer (SVG) and carries the strap-fade mask: one stage
+   tall, placed at the scroll offset (--fade-h / --fade-y), so the straps fade
+   over the last 20 px of the visible stage. The screen host (noVNC) and the hit
+   buttons sit outside the clip and never fade. The SVG draws its own shadow, so
+   nothing here adds a box-shadow. */
+.emu-stage-wrap {
   position: relative;
-  padding: var(--frame-pad);
-  border-radius: 22px;
-  background: linear-gradient(155deg, color-mix(in srgb, var(--case-color) 100%, white 6%), var(--case-color));
-  border: 1px solid var(--border);
-  box-shadow: var(--device-shadow), inset 0 1px 0 var(--case-hi);
-  /* Morph: animate the casing shape (square ↔ circle) when switching models. */
-  transition: border-radius 420ms var(--ease), padding 420ms var(--ease);
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-height: 240px;
 }
-.emu-frame--round { --frame-pad: 18px; border-radius: 50%; }
-
-/* Frame rim: a copy of the casing edge drawn ABOVE the buttons so each nub's
-   inner half is concealed under the casing (tucked-in illusion). It's a thick
-   transparent-centered ring matching the frame's rounded/round shape. */
-.emu-frame::after {
-  content: "";
+.emu-stage {
   position: absolute;
   inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  z-index: 3;
-  /* Re-assert the casing color as a border so the nub roots hide behind it. */
-  border: var(--frame-pad) solid transparent;
-  box-shadow:
-    inset 0 0 0 1px var(--border),
-    inset 0 1px 0 var(--case-hi);
-  background:
-    linear-gradient(155deg, color-mix(in srgb, var(--case-color) 100%, white 6%), var(--case-color)) border-box;
-  -webkit-mask:
-    linear-gradient(#000 0 0) padding-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask:
-    linear-gradient(#000 0 0) padding-box,
-    linear-gradient(#000 0 0);
-  mask-composite: exclude;
+  overflow: hidden;
 }
-
-.emu-stage {
-  position: relative;
-  z-index: 1;
-  /* B5 (v0.0.5): the SCREEN bezel color (the dark area between the live screen
-     and the stage edge). Driven by the round-only black/white toggle; default
-     black. JS sets --screen-bezel-color on this element. */
-  --screen-bezel-color: #0a0a0a;
-  background: var(--screen-bezel-color);
-  border-radius: 8px;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.6);
-  /* Morph: animate size + shape when switching watch models. */
-  transition:
-    width 420ms var(--ease),
-    height 420ms var(--ease),
-    border-radius 420ms var(--ease),
-    background-color var(--dur) var(--ease);
-}
-.emu-frame--round .emu-stage { border-radius: 50%; }
-
-.emu-screen {
+/* Zoom: the segmented control in the stage's top-right corner (it stays put
+   while the stage scrolls), inset past the 8 px scrollbar so the thumb stays
+   visible and grabbable at 2x/3x. */
+.emu-zoom {
   position: absolute;
+  top: 8px;
+  right: 16px;
+  z-index: 3;
+}
+.emu-stage--scroll { overflow: auto; }
+
+.emu-viewport {
+  position: relative;
+  overflow: hidden;
+}
+
+.emu-frame-clip {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 20px, #000 calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 20px, #000 calc(100% - 20px), transparent 100%);
+  -webkit-mask-size: 100% var(--fade-h, 100%);
+  mask-size: 100% var(--fade-h, 100%);
+  -webkit-mask-position: 0 var(--fade-y, 0px);
+  mask-position: 0 var(--fade-y, 0px);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+
+.emu-layer { position: absolute; }
+/* Drawn buttons shift into the case on press (EmulatorView sets the transform). */
+.emu-layer [data-btn] { transition: transform var(--t-press) var(--ease); }
+
+.emu-hits {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+}
+.emu-layer__svg { position: absolute; inset: 0; }
+.emu-layer__svg > svg { display: block; width: 100%; height: 100%; }
+
+.emu-screen-host {
+  position: absolute;
+  z-index: 1;
   overflow: hidden;
   background: #000;
 }
-.emu-screen--round { border-radius: 50%; }
+
+.emu-screen {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #000;
+}
+
+/* Boot stepper and failure notice: drawn on the glass, over the screen but under the hit buttons. */
+.emu-boot, .emu-notice {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: #0B0C0E;
+  color: var(--text);
+  font-size: 12px;
+  overflow: hidden;
+}
+.emu-boot[hidden], .emu-notice[hidden] { display: none; }
+.emu-boot__steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.emu-boot__step {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-tertiary);
+}
+.emu-boot__step.is-current { color: var(--text); }
+.emu-boot__step.is-done { color: var(--text-secondary); }
+.emu-boot__ico { display: grid; place-items: center; width: 16px; height: 16px; }
+.emu-boot__step.is-done .emu-boot__ico { color: var(--on-text); }
+.emu-boot__time { font-variant-numeric: tabular-nums; color: var(--text-tertiary); }
+.emu-boot__spin {
+  width: 10px; height: 10px; border-radius: 50%;
+  border: 2px solid var(--accent); border-right-color: transparent;
+  animation: ui-spin 700ms linear infinite;
+}
+.emu-boot__bar { height: 3px; border-radius: 2px; background: var(--hairline); overflow: hidden; }
+.emu-boot__fill {
+  height: 100%; width: 25%; background: var(--accent);
+  transition: width var(--t-enter, 220ms) var(--ease, cubic-bezier(0.23, 1, 0.32, 1));
+}
+.emu-notice { align-items: center; text-align: center; }
+.emu-notice__icon { color: var(--danger-text); display: grid; }
+.emu-notice__msg { font-size: 13px; font-weight: 600; }
+.emu-notice__detail {
+  color: var(--text-secondary);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  max-width: 100%;
+}
+.emu-notice__detail:empty { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .emu-boot__spin { animation-duration: 1.6s; }
+  .emu-boot__fill { transition: none; }
+}
 
 /* Cursor over emulator (v0.0.5): noVNC hides the local pointer over its canvas;
    force a visible cursor back on the screen host + injected canvas. */
@@ -520,28 +482,6 @@ body {
 .emu-screen canvas {
   cursor: default !important;
 }
-
-/* A4: neutral "Switching…" placeholder shown over the stage while the old watch
-   tears down and before the new geometry is applied, so old + new never overlap.
-   The frame is collapsed to a neutral pill during the switch (see .emu-frame--switching). */
-.emu-switch-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 4;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: inherit;
-  background: var(--surface);
-  color: var(--text-secondary);
-  font-size: var(--type-body);
-  font-weight: 600;
-  letter-spacing: 0.2px;
-}
-/* v0.0.5 morph: keep the button overlay VISIBLE during a switch so the four
-   persistent nubs animate to their new positions instead of disappearing. The
-   "Switching…" overlay is also no longer shown — the square↔circle frame morph
-   and stage resize ARE the transition (the blank screen reads fine). */
 
 /* noVNC injects a canvas; let it fill the host and stay crisp when zoomed. */
 .emu-screen canvas {
@@ -563,142 +503,48 @@ body {
   image-rendering: pixelated;
 }
 
-/* Button overlay covers the whole frame; only the nubs capture clicks. It sits
-   below the frame rim (z 3) but above the casing background so the outer half of
-   each nub peeks out beyond the rim. */
-.emu-buttons {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  pointer-events: none;
-}
-/* Physical watch buttons: subtle dark nubs tucked into the device frame edge. */
+/* Hit buttons: transparent areas over the frame's drawn buttons (placed from the
+   model's button rects). On press (pointer or keyboard, `is-pressed`) a button
+   moves 3 px into the case toward the screen (--press-x/--press-y, set per model)
+   and its accent glow flashes 0.85 -> 0 over 420 ms (WAAPI on the glow span). */
 .emu-hit {
   position: absolute;
-  pointer-events: auto;
-  background: linear-gradient(180deg, #5a5f66 0%, #3c4046 100%);
-  border: 1px solid rgba(0, 0, 0, 0.45);
-  border-radius: 3px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.45);
-  cursor: pointer;
+  margin: 0;
   padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
   font-size: 0;
-  /* Morph: when a model switch toggles the square/round classes, the position
-     props (left/right/top/bottom) + transform + height animate to the new spot
-     so the four persistent nubs slide into place instead of snapping. */
-  transition:
-    filter var(--dur) var(--ease),
-    transform 420ms var(--ease),
-    left 420ms var(--ease),
-    right 420ms var(--ease),
-    top 420ms var(--ease),
-    bottom 420ms var(--ease),
-    height 420ms var(--ease),
-    border-radius 420ms var(--ease);
+  pointer-events: auto;
+  /* A drifting touch press must not start a pan of the scroll stage (that would
+     cancel the held button). */
+  touch-action: none;
+  transition: transform var(--t-press) var(--ease);
 }
-.emu-hit:hover { filter: brightness(1.18); }
-.emu-hit:active { filter: brightness(0.85); }
-/* No focus ring on the watch nubs: they're driven by the global arrow-key handler,
-   not by tab-focusing them, so the default (thick) outline that lingered after a
-   mouse click — then showed when you pressed an arrow key — was just noise. Every
-   other button suppresses its default outline too. (We also blur on click in
-   EmulatorView so a clicked nub doesn't hold focus at all.) */
-.emu-hit:focus,
-.emu-hit:focus-visible { outline: none; }
-/* Keyboard-press feedback: mouse presses get :active for free, but key presses
-   drive the buttons programmatically (EmulatorView.handleKeyDown), so they never
-   trigger :active. EmulatorView briefly toggles this class on every mapped key
-   press (and holds it while the key repeats) to confirm the press registered.
-   brightness + accent border are clip-proof (the buttons overlay may clip an
-   outside ring). */
-.emu-hit--pressed { filter: brightness(1.55); border-color: var(--accent); }
-
-/* ── Square-device button placement ──────────────────────────────────────────
-   Nubs hug the left/right outer edge of the casing. The inner ~1/3 is concealed
-   by the frame rim; the majority peeks out. Back (left) height == Up height. */
-.emu-hit--back,
-.emu-hit--up,
-.emu-hit--select,
-.emu-hit--down {
-  width: 16px;
-  border-radius: 3px;
+/* Invisible extension: the hit area is at least 24 x 24 px, grown away from the
+   screen (amounts from EmulatorView.layoutFrame). The glow stays on the drawn rect. */
+.emu-hit::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--hit-l, 0px));
+  right: calc(-1 * var(--hit-r, 0px));
+  top: calc(-1 * var(--hit-t, 0px));
+  bottom: calc(-1 * var(--hit-b, 0px));
 }
-/* Left side: most of the nub sits just left of (outside) the casing edge.
-   B1: Back aligns vertically with Up (top: 24%, no centering); height 34px. */
-.emu-hit--back {
-  left: -13px;
-  top: 24%;
-  height: 34px;
-  border-radius: 3px 0 0 3px;
+.emu-hit:disabled { cursor: default; }
+.emu-hit:focus { outline: none; }
+.emu-hit:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.emu-hit.is-pressed { transform: translate(var(--press-x, 0px), var(--press-y, 0px)); }
+.emu-hit__glow {
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
 }
-/* Right side: most of the nub sits just right of (outside) the casing edge. */
-.emu-hit--up {
-  right: -13px;
-  top: 24%;
-  height: 34px;
-  border-radius: 0 3px 3px 0;
-}
-/* B1: all four square buttons unified to 34px (Select was 40px). */
-.emu-hit--select {
-  right: -13px;
-  top: 50%;
-  height: 34px;
-  transform: translateY(-50%);
-  border-radius: 0 3px 3px 0;
-}
-.emu-hit--down {
-  right: -13px;
-  bottom: 24%;
-  height: 34px;
-  border-radius: 0 3px 3px 0;
-}
-
-/* ── Round-device button placement ───────────────────────────────────────────
-   Nubs sit on the circle edge and angle radially toward the center: Up tilts
-   down-toward-center, Down tilts up-toward-center, Select stays horizontal, and
-   Back sits on the left edge pointing toward center. Back height == Select. */
-.emu-buttons--round .emu-hit--back {
-  left: -13px;
-  top: 50%;
-  height: 40px;
-  transform: translateY(-50%);
-  border-radius: 3px 0 0 3px;
-}
-.emu-buttons--round .emu-hit--select {
-  right: -13px;
-  top: 50%;
-  height: 40px;
-  transform: translateY(-50%);
-  border-radius: 0 3px 3px 0;
-}
-/* Up/Down on the upper/lower-right arc. C (v0.0.6): positioning is now done in JS
-   (applyRoundUpDownPlacement) — each nub is centered at the watch center and
-   pushed out along a rotated radius so its LONG (tall) edge stays TANGENT to the
-   outer case circle (rides the ~1-2 / 4-5 o'clock arc). The JS sets inline
-   left/top/transform for round and CLEARS them for square (so the square
-   .emu-hit--up/--down rules take over). Here we only carry the shared look. */
-.emu-buttons--round .emu-hit--up,
-.emu-buttons--round .emu-hit--down {
-  height: 40px;
-  border-radius: 3px;
-}
-
-/* ── Zoom wrapper: reserves layout space so scaled frame doesn't overlap ─── */
-.emu-frame-wrapper {
-  /* Natural height = stage height + frame padding (set via --stage-height). */
-  /* When zoom > 1 the frame overflows; we expand the wrapper via height so
-     the elements below don't slide under the scaled frame. */
-  --zoom-scale: 1;
-  --stage-height: 200px;   /* updated dynamically from JS */
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  /* Reserve space = natural height × zoom so content below stays clear. */
-  height: calc(var(--stage-height) * var(--zoom-scale));
-  /* transform + opacity animate the one-shot first-load pop-out (see EmulatorView
-     applyGeometry). transform is on the WRAPPER, not the frame, so it composes
-     with the frame's zoom transform and never affects the fit-zoom measurement. */
-  transition: height 180ms var(--ease), transform 320ms var(--ease), opacity 320ms var(--ease);
+/* Reduced motion: no flash animation; the glow simply shows while pressed. */
+@media (prefers-reduced-motion: reduce) {
+  .emu-hit.is-pressed .emu-hit__glow { opacity: 0.85; }
 }
 
 /* F (v0.0.6): the "● Live" status reads as a clearly green pill — the dot + text
@@ -718,21 +564,71 @@ body {
    Selector doubled for the same specificity reason as --live above.
    Uses --warn token so dark (#ca5010) and light (#8b3a00) each clear WCAG AA. */
 .emu-status.emu-status--dead {
-  color: var(--warn);
+  color: var(--warn-text);
   font-weight: 700;
   letter-spacing: 0.3px;
 }
 
+/* Stage caption: bold model name, the status dot plus word, the screen spec. */
 .emu-caption {
-  font-size: var(--type-body);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 13px;
   color: var(--text-secondary);
-  font-weight: 600;
-  letter-spacing: 0.2px;
-  padding-top: 16px;
-  padding-bottom: 12px;
+  min-height: 20px;
 }
+.emu-caption__name { color: var(--text); font-weight: 600; }
+.emu-caption__spec { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+
+/* Finish row under the caption: one 22 px swatch per finish (front colour, the
+   side or strap colour on its right half) in a 24 px button, then the name. */
+.emu-finish {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: -8px;
+  font-size: 13px;
+}
+.emu-finish__swatches { display: flex; gap: 6px; }
+.emu-finish__swatch {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+.emu-finish__dot {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--front);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  transition: box-shadow var(--t-hover) var(--ease);
+}
+.emu-finish__dot::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 50%;
+  background: var(--side);
+}
+.emu-finish__swatch[aria-pressed="true"] .emu-finish__dot {
+  box-shadow: inset 0 0 0 1px var(--line-strong), 0 0 0 2px var(--surface-2), 0 0 0 3.5px var(--accent);
+}
+.emu-finish__name { min-width: 110px; color: var(--text); }
 
 .emu-time-badge {
+  display: inline-flex;
+  gap: 8px;
   font-size: var(--type-caption);
   font-weight: 600;
   color: var(--text-secondary);
@@ -743,202 +639,79 @@ body {
   white-space: nowrap;
 }
 
-.emu-actions {
+/* Toolbar: one surface with Tap, Shake, Timeline, Backlight, a divider, then
+   Relaunch (primary) and Stop. Each group wraps as a unit; the divider is a
+   zero-layout ::before that EmulatorView shows only between groups sharing a
+   row (actionDividerFlags), so toggling it never changes wrapping. */
+.emu-toolbar {
   display: flex;
   align-items: center;
-  /* Center the groups so a wrapped line sits centered (not left-justified). */
   justify-content: center;
-  /* The 12px gap holds the inter-group divider (drawn in it via ::before). */
-  gap: 12px;
   flex-wrap: wrap;
+  column-gap: 9px;
+  row-gap: 4px;
+  padding: 4px;
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
 }
-
-/* Each logical group (Tap/Shake · Timeline/Backlight · Relaunch/Force-close)
-   stays on one line and wraps as a single unit (no internal wrap). */
 .emu-action-group {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
   position: relative; /* anchors the ::before divider */
 }
-
-/* Inter-group divider: a 1px line drawn in the gap to the group's LEFT. It is
-   absolutely positioned (zero layout footprint) so showing/hiding it never
-   changes wrapping. JS adds `has-divider` only to groups that share a row with
-   the previous group, so the divider disappears wherever the row wraps. */
 .emu-action-group.has-divider::before {
   content: "";
   position: absolute;
-  left: -6px; /* centered in the 12px inter-group gap */
-  top: 50%;
-  transform: translateY(-50%);
+  left: -5px; /* centred in the 9 px gap between groups */
+  top: 6px;
+  bottom: 6px;
   width: 1px;
-  height: 22px;
-  background: var(--border);
+  background: var(--line-strong);
 }
 
-/* Danger-tinted subtle button for Force-close */
-.emu-action--danger {
-  color: var(--danger);
-}
-.emu-action--danger:hover {
-  border-color: var(--danger);
-  color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, var(--control-hover));
-}
-
-/* Zoom row: sits below the actions row */
-.emu-zoom-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.emu-zoom-label {
-  font-size: var(--type-caption);
-  color: var(--text-tertiary);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-  white-space: nowrap;
-}
-
-/* Segmented control for zoom levels */
-.emu-zoom-segmented {
-  display: inline-flex;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  overflow: hidden;
-}
-
-.emu-zoom-opt {
-  background: var(--control);
-  color: var(--text-secondary);
-  border: none;
-  border-right: 1px solid var(--border);
-  padding: 5px 11px;
-  font: inherit;
-  font-size: var(--type-caption);
-  cursor: pointer;
-  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
-  line-height: 1;
-  white-space: nowrap;
-}
-.emu-zoom-opt:last-child { border-right: none; }
-.emu-zoom-opt:hover { background: var(--control-hover); color: var(--text); }
-.emu-zoom-opt:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
-.emu-zoom-opt--active {
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-weight: 600;
-}
-.emu-zoom-opt--active:hover { background: var(--accent-hover); }
-
-/* B5 (v0.0.5): SCREEN-bezel black/white toggle (controls --screen-bezel-color on
-   the stage, NOT the casing). Reuses the segmented-control look; shown only for
-   round models (toggled via hidden attribute from EmulatorView). */
-.emu-bezel-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-.emu-bezel-toggle[hidden] { display: none; }
-.emu-bezel-label {
-  font-size: var(--type-caption);
-  color: var(--text-tertiary);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-  white-space: nowrap;
-}
-.emu-bezel-segmented {
-  display: inline-flex;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  overflow: hidden;
-}
-.emu-bezel-opt {
-  background: var(--control);
-  color: var(--text-secondary);
-  border: none;
-  border-right: 1px solid var(--border);
-  padding: 5px 11px;
-  font: inherit;
-  font-size: var(--type-caption);
-  cursor: pointer;
-  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
-  line-height: 1;
-  white-space: nowrap;
-}
-.emu-bezel-opt:last-child { border-right: none; }
-.emu-bezel-opt:hover { background: var(--control-hover); color: var(--text); }
-.emu-bezel-opt:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
-.emu-bezel-opt--active {
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-weight: 600;
-}
-.emu-bezel-opt--active:hover { background: var(--accent-hover); }
-
-/* Material-ish buttons: filled accent (primary) + subtle (secondary). */
 .emu-action {
-  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 11px;
   border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  padding: 8px 20px;
-  font: inherit;
-  font-size: var(--type-body);
-  font-weight: 600;
-  cursor: pointer;
-  overflow: hidden;
-  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease);
-}
-.emu-action--filled {
-  background: var(--accent);
-  color: var(--accent-fg);
-  box-shadow: var(--elev-1);
-}
-.emu-action--filled:hover { background: var(--accent-hover); }
-.emu-action--filled:active { background: var(--accent-press); transform: translateY(1px); box-shadow: none; }
-.emu-action--subtle {
-  background: var(--control);
+  border-radius: var(--r-md);
+  background: none;
   color: var(--text);
-  /* Fluent control stroke with a marginally darker bottom edge. */
-  border-color: var(--border);
-  border-bottom-color: var(--control-bottom);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease), transform var(--t-press) var(--ease);
 }
-.emu-action--subtle:hover { background: var(--control-hover); border-color: var(--border-strong); }
-.emu-action--subtle:active { background: var(--control-press); transform: translateY(1px); }
-.emu-action:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
-.emu-action--on { background: color-mix(in srgb, var(--accent) 22%, var(--control)); border-color: var(--accent); color: var(--text); }
+.emu-action svg { width: 16px; height: 16px; flex: none; color: var(--text-secondary); transition: color var(--t-hover) var(--ease); }
+.emu-action:hover:not(:disabled) { background: var(--surface-2); }
+.emu-action:active:not(:disabled) { transform: scale(.97); }
+.emu-action:disabled { opacity: .45; cursor: default; }
+.emu-action[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.emu-action[aria-pressed="true"] svg { color: var(--accent-text); }
 
-/* E (v0.0.6): launch-failure highlight. A pulsing danger glow ring drawn on the
-   Launch/Relaunch button to draw the eye after a failed start. Added in
-   EmulatorView on boot() failure; cleared on the next attempt or on success. */
-.emu-action--attn {
-  border-color: var(--danger);
-  color: var(--danger);
-  animation: emu-attn-pulse 1.4s var(--ease) infinite;
-}
-@keyframes emu-attn-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 55%, transparent); }
-  50%      { box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 0%, transparent); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .emu-action--attn { animation: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 40%, transparent); }
+/* E (v0.0.6): launch failure. A steady danger ring on Launch until the next
+   attempt (no pulse: nothing moves on its own). */
+.emu-relaunch.emu-action--attn {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 55%, transparent);
 }
 
-/* J (v0.0.6, collapsible since v0.0.13): diagnostics panel — a small mono read-out
+/* J (v0.0.6, collapsible since v0.0.13): diagnostics panel — a small read-out
    (FPS + a persistent, timestamped session log) shown below the zoom row only when
    diagnostic mode is on. Collapsed by default: a one-line summary header toggles the
    full session log, which persists across emulator launch/crash so a "loads then
    crashes" event can be read and copied after the fact. */
 .emu-diag {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-size: var(--type-caption);
   color: var(--text-tertiary);
-  letter-spacing: 0.2px;
   text-align: start;
 }
 .emu-diag[hidden] { display: none; }
@@ -972,7 +745,9 @@ body {
    the layout. */
 .emu-diag-log {
   margin: 0;
-  font: inherit;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: var(--type-caption);
+  letter-spacing: 0.2px;
   color: var(--text-tertiary);
   white-space: pre-wrap;
   word-break: break-word;
@@ -982,26 +757,14 @@ body {
   padding: 6px 8px;
   background: var(--control, rgba(127, 127, 127, 0.06));
   border: 1px solid var(--border, rgba(127, 127, 127, 0.18));
-  border-radius: 4px;
+  border-radius: var(--r-sm);
 }
 
+/* Copy log / Clear are ui-btn ui-btn--quiet (the shared button styles). */
 .emu-diag-actions {
   display: flex;
   gap: 8px;
   margin-top: 6px;
-}
-.emu-diag-btn {
-  font: inherit;
-  cursor: pointer;
-  padding: 2px 10px;
-  border-radius: 4px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
-  background: var(--control, rgba(127, 127, 127, 0.08));
-  color: var(--text-secondary);
-}
-.emu-diag-btn:hover {
-  background: var(--control-hover, rgba(127, 127, 127, 0.16));
-  color: var(--text);
 }
 
 .emu-logs { margin-top: 4px; }
@@ -1009,7 +772,6 @@ body {
 .emu-status {
   font-size: var(--type-caption);
   color: var(--text-tertiary);
-  min-height: 1em;
   text-align: center;
 }
 
@@ -1020,8 +782,10 @@ body {
   justify-content: center;
   align-items: center;
   gap: 8px;
-  min-height: 1em;
 }
+/* Collapse the row, and its gap in the stage column, when there is no status
+   text and the time badge is hidden. */
+.emu-status-row:has(> .emu-status:empty):not(:has(> .emu-time-badge:not([hidden]))) { display: none; }
 
 /* ── Inspector column (swappable pane) ───────────────────────────────────── */
 .inspector {
@@ -1035,7 +799,7 @@ body {
   flex-direction: column;
   gap: 16px;
   /* Subtle connected reveal when the nav rail swaps the pane. */
-  animation: pane-reveal var(--dur) var(--ease);
+  animation: pane-reveal var(--t-hover) var(--ease);
 }
 @keyframes pane-reveal {
   from { opacity: 0; transform: translateY(4px); }
@@ -1055,10 +819,9 @@ body {
 
 .card-title {
   margin: 0;
-  font-size: var(--type-caption);
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
 }
 
 /* ── Settings pane ───────────────────────────────────────────────────────── */
@@ -1115,6 +878,9 @@ body {
 .settings-row-labelline .help-tip {
   margin-left: 5px;
 }
+/* The label's last word plus its help tip: never split across lines. The
+   tip's bubble resets this (white-space: normal) so its text still wraps. */
+.settings-label-tail { white-space: nowrap; }
 /* "?" help icon whose explanation appears in a tooltip on hover/focus, so long
    descriptions don't crowd the always-visible layout. */
 .help-tip {
@@ -1125,27 +891,18 @@ body {
   vertical-align: middle;
 }
 .help-tip__glyph {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  border: 1px solid color-mix(in srgb, var(--text-secondary) 50%, transparent);
-  color: var(--text-secondary);
-  /* Center the "?" optically in the smaller circle: a 1-char flex box with a
-     line-height matching the inner height, no padding, so it sits dead-center. */
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 1;
-  text-align: center;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-tertiary);
   cursor: help;
+  transition: color var(--t-hover) var(--ease);
 }
+.help-tip__glyph svg { width: 14px; height: 14px; }
 .help-tip:hover .help-tip__glyph,
 .help-tip:focus-visible .help-tip__glyph {
   color: var(--text);
-  border-color: var(--text-secondary);
 }
 .help-tip__bubble {
   position: absolute;
@@ -1159,24 +916,22 @@ body {
   max-width: 240px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--surface-2);
+  background: var(--menu-bg);
   color: var(--text);
-  border: 1px solid var(--border);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-1);
   font-size: 12px;
   font-weight: 400;
   line-height: 1.45;
+  white-space: normal;
   opacity: 0;
   visibility: hidden;
-  transform: translateY(-3px);
-  transition: opacity 0.12s ease, transform 0.12s ease;
+  transition: opacity var(--t-hover) var(--ease), visibility var(--t-hover);
   pointer-events: none;
 }
 .help-tip:hover .help-tip__bubble,
 .help-tip:focus-visible .help-tip__bubble {
   opacity: 1;
   visibility: visible;
-  transform: translateY(0);
 }
 /* Hover tooltip for an action button (e.g. the SDK upload buttons): a themed
    bubble that says what the button accepts. Mirrors .help-tip__bubble but anchors
@@ -1189,30 +944,28 @@ body {
   position: absolute;
   bottom: calc(100% + 6px);
   left: 50%;
-  transform: translateX(-50%) translateY(3px);
+  transform: translateX(-50%);
   z-index: 60;
   width: max-content;
   max-width: 240px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--surface-2);
+  background: var(--menu-bg);
   color: var(--text);
-  border: 1px solid var(--border);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-1);
   font-size: 12px;
   font-weight: 400;
   line-height: 1.45;
   text-align: left;
   opacity: 0;
   visibility: hidden;
-  transition: opacity 0.12s ease, transform 0.12s ease;
+  transition: opacity var(--t-hover) var(--ease), visibility var(--t-hover);
   pointer-events: none;
 }
 .btn-tip:hover .btn-tip__bubble,
 .btn-tip:focus-within .btn-tip__bubble {
   opacity: 1;
   visibility: visible;
-  transform: translateX(-50%) translateY(0);
 }
 .settings-row-label { color: var(--text); }
 .settings-row-desc { color: var(--text-secondary); margin: 0; }
@@ -1222,39 +975,30 @@ body {
   flex-direction: column;
   gap: 8px;
 }
-.lib-pick-btn--active {
-  border-color: var(--accent);
-  color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+.ui-btn.is-armed { border-color: var(--accent); color: var(--accent-text); }
+/* Apply-button cue: a staged edit (custom time, battery, simulated weather)
+   hasn't been pushed to the watch yet, so its apply button takes the accent
+   border and text. Static: nothing moves on its own. */
+.ui-btn.needs-apply { border-color: var(--accent); color: var(--accent-text); }
+/* Buttons in a section sit at their own width, and `hidden` (contextual
+   buttons such as Run custom time) must win over .ui-btn's display. */
+.settings-section > .ui-btn { align-self: flex-start; }
+.ui-btn[hidden] { display: none; }
+
+/* Boolean rows: label (and its "?" tip) on the left, the switch with its
+   On/Off word on the right. The switch keeps the label as its accessible name,
+   visually hidden; the visible label is aria-hidden and forwards clicks. */
+.settings-switch-row .settings-row-label { cursor: pointer; }
+.ui-switch--bare { flex: none; }
+.ui-switch--bare .ui-switch__btn { width: auto; }
+.ui-switch--bare .ui-switch__label {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
 }
-/* Apply-button attention cue (v2.1.8): when the staged custom-time config (date,
-   time, OR rate) hasn't been pushed to the watch yet, pulse the "Run custom time"
-   button so it's obvious that edits don't take effect until applied. Platform-
-   agnostic — the staged-edit/apply model is shared across all watch platforms.
-   Mirrors .emu-action--attn but uses the accent (a prompt, not an error).
-   Toggled in SettingsPane.renderTimeStatus via .timeDirty. */
-/* Doubled class = specificity (0,2,0) so it beats the base .lib-pick-btn rule,
-   which appears LATER in this file and would otherwise reset border/color on a
-   tie. The accent border + tinted fill are WITHIN the button box (clip-proof —
-   the settings panel scrolls and would clip an outside box-shadow ring), so the
-   cue always shows; the halo pulse is an extra flourish on top. */
-.lib-pick-btn.lib-pick-btn--needs-apply {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, var(--control));
-  animation: pick-btn-attn-pulse 1.4s var(--ease) infinite;
-}
-.lib-pick-btn.lib-pick-btn--needs-apply:hover {
-  background: color-mix(in srgb, var(--accent) 22%, var(--control));
-  border-color: var(--accent);
-}
-@keyframes pick-btn-attn-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 50%, transparent); }
-  50%      { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .lib-pick-btn.lib-pick-btn--needs-apply { animation: none; }
-}
+/* segmented / scrubNumber have no disabled state; an inert group reads as off. */
+.ui-seg.is-disabled, .ui-scrub.is-disabled { opacity: .45; }
+.settings-pane .ui-scrub__label { color: var(--text); font-size: var(--type-body); }
+
 /* Hosts the "Startup watch" dropdown. */
 .settings-default-watch {
   display: flex;
@@ -1273,7 +1017,7 @@ body {
   align-items: stretch;
   gap: 6px;
 }
-.settings-watch-label { color: var(--text); }
+.settings-watch-label { color: var(--text); flex: none; }
 .settings-watch-select {
   appearance: none;
   -webkit-appearance: none;
@@ -1290,18 +1034,14 @@ body {
   font-size: var(--type-body);
   cursor: pointer;
   min-width: 160px;
-  transition: border-color var(--dur) var(--ease);
+  transition: border-color var(--t-hover) var(--ease);
 }
 /* Narrower variant for selects with short options (e.g. the backlight method /
    button pickers), so the wide default min-width doesn't squeeze the label into
    a second line. */
 .settings-watch-select--compact { min-width: 96px; }
 .settings-watch-select:hover { border-color: var(--border-strong); }
-.settings-watch-select:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
+.settings-watch-select:focus-visible { border-color: var(--accent); }
 /* Disabled custom-time controls (date/time/rate/tz when Time source = System).
    `appearance:none` strips the native disabled dimming, so grey them explicitly. */
 .settings-watch-select:disabled {
@@ -1322,15 +1062,23 @@ body {
 .settings-time-selects .settings-watch-select {
   min-width: 0;
 }
-/* The "Run custom time" button greys out alongside its controls. */
+/* A disabled pick button greys out. */
 .lib-pick-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 
-.settings-time-status { font-size: var(--type-caption); margin-top: 6px; }
-.settings-time-status--running { color: var(--success); font-weight: 600; }
-.settings-time-status--edited { color: var(--text-secondary); }
+/* Run / Reset for a custom time: shown only in Custom; the row collapses
+   when both are hidden (System). */
+.settings-time-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.settings-time-buttons:not(:has(> :not([hidden]))) { display: none; }
+.settings-time-status {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: var(--type-caption); color: var(--text-secondary); margin-top: 6px;
+}
+.settings-time-status:empty { display: none; }
+.settings-time-status .ui-status { font-size: var(--type-caption); color: var(--text); }
+.settings-time-status__text { font-variant-numeric: tabular-nums; }
 
 /* ── App library ─────────────────────────────────────────────────────────── */
 .lib-panel {
@@ -1350,22 +1098,17 @@ body {
   border-radius: var(--radius-control);
   background: var(--control);
   text-align: center;
-  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+  transition: border-color var(--t-hover) var(--ease), background var(--t-hover) var(--ease);
 }
 .lib-drop-zone.over {
+  border-style: solid;
   border-color: var(--accent);
   background: var(--accent-soft);
 }
 .lib-drop-icon {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 16px;
-  font-weight: 700;
+  color: var(--text-tertiary);
 }
 .lib-drop-label {
   color: var(--text-tertiary);
@@ -1384,7 +1127,7 @@ body {
   font-size: var(--type-body);
   font-weight: 600;
   cursor: pointer;
-  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+  transition: background var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease);
 }
 .lib-pick-btn:hover { background: var(--control-hover); border-color: var(--border-strong); }
 .lib-pick-btn:active { transform: translateY(1px); }
@@ -1393,7 +1136,7 @@ body {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
 }
 .lib-error {
-  color: var(--danger);
+  color: var(--danger-text);
   font-size: var(--type-caption);
   min-height: 1em;
 }
@@ -1402,201 +1145,236 @@ body {
   color: var(--text-secondary);
 }
 
+/* Groups: "Watchfaces 3" / "Apps 2", sentence case, count in tertiary. */
+.lib-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.lib-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.lib-group__head {
+  margin: 0 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.lib-group__count {
+  color: var(--text-tertiary);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
 .lib-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
 }
+/* Rows are flat inside the card (no card-in-card): colour-only hover. */
 .lib-item {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  background: var(--control);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-control);
-  font-size: var(--type-body);
-  word-break: break-all;
-  transition: background var(--dur) var(--ease);
+  gap: 12px;
+  min-height: 56px;
+  padding: 8px;
+  border-radius: var(--r-md);
+  font-size: 13px;
+  transition: background-color var(--t-hover) var(--ease);
 }
-.lib-item:hover { background: var(--control-hover); }
-.lib-remove {
-  flex-shrink: 0;
-  background: transparent;
-  border: none;
-  color: var(--text-tertiary);
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 2px 7px;
-  border-radius: var(--radius-sm);
-  transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
-}
-.lib-remove:hover { color: var(--danger); background: var(--danger-soft); }
-/* Per-app Clay config gear — same neutral icon-button pattern as .lib-remove.
-   `margin-left: auto` packs the name (+ loaded pill) to the left and groups the
-   gear right beside the × remove button on the right edge of the row. */
-.lib-gear {
-  flex-shrink: 0;
-  margin-left: auto;
-  background: transparent;
-  border: none;
-  color: var(--text-tertiary);
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 2px 7px;
-  border-radius: var(--radius-sm);
-  transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
-}
-.lib-gear:hover:not(:disabled) { color: var(--accent); background: var(--control-hover); }
-.lib-gear:disabled {
-  opacity: 0.35;
-  cursor: default;
+.lib-item:hover, .lib-item:focus-within { background: var(--surface-2); }
+/* A row being removed stays folded even when the list repaints mid-collapse. */
+.lib-item.lib-item--gone {
+  height: 0; min-height: 0; padding-top: 0; padding-bottom: 0; opacity: 0; overflow: hidden;
 }
 
-/* Loaded-state header row */
+/* Reorder grip: shown on row hover or focus; the only place a drag starts. */
+.lib-grip.ui-icon-btn {
+  flex: none;
+  width: 24px;
+  margin: 0 -6px 0 -4px;
+  cursor: grab;
+  touch-action: none;
+  opacity: 0;
+  transition: opacity var(--t-hover) var(--ease), background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+}
+.lib-item:hover .lib-grip, .lib-item:focus-within .lib-grip, .lib-grip:focus-visible { opacity: 1; }
+.lib-grip.ui-icon-btn:active { transform: none; }
+@media (hover: none) { .lib-grip.ui-icon-btn { opacity: 1; } }
+
+/* Drag: the clone follows the pointer; a 2 px accent line with a 6 px end ring marks the gap. */
+body.lib-dragging, body.lib-dragging * { cursor: grabbing !important; user-select: none; }
+body.lib-dragging .ui-tooltip { display: none; }
+.lib-drag-ghost {
+  position: fixed;
+  z-index: 1000;
+  margin: 0;
+  list-style: none;
+  pointer-events: none;
+  background: var(--surface-2);
+  box-shadow: var(--shadow-2);
+}
+.lib-drag-ghost .lib-grip, .lib-drag-ghost .lib-actions__reveal { opacity: 1; }
+.lib-drop-line {
+  position: fixed;
+  z-index: 1001;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 1px;
+  pointer-events: none;
+}
+.lib-drop-line::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: -2px;
+  width: 6px;
+  height: 6px;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: var(--surface);
+}
+
+/* 40 px thumbnail: capture, else the app icon on the dark tile, else a neutral glyph. */
+.lib-thumb {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--r-md);
+  background: var(--control);
+  color: var(--text-tertiary);
+}
+.lib-thumb > img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.lib-thumb--icon { background: #0C0D0E; box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+.lib-thumb--icon > img { width: 28px; height: 28px; object-fit: contain; image-rendering: pixelated; }
+.lib-thumb--round { border-radius: 50%; }
+
+.lib-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lib-name {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Meta items are separated by a 6 px gap, never a middle dot. */
+.lib-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.lib-meta__item--warn { color: var(--warn-text); }
+.lib-meta--done { color: var(--on-text); }
+.lib-meta--done svg { flex: none; }
+
+/* Settings + Reinstall reveal on row hover or focus-within; a 10 px gap; Remove always visible. */
+.lib-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.lib-actions__reveal {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--t-hover) var(--ease);
+}
+.lib-item:hover .lib-actions__reveal,
+.lib-item:focus-within .lib-actions__reveal,
+.lib-actions__reveal:has([aria-busy="true"]) { opacity: 1; }
+.lib-reinstall[aria-busy="true"]:disabled { opacity: 1; }
+.lib-reinstall .ui-btn__spinner { color: var(--accent-text); }
+@media (hover: none) { .lib-actions__reveal { opacity: 1; } }
+
+/* Header row: filter, on-watch count, Clear */
 .lib-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   min-height: 24px;
 }
 .lib-loaded-count {
-  font-size: var(--type-caption);
-  color: var(--success);
-  font-weight: 600;
-}
-/* "● loaded" pill on individual list items */
-.lib-loaded-pill {
-  flex-shrink: 0;
-  font-size: var(--type-caption);
-  font-weight: 600;
-  color: var(--success);
-  background: color-mix(in srgb, var(--success) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--success) 30%, transparent);
-  border-radius: 999px;
-  padding: 1px 7px;
+  margin-left: auto;
   white-space: nowrap;
-  margin-right: 4px;
-}
-/* Clear emulator button (Fluent subtle / danger style) */
-.lib-clear-btn {
-  flex-shrink: 0;
-  background: transparent;
-  border: 1px solid var(--danger);
-  color: var(--danger);
   font-size: var(--type-caption);
-  font-weight: 500;
-  padding: 3px 10px;
-  border-radius: var(--radius-control);
-  cursor: pointer;
-  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
-.lib-clear-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
+/* Footer: hold-to-clear set apart at the right, "Your library is kept" under it. */
+.lib-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  padding-top: 4px;
 }
-.lib-clear-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
+.lib-footer__note {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lib-item, .lib-actions__reveal, .lib-grip.ui-icon-btn, .lib-drop-zone { transition: none; }
 }
 
 /* ── Capture bar ─────────────────────────────────────────────────────────── */
 .capture-bar {
   display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.capture-field {
+  display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
 }
 .capture-label {
   font-size: var(--type-body);
-  color: var(--text-secondary);
-}
-.capture-select {
-  appearance: none;
-  -webkit-appearance: none;
-  background:
-    var(--raised)
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%23808080' stroke-width='1.5'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E")
-    no-repeat right 8px center;
   color: var(--text);
-  border: 1px solid var(--border);
-  border-bottom-color: var(--control-bottom);
-  border-radius: var(--radius-sm);
-  padding: 6px 26px 6px 10px;
-  font: inherit;
-  font-size: var(--type-body);
-  cursor: pointer;
-  transition: border-color var(--dur) var(--ease);
 }
-.capture-select:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-
-.capture-btn {
-  background: var(--accent);
-  color: var(--accent-fg);
-  border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  padding: 7px 14px;
-  font: inherit;
-  font-size: var(--type-body);
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color var(--dur) var(--ease), transform var(--dur) var(--ease);
+.capture-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
-.capture-btn:hover { background: var(--accent-hover); }
-.capture-btn:active { background: var(--accent-press); transform: translateY(1px); }
-.capture-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
-
-.capture-btn--rec {
-  background: var(--control);
-  color: var(--accent);
-  border-color: var(--border);
-  border-bottom-color: var(--control-bottom);
-}
-.capture-btn--rec:hover { background: var(--control-hover); }
-.capture-btn--neutral { background: var(--control); color: var(--text); border-color: var(--border); }
-.capture-btn--neutral:hover { background: var(--control-hover); }
-.capture-btn--recording {
-  background: var(--danger);
-  color: #fff;
-  border-color: var(--danger);
-  animation: rec-pulse 1s ease-in-out infinite alternate;
-}
-@keyframes rec-pulse {
-  from { opacity: 1; }
-  to   { opacity: 0.7; }
-}
-
+/* Recording: the record button reads "Stop GIF" in danger tones. No pulse. */
+.ui-btn.is-recording { border-color: var(--danger); color: var(--danger-text); }
 .capture-status {
   font-size: var(--type-caption);
-  color: var(--text-tertiary);
-  word-break: break-all;
-  flex: 1 1 100%;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
   min-width: 0;
 }
+.capture-status:empty { display: none; }
 
 /* ── Responsiveness for the 1100×760 window ──────────────────────────────── */
 @media (max-width: 980px) {
   .workspace { grid-template-columns: auto 1fr 300px; }
 }
-
-/* Scrollbar polish (Fluent thin) */
-.stage-col::-webkit-scrollbar,
-.inspector::-webkit-scrollbar { width: 10px; height: 10px; }
-.stage-col::-webkit-scrollbar-thumb,
-.inspector::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
-  border-radius: 999px;
-  border: 3px solid transparent;
-  background-clip: padding-box;
-}
-.stage-col::-webkit-scrollbar-thumb:hover,
-.inspector::-webkit-scrollbar-thumb:hover { background: var(--text-tertiary); background-clip: padding-box; }
 
 /* Changelog / What's New modal (Help menu). */
 .cl-overlay {
@@ -1612,15 +1390,13 @@ body {
 }
 .cl-head { display: flex; align-items: center; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--border); }
 .cl-title { flex: 1; }
-.cl-version { color: var(--text-secondary); font-size: var(--type-caption); }
+.cl-version { color: var(--text-secondary); font-size: var(--type-caption); font-variant-numeric: tabular-nums; }
 .cl-sdk { color: var(--text-secondary); font-size: var(--type-caption); opacity: 0.85; margin-top: 1px; }
-.cl-close { border: none; background: transparent; color: var(--text-secondary); font-size: 16px; cursor: pointer; padding: 4px 8px; border-radius: var(--radius-control); }
-.cl-close:hover { background: var(--control-hover); color: var(--text); }
 .cl-body { padding: 8px 18px 18px; overflow-y: auto; }
 .cl-entry { padding: 12px 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
 .cl-entry:last-child { border-bottom: none; }
 .cl-entry-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
-.cl-ev { font-weight: 700; color: var(--accent); }
+.cl-ev { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
 .cl-entry ul { margin: 4px 0 0; padding-left: 18px; }
 .cl-entry li { margin: 2px 0; }
 
@@ -1648,23 +1424,226 @@ body {
   padding: 12px 18px 18px; flex-wrap: wrap;
 }
 .dlg-btn {
-  padding: 7px 16px; border-radius: var(--radius-control);
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 32px; padding: 0 14px; border-radius: var(--r-md);
   border: 1px solid var(--border-strong); background: var(--control); color: var(--text);
-  font-size: var(--type-body); cursor: pointer;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  transition: background-color var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease),
+    color var(--t-hover) var(--ease), transform var(--t-press) var(--ease);
 }
-.dlg-btn:hover { background: var(--control-hover); border-color: var(--border-strong); }
-.dlg-btn:active { transform: translateY(1px); }
-.dlg-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
-.dlg-btn--primary {
-  background: var(--accent); border-color: var(--accent); color: var(--accent-fg);
+.dlg-btn:hover { background: var(--surface-2); }
+.dlg-btn:active { transform: scale(.97); }
+.dlg-btn--primary { background: var(--text); color: var(--bg); border-color: transparent; }
+.dlg-btn--primary:hover { background: color-mix(in srgb, var(--text) 86%, var(--bg)); }
+.dlg-btn--danger { color: var(--danger-text); }
+.dlg-btn--danger:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+
+/* ---- UI components (v3.2) ---- */
+.ui-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 32px; padding: 0 14px; border-radius: var(--r-md);
+  font-family: inherit; font-size: 13px; font-weight: 600; line-height: 1;
+  background: var(--control); color: var(--text); border: 1px solid var(--border-strong);
+  cursor: pointer; user-select: none; white-space: nowrap;
+  transition: background-color var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease), transform var(--t-press) var(--ease);
 }
-.dlg-btn--primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-.dlg-btn--danger {
-  border-color: color-mix(in srgb, var(--danger) 55%, var(--border-strong));
-  color: var(--danger);
+.ui-btn:hover:not(:disabled) { background: var(--surface-2); }
+.ui-btn:active:not(:disabled) { transform: scale(.97); }
+.ui-btn svg { width: 16px; height: 16px; flex: none; }
+.ui-btn--primary { background: var(--text); color: var(--bg); border-color: transparent; }
+.ui-btn--primary:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 86%, var(--bg)); }
+.ui-btn--quiet { background: transparent; border-color: transparent; color: var(--text-secondary); }
+.ui-btn--quiet:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.ui-btn--danger { color: var(--danger-text); }
+.ui-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.ui-btn.is-working { color: var(--text-secondary); cursor: progress; }
+.ui-btn.is-done, .ui-btn.is-done:hover { background: var(--on); color: var(--on-ink); border-color: transparent; }
+.ui-btn.is-error, .ui-btn.is-error:hover { color: var(--danger-text); border-color: var(--danger); }
+.ui-btn:disabled:not(.is-working) { opacity: .45; cursor: default; }
+.ui-btn__spinner {
+  width: 12px; height: 12px; flex: none; border-radius: 50%;
+  border: 2px solid currentColor; border-right-color: transparent;
+  animation: ui-spin 700ms linear infinite;
 }
-.dlg-btn--danger:hover {
-  background: var(--danger-soft);
-  border-color: var(--danger);
+@keyframes ui-spin { to { transform: rotate(360deg); } }
+
+.ui-icon-btn {
+  width: 32px; height: 32px; display: inline-grid; place-items: center; padding: 0;
+  border: 0; border-radius: var(--r-md); background: none; color: var(--text-tertiary); cursor: pointer;
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease), transform var(--t-press) var(--ease);
 }
+.ui-icon-btn:hover { background: var(--surface-2); color: var(--text); }
+.ui-icon-btn:active { transform: scale(.94); }
+.ui-icon-btn:disabled { opacity: .45; cursor: default; }
+.ui-icon-btn:disabled:hover { background: none; color: var(--text-tertiary); }
+.ui-icon-btn:disabled:active { transform: none; }
+.ui-icon-btn svg { width: 16px; height: 16px; }
+.ui-icon-btn--danger:hover { color: var(--danger-text); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+
+.ui-tooltip {
+  position: fixed; z-index: 1000; display: flex; gap: 8px; align-items: center; white-space: nowrap;
+  background: var(--menu-bg); color: var(--text); font-size: 12px; padding: 5px 8px;
+  border-radius: var(--r-sm); box-shadow: var(--shadow-1); pointer-events: none;
+  animation: ui-tip-in 100ms var(--ease);
+}
+.ui-tooltip kbd {
+  font-family: inherit; font-size: 12px; font-weight: 600; padding: 1px 5px; border-radius: 4px;
+  background: var(--menu-hover); color: var(--text-secondary);
+}
+@keyframes ui-tip-in { from { opacity: 0; } }
+
+.ui-status { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); }
+.ui-status__dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--text-tertiary); }
+.ui-status[data-status="running"] .ui-status__dot { background: var(--on); }
+.ui-status[data-status="starting"] .ui-status__dot { background: var(--warn); }
+.ui-status[data-status="stopped"] .ui-status__dot { background: var(--text-tertiary); }
+.ui-status[data-status="error"] .ui-status__dot { background: var(--danger); }
+
+/* ---- Menu ---- */
+.ui-menu {
+  position: fixed; z-index: 1000; min-width: 200px; padding: 5px; border-radius: var(--r-lg);
+  background: var(--menu-bg); border: 1px solid var(--line-strong); box-shadow: var(--shadow-2);
+}
+.ui-menu__item {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 6px 10px;
+  border: 0; border-radius: var(--r-md); background: none; color: var(--text); font: inherit; font-size: 13px;
+  text-align: left; cursor: pointer; transition: background-color var(--t-hover) var(--ease);
+}
+.ui-menu__item:hover, .ui-menu__item:focus-visible { background: var(--menu-hover); }
+.ui-menu__item[aria-checked="true"] { color: var(--text); }
+.ui-menu__item--danger { color: var(--danger-text); }
+.ui-menu__item--danger:hover, .ui-menu__item--danger:focus-visible { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.ui-menu__lead { display: grid; place-items: center; flex: none; }
+.ui-menu__label { flex: 1; }
+.ui-menu__check { width: 14px; height: 14px; flex: none; margin-left: auto; }
+@media (prefers-reduced-motion: reduce) { .ui-menu__item { transition: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-btn, .ui-icon-btn, .ui-tooltip { transition: none; animation: none; }
+  .ui-btn__spinner { animation-duration: 1.6s; }
+}
+
+/* ---- Value controls: segmented, switch, scrub ---- */
+.ui-seg {
+  position: relative; display: inline-flex; padding: 3px; border-radius: var(--r-lg);
+  background: var(--surface); border: 1px solid var(--hairline); font-size: 13px;
+}
+.ui-seg__opt {
+  position: relative; z-index: 1; flex: 1; min-height: 24px; padding: 4px 12px; border: 0; border-radius: var(--r-md);
+  background: none; color: var(--text-secondary); font: inherit; white-space: nowrap; cursor: pointer;
+  transition: color var(--t-hover) var(--ease);
+}
+.ui-seg__opt:hover { color: var(--text); }
+.ui-seg__opt[aria-checked="true"] { color: var(--text); }
+.ui-seg__ind {
+  position: absolute; top: 3px; bottom: 3px; left: 0; border-radius: var(--r-md); background: var(--surface-2);
+  transition: transform var(--t-enter) var(--ease), width var(--t-enter) var(--ease);
+}
+
+.ui-switch__btn {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; min-height: 32px;
+  padding: 4px 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.ui-switch__right { display: inline-flex; align-items: center; gap: 10px; flex: none; }
+.ui-switch__word { color: var(--text-secondary); min-width: 24px; text-align: right; }
+.ui-switch__track {
+  position: relative; width: 36px; height: 20px; border-radius: 10px; overflow: hidden;
+  background: var(--surface-2); border: 1px solid var(--line-strong);
+}
+.ui-switch__track::before {
+  content: ""; position: absolute; inset: 0; background: var(--on);
+  transform: scaleX(0); transform-origin: left center;
+  transition: transform var(--t-enter) var(--ease);
+}
+.ui-switch.is-on .ui-switch__track::before { transform: scaleX(1); }
+.ui-switch__thumb {
+  position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 7px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--text); color: var(--on-ink);
+  transition: transform var(--t-enter) var(--ease), width var(--t-press) var(--ease);
+}
+.ui-switch.is-on .ui-switch__thumb { transform: translateX(16px); }
+.ui-switch__btn:active .ui-switch__thumb { width: 17.5px; }
+.ui-switch.is-on .ui-switch__btn:active .ui-switch__thumb { transform: translateX(12.5px); }
+.ui-switch__thumb svg { width: 12px; height: 12px; opacity: 0; transition: opacity var(--t-enter) var(--ease); }
+.ui-switch.is-on .ui-switch__thumb svg { opacity: 1; }
+
+.ui-scrub { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 32px; font-size: 13px; }
+.ui-scrub__value {
+  min-width: 64px; padding: 3px 8px; border-radius: var(--r-sm); text-align: center; font-weight: 600;
+  font-variant-numeric: tabular-nums; background: var(--surface); border: 1px solid var(--hairline);
+  cursor: ew-resize; touch-action: none; user-select: none;
+  transition: border-color var(--t-hover) var(--ease);
+}
+.ui-scrub__value:hover, .ui-scrub__value.is-active { border-color: var(--accent); }
+
+/* toast */
+.toast-slot { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 1000; pointer-events: none; }
+.toast {
+  position: relative; overflow: hidden; display: flex; align-items: center; gap: 12px;
+  min-width: 300px; padding: 10px 10px 10px 14px; border-radius: var(--r-lg);
+  background: var(--surface-2); color: var(--text); font-size: 13px;
+  box-shadow: var(--shadow-2); pointer-events: auto;
+  animation: toast-in var(--t-enter) var(--ease);
+}
+.toast.is-leaving { opacity: 0; transform: translateY(6px); transition: opacity var(--t-exit) var(--ease), transform var(--t-exit) var(--ease); }
+.toast__act {
+  margin-left: auto; height: 28px; padding: 0 10px; border-radius: var(--r-sm); border: 0;
+  background: none; color: var(--accent-text); font: inherit; font-weight: 600; cursor: pointer;
+  transition: background-color var(--t-hover) var(--ease);
+}
+.toast__act:hover { background: var(--surface); }
+.toast__timer {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent);
+  transform-origin: left center; animation: toast-timer linear forwards;
+}
+@keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes toast-timer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+
+/* hold button */
+.ui-hold {
+  position: relative; overflow: hidden; display: inline-flex; align-items: center; justify-content: center;
+  height: 32px; padding: 0 14px; border-radius: var(--r-md); font: inherit; font-size: 13px; font-weight: 600;
+  background: transparent; color: var(--danger-text); border: 1px solid var(--danger);
+  cursor: pointer; user-select: none; white-space: nowrap; touch-action: none;
+  transition: border-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+}
+.ui-hold__fill {
+  position: absolute; inset: 0; background: var(--danger);
+  transform-origin: left center; transform: scaleX(var(--fill, 0));
+}
+.ui-hold__label { position: relative; display: inline-flex; align-items: center; gap: 6px; }
+.ui-hold__label svg { width: 14px; height: 14px; }
+.ui-hold.is-armed { color: var(--text); }
+.ui-hold.is-done { background: var(--on); border-color: transparent; color: var(--on-ink); }
+.ui-hold.is-error { background: color-mix(in srgb, var(--danger) 16%, transparent); border-color: var(--danger); color: var(--danger-text); }
+
+/* progress button */
+.ui-prog { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.ui-prog__face {
+  position: relative; overflow: hidden; display: inline-flex; align-items: center; justify-content: center;
+  height: 36px; padding: 0 16px; border-radius: var(--r-md); border: 0; font: inherit; font-size: 13px; font-weight: 600;
+  background: var(--text); color: var(--bg); cursor: pointer; font-variant-numeric: tabular-nums;
+  transition: background-color var(--t-enter) var(--ease), color var(--t-enter) var(--ease), transform var(--t-press) var(--ease);
+}
+.ui-prog__face:active:not(.is-busy) { transform: scale(.97); }
+.ui-prog__bar {
+  position: absolute; inset: 0; background: var(--accent); opacity: .9;
+  transform-origin: left center; transform: scaleX(0); transition: transform var(--t-hover) linear;
+}
+.ui-prog__label { position: relative; display: inline-flex; align-items: center; gap: 8px; }
+.ui-prog__label svg { width: 16px; height: 16px; }
+.ui-prog__face.is-busy { background: var(--surface-2); color: var(--text); cursor: default; }
+.ui-prog__face.is-done { background: var(--on); color: var(--on-ink, #0b2a1a); }
+.ui-prog__face.is-error { background: var(--danger); color: var(--on-ink, #0b2a1a); }
+.ui-prog__step { min-height: 18px; font-size: 12px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.ui-prog__step.is-error { color: var(--danger-text); }
+
+@media (prefers-reduced-motion: reduce) {
+  .toast, .toast__timer { animation-duration: 1ms !important; }
+  .toast.is-leaving, .ui-prog__bar, .ui-prog__face { transition-duration: 1ms !important; }
+}
+
+/* Disclosure carets (diagnostics, emulator logs): the chev icon, rotated when open. */
+.emu-diag-caret svg { display: block; transition: transform var(--t-enter) var(--ease); }
+.emu-diag-caret.is-open svg { transform: rotate(180deg); }

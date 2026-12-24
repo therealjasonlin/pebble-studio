@@ -450,9 +450,9 @@ describe("makeDiagnose + fmtProbe (boot health probe)", () => {
     });
   });
 
-  it("fmtProbe renders ✓/✗ per component", () => {
+  it("fmtProbe renders ready or not ready per component", () => {
     expect(fmtProbe({ qemuAlive: true, stateFile: false, rfbOpen: true, wsOpen: false }))
-      .toBe("qemu ✓ · state-file ✗ · RFB:5901 ✓ · ws:6080 ✗");
+      .toBe("qemu ready, state-file not ready, RFB:5901 ready, ws:6080 not ready");
   });
 
   it("extractBootErrors pulls error lines out of an ANSI-art boot log", () => {

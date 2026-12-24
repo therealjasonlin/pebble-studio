@@ -371,8 +371,8 @@ export function makeDiagnose(shell: Shell) {
 
 /** Format a probe as a compact one-line note for the diagnostics boot log. */
 export function fmtProbe(p: BootProbe): string {
-  const m = (ok: boolean): string => (ok ? "✓" : "✗");
-  return `qemu ${m(p.qemuAlive)} · state-file ${m(p.stateFile)} · RFB:${VNC_RFB_PORT} ${m(p.rfbOpen)} · ws:${WS_PORT} ${m(p.wsOpen)}`;
+  const m = (ok: boolean): string => (ok ? "ready" : "not ready");
+  return `qemu ${m(p.qemuAlive)}, state-file ${m(p.stateFile)}, RFB:${VNC_RFB_PORT} ${m(p.rfbOpen)}, ws:${WS_PORT} ${m(p.wsOpen)}`;
 }
 
 /**
@@ -655,7 +655,7 @@ async function runWithProgress<T>(
       try {
         const p = await diagnose();
         const secs = Math.round((Date.now() - started) / 1000);
-        step(`${phase} · ${secs}s · ${fmtProbe(p)}`);
+        step(`${phase}, ${secs}s, ${fmtProbe(p)}`);
       } catch {
         /* probe errors are non-fatal — the next tick retries */
       } finally {
@@ -701,7 +701,7 @@ export async function bootEmulator(
   //     best-effort (its own catch keeps it from ever rejecting the group).
   if (d.preflight) step("Checking emulator ports…");
   const diagnoseNote = d.diagnose().then(
-    (after) => { step(`Stale stack cleared · ${fmtProbe(after)}`); },
+    (after) => { step(`Stale stack cleared, ${fmtProbe(after)}`); },
     () => { /* probe is best-effort */ },
   );
   await Promise.all([diagnoseNote, d.preflight ? d.preflight() : Promise.resolve()]);

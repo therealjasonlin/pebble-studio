@@ -14,6 +14,25 @@ export const CHANGELOG: ChangelogEntry[] = [
   // The 2.x line is the native-Windows track (no WSL); the 1.x line is the
   // WSL-connected track. 2.0.1 is the first native release. 3.0.0 is the first
   // public open-source release. (3.0.6 was never released.)
+  { version: "3.2.0", date: "2026-12-24", changes: [
+    "New look: one design system across the app, in light and dark",
+    "The Pebble Studio logo replaces the letter mark; new app icon",
+    "Every watch is drawn as itself, with real finishes you can pick under the watch",
+    "Fit sizes the watch case; zoom levels still count screen pixels",
+    "Apps are grouped into Watchfaces and Apps, with real names, versions and icons",
+    "Watchface thumbnails come from the face itself",
+    "Drag or Alt+Arrow to reorder your library",
+    "Remove has Undo; clearing the watch is hold-to-confirm",
+    "Boot progress shows each step as it happens",
+    "Backlight in the toolbar is now an on/off toggle that keeps the screen lit",
+    "The Capture tab's one-time light is now called Wake screen",
+    "The Backlight button setting was removed",
+  ] },
+  { version: "3.1.0", date: "2026-12-24", changes: [
+    "New Reinstall button next to each app in the Apps list. After rebuilding your app, click it to install the fresh .pbw from the same file — no need to drop the file again or relaunch the watch. If the emulator isn't running yet, the app installs as soon as the watch launches. (Requested in issue #17.)",
+    "Settings are now split in two. A new Emulator tab holds what you change while testing a watchapp — Time, Battery, Simulated location & weather, and Language — and Settings keeps the Studio preferences that rarely change. The Captures options moved to the Capture tab, next to the Screenshot and GIF buttons. All your existing settings carry over. (Requested in issue #18.)",
+    "If an app's .pbw has been moved or deleted since you added it, installing it now says \"file not found\" with the path it looked in, instead of a confusing installer error.",
+  ] },
   { version: "3.0.15", date: "2026-10-15", changes: [
     "Fixed weather not loading in watchfaces. Pebble Studio's simulated-weather helper started up too early and broke every real internet request a watchface's phone-side JavaScript made, so sources like Open-Meteo and MET Norway silently never answered. Real weather requests work again whether or not simulated weather is on.",
     "MET Norway weather now works: requests are sent with a proper app identifier instead of the default one that MET Norway blocks.",

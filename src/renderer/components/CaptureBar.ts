@@ -3,6 +3,10 @@ import { FrameBudget } from "../../capture/gifRecorder.js";
 import { grabUpscaled, rgbaToBlob, applyCircularMask } from "../captureCanvas.js";
 import type { RgbaImage } from "../../capture/upscale.js";
 import { applySunlightLut } from "../sunlightLut.js";
+import { button, type UiButton } from "../ui/button.js";
+import { segmented, type Segmented } from "../ui/segmented.js";
+import { showToast } from "../ui/toast.js";
+import { attachTooltip } from "../ui/tooltip.js";
 
 /** Magenta key color used as the transparent index in round GIFs. */
 const GIF_TRANSPARENT_COLOR = 0xff00ff;
@@ -35,17 +39,29 @@ const GIF_BACKLIGHT_PREROLL_MS = 400;
  */
 const GIF_BACKLIGHT_POSTROLL_MS = 700;
 
+/**
+ * Ceiling (ms) on encoding + saving a GIF after Stop. gif.js reports failure
+ * only through "abort" (a dead worker just never sends "finished"), so past
+ * this the encode is abandoned: the record button shows the error and a new
+ * recording is allowed.
+ */
+export const GIF_ENCODE_TIMEOUT_MS = 60_000;
+
 export class CaptureBar {
   readonly el: HTMLElement;
-  private readonly select: HTMLSelectElement;
-  private readonly durationSelect: HTMLSelectElement;
-  private readonly shotBtn: HTMLButtonElement;
-  private readonly recBtn: HTMLButtonElement;
-  private readonly lightBtn: HTMLButtonElement;
+  private readonly upscale: Segmented<"1" | "2" | "4" | "8">;
+  private readonly duration: Segmented<"0" | "5" | "10" | "15">;
+  private readonly shotBtn: UiButton;
+  private readonly recBtn: UiButton;
+  private readonly lightBtn: UiButton;
   private readonly status: HTMLSpanElement;
 
   private recording = false;
   private gif: InstanceType<typeof GIF> | null = null;
+  /** The encoder currently running after Stop (null when none), and the timer
+   * that abandons it. A "finished" from any other encoder is ignored. */
+  private encoding: InstanceType<typeof GIF> | null = null;
+  private encodeTimer: ReturnType<typeof setTimeout> | null = null;
   private recTimer: ReturnType<typeof setInterval> | null = null;
   /** Pending post-roll backlight release from stopRecord(); tracked so a new
    * capture started within the post-roll window can cancel it before it releases
@@ -66,73 +82,66 @@ export class CaptureBar {
     this.el = document.createElement("div");
     this.el.className = "capture-bar";
 
-    // Upscale factor selector
-    const label = document.createElement("label");
-    label.className = "capture-label";
-    label.textContent = "Upscale:";
+    // Upscale factor and GIF duration: segmented controls (four options each),
+    // built once here and never rebuilt. Manual ("0") records until Stop or the
+    // cap; a preset auto-stops after N seconds.
+    this.upscale = segmented({
+      label: "Upscale",
+      options: (["1", "2", "4", "8"] as const).map((v) => ({ value: v, label: `${v}\xD7` })),
+      value: "1",
+      onChange: () => {},
+    });
+    this.duration = segmented({
+      label: "Duration",
+      options: [
+        { value: "0", label: "Manual" },
+        { value: "5", label: "5s" },
+        { value: "10", label: "10s" },
+        { value: "15", label: "15s" },
+      ],
+      value: "0",
+      onChange: () => {},
+    });
+    const field = (text: string, control: HTMLElement): HTMLElement => {
+      const row = document.createElement("div");
+      row.className = "capture-field";
+      const label = document.createElement("span");
+      label.className = "capture-label";
+      label.textContent = text;
+      row.append(label, control);
+      return row;
+    };
 
-    this.select = document.createElement("select");
-    this.select.className = "capture-select";
-    for (const v of [1, 2, 4, 8]) {
-      const opt = document.createElement("option");
-      opt.value = String(v);
-      opt.textContent = `${v}\xD7`;
-      if (v === 1) opt.selected = true;
-      this.select.appendChild(opt);
-    }
+    // Screenshot: working while it grabs and saves, then done with "Saved". The
+    // state is driven here (not by button's onClick) so the keyboard shortcut
+    // gets the same feedback as a click.
+    this.shotBtn = button({ label: "Screenshot", variant: "primary", icon: "capture", doneLabel: "Saved" });
+    this.shotBtn.el.dataset.act = "screenshot";
+    this.shotBtn.el.addEventListener("click", () => void this.takeScreenshot());
 
-    // GIF duration selector: Manual / 5s / 10s / 15s. Manual (value "0") = today's
-    // behavior (record until Stop or the cap). A preset auto-stops after N seconds.
-    const durLabel = document.createElement("label");
-    durLabel.className = "capture-label";
-    durLabel.textContent = "Duration:";
+    // GIF record toggle: "Record GIF", then "Stop GIF" while recording, working
+    // while the GIF encodes and saves, then done with "Saved".
+    this.recBtn = button({ label: "Record GIF", doneLabel: "Saved" });
+    this.recBtn.el.dataset.act = "record";
+    this.recBtn.el.addEventListener("click", () => void this.toggleRecord());
 
-    this.durationSelect = document.createElement("select");
-    this.durationSelect.className = "capture-select";
-    for (const [value, text] of [["0", "Manual"], ["5", "5s"], ["10", "10s"], ["15", "15s"]]) {
-      const opt = document.createElement("option");
-      opt.value = value;
-      opt.textContent = text;
-      if (value === "0") opt.selected = true;
-      this.durationSelect.appendChild(opt);
-    }
+    // "Wake screen": a single backlight pulse on demand. Named and drawn
+    // differently from the toolbar's Backlight toggle (a keepalive): this one
+    // lights the screen once and lets it time out as usual.
+    this.lightBtn = button({ label: "Wake screen", onClick: () => window.studio.backlightPulse() });
+    this.lightBtn.el.dataset.act = "light";
+    attachTooltip(this.lightBtn.el, "Light the screen once");
 
-    // Screenshot button
-    this.shotBtn = document.createElement("button");
-    this.shotBtn.type = "button";
-    this.shotBtn.className = "capture-btn capture-btn--neutral";
-    this.shotBtn.dataset.act = "screenshot";
-    this.shotBtn.textContent = "Screenshot";
-    this.shotBtn.addEventListener("click", () => void this.takeScreenshot());
+    const actions = document.createElement("div");
+    actions.className = "capture-actions";
+    actions.append(this.shotBtn.el, this.recBtn.el, this.lightBtn.el);
 
-    // GIF record toggle
-    this.recBtn = document.createElement("button");
-    this.recBtn.type = "button";
-    this.recBtn.className = "capture-btn capture-btn--rec";
-    this.recBtn.textContent = "Record GIF";
-    this.recBtn.addEventListener("click", () => void this.toggleRecord());
-
-    // "Light now": fire a single backlight pulse on demand (always available,
-    // independent of the automatic capture keepalive).
-    this.lightBtn = document.createElement("button");
-    this.lightBtn.type = "button";
-    this.lightBtn.className = "capture-btn";
-    this.lightBtn.dataset.act = "light";
-    this.lightBtn.textContent = "Backlight";
-    this.lightBtn.addEventListener("click", () => void window.studio.backlightPulse());
-
-    // Status span
+    // Status line: recording progress and errors. Saves are announced by a toast.
     this.status = document.createElement("span");
     this.status.className = "capture-status";
+    this.status.setAttribute("role", "status");
 
-    this.el.appendChild(label);
-    this.el.appendChild(this.select);
-    this.el.appendChild(durLabel);
-    this.el.appendChild(this.durationSelect);
-    this.el.appendChild(this.shotBtn);
-    this.el.appendChild(this.recBtn);
-    this.el.appendChild(this.lightBtn);
-    this.el.appendChild(this.status);
+    this.el.append(field("Upscale", this.upscale.el), field("Duration", this.duration.el), actions, this.status);
 
     // Keyboard shortcuts: EmulatorView dispatches these (only while the emulator is
     // live, and not while a modal / rebind capture is active) so a bound key can
@@ -144,11 +153,33 @@ export class CaptureBar {
 
   /** Selected duration in seconds, or 0 for Manual. */
   private durationSeconds(): number {
-    return parseInt(this.durationSelect.value, 10);
+    return parseInt(this.duration.value, 10);
   }
 
   private factor(): number {
-    return parseInt(this.select.value, 10);
+    return parseInt(this.upscale.value, 10);
+  }
+
+  /** Lock or unlock the Upscale and Duration controls (locked while recording:
+   * the GIF's frame size is fixed by its first frame). `segmented` has no
+   * disabled state, so the group is made inert and marked aria-disabled. */
+  private setLocked(locked: boolean): void {
+    for (const el of [this.upscale.el, this.duration.el]) {
+      el.inert = locked;
+      el.classList.toggle("is-disabled", locked);
+      if (locked) el.setAttribute("aria-disabled", "true"); else el.removeAttribute("aria-disabled");
+    }
+  }
+
+  /** Announce a saved capture: a toast naming the file, with a "Show in folder"
+   * action that asks main to reveal it (main checks it is in the capture dir). */
+  private announceSaved(savedPath: string): void {
+    const name = savedPath.split(/[\\/]/).pop() || savedPath;
+    this.setStatus("");
+    showToast({
+      message: `Saved ${name}`,
+      action: { label: "Show in folder", run: () => void window.studio.captureReveal(savedPath).catch(() => {}) },
+    });
   }
 
   /** True when the emulator screen is actually live (a noVNC <canvas> exists).
@@ -230,6 +261,7 @@ export class CaptureBar {
   }
 
   private async takeScreenshot(): Promise<void> {
+    if (this.shotBtn.state === "working") return; // one shot at a time
     const host = this.getHost();
     if (!host) { this.setStatus("No emulator screen", true); return; }
     // Friendly guard: without a live canvas the grab throws a raw "No canvas found
@@ -238,6 +270,8 @@ export class CaptureBar {
     // A prior GIF's post-roll release must not fire during this shot's backlight
     // hold; cancel it so the hold we take below owns the release.
     this.cancelBacklightRelease();
+    this.setStatus("");
+    this.shotBtn.setState("working");
 
     // Preferred path: a BACKLIGHT-FREE framebuffer grab over the watch protocol
     // (reads the firmware framebuffer, bright regardless of the LCD backlight), so
@@ -262,7 +296,8 @@ export class CaptureBar {
         const name = await window.studio.nextCaptureName(base, "png");
         const saved = await window.studio.screenshotFramebuffer(name);
         if (saved) {
-          this.setStatus(`Saved: ${saved}`);
+          this.shotBtn.setState("done");
+          this.announceSaved(saved);
           return;
         }
         // Returned null → framebuffer path unavailable here; stop trying it.
@@ -292,11 +327,13 @@ export class CaptureBar {
         const base = `pebble-shot-${this.getPlatformId()}`;
         const name = await window.studio.nextCaptureName(base, "png");
         const saved = await window.studio.saveCapture(name, bytes);
-        this.setStatus(`Saved: ${saved}`);
+        this.shotBtn.setState("done");
+        this.announceSaved(saved);
       } finally {
         await this.setBacklightHold(false);
       }
     } catch (err) {
+      this.shotBtn.setState("error");
       this.setStatus(`Screenshot failed: ${String(err)}`, true);
       console.error("[capture] screenshot error", err);
     }
@@ -311,6 +348,12 @@ export class CaptureBar {
   }
 
   private async startRecord(): Promise<void> {
+    if (this.encoding) {
+      // The last GIF is still encoding (the button shows it); say so for the
+      // keyboard shortcut too, rather than silently ignoring the press.
+      showToast({ message: "Still saving the last GIF" });
+      return;
+    }
     const host = this.getHost();
     if (!host) { this.setStatus("No emulator screen", true); return; }
     if (!this.hasLiveScreen()) { this.setStatus("Emulator isn't running — launch it first.", true); return; }
@@ -318,14 +361,13 @@ export class CaptureBar {
     // Mark recording immediately so the button reads "Stop GIF" and a second
     // click can't start a parallel recording during the pre-roll await below.
     this.recording = true;
-    this.recBtn.textContent = "Stop GIF";
-    this.recBtn.classList.add("capture-btn--recording");
+    this.recBtn.setState("rest", "Stop GIF");
+    this.recBtn.el.classList.add("is-recording");
     // Latching happens below (factor/round/correct read once); the encoder's frame
     // size is fixed from the first frame, so lock the Upscale + Duration selects
     // while recording — changing Upscale mid-record would feed gif.js mismatched
     // frame sizes (cropped/corrupt output).
-    this.select.disabled = true;
-    this.durationSelect.disabled = true;
+    this.setLocked(true);
 
     // A prior GIF's post-roll release must not fire during this new recording.
     this.cancelBacklightRelease();
@@ -356,10 +398,9 @@ export class CaptureBar {
     } catch (err) {
       this.setStatus(`Grab failed: ${String(err)}`, true);
       this.recording = false;
-      this.recBtn.textContent = "Record GIF";
-      this.recBtn.classList.remove("capture-btn--recording");
-      this.select.disabled = false;
-      this.durationSelect.disabled = false;
+      this.recBtn.setState("rest");
+      this.recBtn.el.classList.remove("is-recording");
+      this.setLocked(false);
       void this.setBacklightHold(false);
       return;
     }
@@ -388,17 +429,22 @@ export class CaptureBar {
 
     const gifRef = this.gif;
 
+    gifRef.on("abort", () => this.encodeFailed(gifRef, "GIF encoding stopped."));
     gifRef.on("finished", (blob: Blob) => {
+      if (this.encoding !== gifRef) return; // abandoned (timed out / aborted)
       void blob.arrayBuffer().then(async (ab) => {
         const bytes = new Uint8Array(ab);
         // G: pebble-rec-<codename>-<n>.gif (n = next free integer from main).
         const base = `pebble-rec-${platformId}`;
         const name = await window.studio.nextCaptureName(base, "gif");
         const saved = await window.studio.saveCapture(name, bytes);
-        this.setStatus(`GIF saved: ${saved}`);
+        if (this.encoding !== gifRef) return; // timed out while saving
+        this.endEncoding();
+        this.recBtn.setState("done");
+        this.announceSaved(saved);
       }).catch((err: unknown) => {
-        this.setStatus(`GIF save failed: ${String(err)}`, true);
         console.error("[capture] gif save error", err);
+        this.encodeFailed(gifRef, `GIF save failed: ${String(err)}`);
       });
     });
 
@@ -473,11 +519,10 @@ export class CaptureBar {
       this.recTimer = null;
     }
     this.recording = false;
-    this.recBtn.textContent = "Record GIF";
-    this.recBtn.classList.remove("capture-btn--recording");
+    this.recBtn.setState("rest");
+    this.recBtn.el.classList.remove("is-recording");
     // Re-enable the controls locked for the duration of the recording.
-    this.select.disabled = false;
-    this.durationSelect.disabled = false;
+    this.setLocked(false);
     // K (v0.0.13.5): keep the backlight held for a short post-roll after Stop,
     // then release — so the final frames (grabbed just before this) stay lit and
     // the release never races a last in-flight grab. Fire-and-forget. The id is
@@ -489,9 +534,39 @@ export class CaptureBar {
       void this.setBacklightHold(false);
     }, GIF_BACKLIGHT_POSTROLL_MS);
     if (this.gif) {
-      this.gif.render();
+      const gif = this.gif;
       this.gif = null;
-      this.setStatus("Encoding GIF…");
+      this.encoding = gif;
+      this.recBtn.setState("working", "Encoding");
+      this.setStatus("");
+      this.encodeTimer = setTimeout(() => {
+        this.encodeTimer = null;
+        // Fail with the timeout reason FIRST: gif.abort() fires "abort"
+        // synchronously, and that handler is then a no-op for this encoder.
+        this.encodeFailed(gif, "GIF encoding took too long and was stopped.");
+        try { gif.abort(); } catch { /* already dead */ }
+      }, GIF_ENCODE_TIMEOUT_MS);
+      try {
+        gif.render();
+      } catch (err) {
+        console.error("[capture] gif render error", err);
+        this.encodeFailed(gif, `GIF encoding failed: ${String(err)}`);
+      }
     }
+  }
+
+  /** Clear the in-flight encode and its timeout. */
+  private endEncoding(): void {
+    if (this.encodeTimer !== null) { clearTimeout(this.encodeTimer); this.encodeTimer = null; }
+    this.encoding = null;
+  }
+
+  /** The encode of `gif` failed (abort, timeout, render or save error): if it is
+   * still the current one, show the error and allow a new recording. */
+  private encodeFailed(gif: InstanceType<typeof GIF>, message: string): void {
+    if (this.encoding !== gif) return;
+    this.endEncoding();
+    this.recBtn.setState("error");
+    this.setStatus(message, true);
   }
 }

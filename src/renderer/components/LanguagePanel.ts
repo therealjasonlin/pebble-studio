@@ -153,19 +153,19 @@ export class LanguagePanel {
     // Action buttons (same row/classes as the SDK section).
     this.installBtn = document.createElement("button");
     this.installBtn.type = "button";
-    this.installBtn.className = "lib-pick-btn lang-install";
+    this.installBtn.className = "ui-btn lang-install";
     this.installBtn.textContent = "Install";
     this.installBtn.addEventListener("click", () => this.onInstall());
 
     this.sideloadBtn = document.createElement("button");
     this.sideloadBtn.type = "button";
-    this.sideloadBtn.className = "lib-pick-btn lang-sideload";
+    this.sideloadBtn.className = "ui-btn lang-sideload";
     this.sideloadBtn.textContent = "Sideload .pbl…";
     this.sideloadBtn.addEventListener("click", () => this.onSideload());
 
     this.resetBtn = document.createElement("button");
     this.resetBtn.type = "button";
-    this.resetBtn.className = "lib-pick-btn lang-reset";
+    this.resetBtn.className = "ui-btn lang-reset";
     this.resetBtn.textContent = "Reset to English";
     this.resetBtn.addEventListener("click", () => this.onReset());
 

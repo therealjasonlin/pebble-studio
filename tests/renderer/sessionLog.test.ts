@@ -24,32 +24,32 @@ describe("SessionLog", () => {
 
   it("collapses consecutive boot ticks for the same phase onto one updating entry", () => {
     const log = new SessionLog({ now: fakeClock().now });
-    log.appendBootStep("Waiting for state file · 2s · qemu ✓");
-    log.appendBootStep("Waiting for state file · 4s · qemu ✓");
-    log.appendBootStep("Waiting for state file · 6s · qemu ✓");
+    log.appendBootStep("Waiting for state file, 2s, qemu ready");
+    log.appendBootStep("Waiting for state file, 4s, qemu ready");
+    log.appendBootStep("Waiting for state file, 6s, qemu ready");
     // Same phase prefix ⇒ a single entry that reflects the latest tick.
     expect(log.size).toBe(1);
-    expect(log.toLines()[0]).toMatch(/Waiting for state file · 6s · qemu ✓$/);
+    expect(log.toLines()[0]).toMatch(/Waiting for state file, 6s, qemu ready$/);
   });
 
   it("stacks distinct boot phases instead of collapsing", () => {
     const log = new SessionLog({ now: fakeClock().now });
-    log.appendBootStep("Waiting for state file · 2s");
-    log.appendBootStep("Waiting for websockify · 1s");
+    log.appendBootStep("Waiting for state file, 2s");
+    log.appendBootStep("Waiting for websockify, 1s");
     expect(log.size).toBe(2);
   });
 
   it("does not collapse a boot tick into a non-boot entry of the same prefix", () => {
     const log = new SessionLog({ now: fakeClock().now });
-    log.append("crash", "Waiting for state file · stopped responding");
-    log.appendBootStep("Waiting for state file · 2s");
+    log.append("crash", "Waiting for state file, stopped responding");
+    log.appendBootStep("Waiting for state file, 2s");
     expect(log.size).toBe(2);
   });
 
   it("keeps lifecycle markers across simulated launch → live → crash → relaunch", () => {
     const log = new SessionLog({ now: fakeClock().now });
     log.append("info", "▶ Booting");
-    log.appendBootStep("Waiting · 2s");
+    log.appendBootStep("Waiting, 2s");
     log.append("live", "● Live");
     log.append("crash", "⚠ Emulator stopped responding (reason: pid)");
     log.append("relaunch", "↻ Auto-relaunch (1/2)");

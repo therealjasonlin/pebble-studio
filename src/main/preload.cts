@@ -32,6 +32,8 @@ const studio = {
     ipcRenderer.invoke("emu:screenshotFramebuffer", name),
   libAdd: (pbwPath: string) => ipcRenderer.invoke("lib:add", pbwPath),
   libList: () => ipcRenderer.invoke("lib:list"),
+  libMove: (path: string, toIndex: number) => ipcRenderer.invoke("lib:move", path, toIndex),
+  thumbSave: (uuid: string, png: Uint8Array) => ipcRenderer.invoke("thumb:save", uuid, png),
   libRemove: (p: string) => ipcRenderer.invoke("lib:remove", p),
   libInstallAll: () => ipcRenderer.invoke("lib:installAll"),
   loadedList: (): Promise<string[]> => ipcRenderer.invoke("loaded:list"),
@@ -44,6 +46,7 @@ const studio = {
     ipcRenderer.invoke("capture:save", name, bytes),
   nextCaptureName: (base: string, ext: string): Promise<string> =>
     ipcRenderer.invoke("capture:nextName", base, ext),
+  captureReveal: (file: string): Promise<void> => ipcRenderer.invoke("capture:reveal", file),
   // Backlight keepalive toggles (Task K).
   backlightAlways: (on: boolean): Promise<void> =>
     ipcRenderer.invoke("emu:backlightAlways", on),
@@ -68,7 +71,8 @@ const studio = {
   // Clay / AppConfig (Task B2). clayOpenWindow resolves with the RAW
   // still-percent-encoded close fragment ("" = cancelled).
   clayPhonesimPort: (): Promise<number | null> => ipcRenderer.invoke("clay:phonesimPort"),
-  clayOpenWindow: (url: string): Promise<string> => ipcRenderer.invoke("clay:openWindow", url),
+  clayOpenWindow: (url: string, theme?: "light" | "dark"): Promise<string> =>
+    ipcRenderer.invoke("clay:openWindow", url, theme),
   // Background-throttling toggle (Task 7). Pass false to keep full-speed when
   // unfocused (the default); pass true to allow Electron's normal throttling.
   setBackgroundThrottling: (throttle: boolean): Promise<void> =>

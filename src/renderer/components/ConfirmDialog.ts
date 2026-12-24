@@ -7,6 +7,8 @@
  * Accessible: role="dialog" + aria-modal, focus moves into the dialog and is
  * trapped across the buttons, and the triggering element is refocused on close.
  */
+import { logoMark } from "../ui/logo.js";
+
 export interface DialogButton {
   label: string;
   value: string;
@@ -42,7 +44,7 @@ export function openDialog(opts: DialogOptions): Promise<string> {
   const brand = document.createElement("span");
   brand.className = "brand-mark";
   brand.setAttribute("aria-hidden", "true");
-  brand.textContent = "P";
+  brand.append(logoMark(22));
   const title = document.createElement("div");
   title.className = "dlg-title type-body-strong";
   title.textContent = opts.title;

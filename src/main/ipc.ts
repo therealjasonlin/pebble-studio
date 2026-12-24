@@ -1,4 +1,4 @@
-import { ipcMain, app, dialog, BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { ipcMain, app, dialog, shell, BrowserWindow, nativeTheme, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { AppLogStream } from "./backend/appLogStream.js";
@@ -9,8 +9,8 @@ import { WarmStandby } from "./backend/warmStandby.js";
 import type { VncEndpoint } from "./backend/BackendDriver.js";
 import type { DriverKind } from "./backend/driverFactory.js";
 import { EMU_INFO_PATH } from "./backend/hostPaths.js";
-import { openClayWindow, parsePhonesimPort } from "./clayWindow.js";
-import { createBacklightController, parseMonitorPort } from "./backend/backlight.js";
+import { clayThemeIsDark, openClayWindow, parsePhonesimPort } from "./clayWindow.js";
+import { createBacklightController, parseMonitorPort, preserveAlways } from "./backend/backlight.js";
 import { makeTimeController, isNonSystemTime, detectHostTimezone, type TimeConfig } from "./backend/timeController.js";
 import { installWithBridgeRetry } from "./backend/installRetry.js";
 import { makeBatteryController } from "./backend/batteryController.js";
@@ -34,6 +34,12 @@ import type { PlatformId, ButtonId, ButtonAction } from "../shared/types.js";
 import type { SimEnvConfig } from "../shared/simEnv.js";
 import { isButtonId, isButtonAction, normalizeSimEnv } from "../shared/validate.js";
 import { LibraryStore } from "./library.js";
+import { PbwInfoCache } from "./pbwInfo.js";
+import { ThumbStore } from "./thumbs.js";
+import { listEntries } from "./libraryEntries.js";
+import { assertPbwExists } from "./pbwExists.js";
+import { revealCapture } from "./capturePath.js";
+import { installLibrary } from "./libraryInstall.js";
 
 let driver: BackendDriver | null = null;
 
@@ -165,6 +171,9 @@ export function nextIndexedName(existingNames: string[], base: string, ext: stri
 
 export function registerIpc(getMainWindow: () => BrowserWindow | null = () => null): { shutdown: () => Promise<void> } {
   const library = new LibraryStore(path.join(app.getPath("userData"), "library.json"));
+  const pbwCache = new PbwInfoCache();
+  const thumbStore = new ThumbStore(path.join(app.getPath("userData"), "thumbs"));
+  const libraryEntries = () => listEntries(library.list(), pbwCache, thumbStore, currentPlatform ?? undefined);
   // Default capture target is the user's Downloads; settings:setCaptureDir can
   // repoint it. Resolved here (not at module load) so app paths are ready.
   captureDir = path.resolve(app.getPath("downloads"));
@@ -450,8 +459,25 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     pickPblFile,
   });
 
-  ipcMain.handle("lib:add", async (_e, pbwPath: string) => { library.add(pbwPath); return library.list(); });
-  ipcMain.handle("lib:list", async () => library.list());
+  ipcMain.handle("lib:add", async (_e, pbwPath: string) => {
+    // Reject a moved/deleted .pbw up front, so a queued (not-live) add or ⟳ shows
+    // "file not found" instead of promising an install that can't happen.
+    await assertPbwExists(pbwPath);
+    library.add(pbwPath);
+    return library.list();
+  });
+  ipcMain.handle("lib:list", async () => libraryEntries());
+  ipcMain.handle("lib:move", async (e, p: unknown, toIndex: unknown) => {
+    assertMainSender(e);
+    if (typeof p !== "string" || typeof toIndex !== "number") throw new Error("invalid lib:move arguments");
+    library.move(p, toIndex); // unknown path / non-integer index are no-ops; index is clamped
+    return libraryEntries();
+  });
+  ipcMain.handle("thumb:save", async (e, uuid: unknown, png: unknown) => {
+    assertMainSender(e);
+    // ThumbStore validates the uuid (the only input to the file name), PNG magic and size.
+    await thumbStore.save(uuid as string, png as Uint8Array);
+  });
   ipcMain.handle("lib:remove", async (_e, p: string) => {
     library.remove(p);
     // Also drop it from the loaded set. There is no per-app uninstall command
@@ -464,10 +490,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   ipcMain.handle("lib:installAll", async () => {
     await withAppLogPaused(async () => {
-      for (const p of library.list()) {
-        await installWithBridgeRetry(() => driver!.install(p));
-        loaded.add(p);
-      }
+      const { installed } = await installLibrary(library.list(), (p) => installWithBridgeRetry(() => driver!.install(p)));
+      for (const p of installed) loaded.add(p);
     });
     // Each `pebble install` re-syncs host time on connect (post_connect),
     // clobbering any custom/timezone offset. installAll runs AFTER emu:start's
@@ -778,7 +802,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
         },
         reinstall: async () => {
           await withAppLogPaused(async () => {
-            for (const p of library.list()) { await installWithBridgeRetry(() => driver!.install(p)); loaded.add(p); }
+            const { installed } = await installLibrary(library.list(), (p) => installWithBridgeRetry(() => driver!.install(p)));
+            for (const p of installed) loaded.add(p);
           });
           // Re-assert the chosen battery level so a weather change doesn't revert it
           // to the firmware default. Before reassertTime() because emu-battery's
@@ -796,13 +821,16 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   ipcMain.handle("emu:install", async (e, pbwPath: string) => {
     assertMainSender(e);
+    await assertPbwExists(pbwPath);
     // After a pypkjs/WebSocket timeout the bridge is wedged and plain retries keep
     // failing: stop + reboot the emulator ONCE, then retry the install (see
     // installRetry.ts). Only wired when a platform is selected; otherwise the
     // install runs unchanged and surfaces its own error.
     const platform = currentPlatform;
     const recoverBridge = platform
-      ? async (): Promise<void> => {
+      ? (): Promise<void> => preserveAlways(backlight, async () => {
+          // The renderer sees no new boot here, so keep the user's always-on
+          // backlight across this restart (backlight.stop() clears it).
           console.warn("[install] bridge stopped responding - restarting emulator");
           emuLive = false;
           backlight.stop();
@@ -818,7 +846,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           void time.applyAll();
           bridgeMonitor.start(platform);
           emuLive = true;
-        }
+        })
       : undefined;
     await withAppLogPaused(() =>
       installWithBridgeRetry(() => requireDriver().install(pbwPath), { recoverBridge }),
@@ -927,7 +955,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     if (code !== 0 || !stdout.trim()) return null;
     return parsePhonesimPort(stdout, currentPlatform);
   });
-  ipcMain.handle("clay:openWindow", async (e, url: string): Promise<string> => {
+  ipcMain.handle("clay:openWindow", async (e, url: string, theme?: unknown): Promise<string> => {
     // Defense against arbitrary URL loads: only config-page-shaped URLs.
     if (
       typeof url !== "string" ||
@@ -939,7 +967,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // It must stay encoded: the renderer forwards it verbatim to pypkjs, and the
     // watchapp's JS decodeURIComponent()s it itself (see clayWindow.ts).
     const rawFragment = await new Promise<string>((resolve) => {
-      openClayWindow(url, resolve, BrowserWindow.fromWebContents(e.sender) ?? undefined);
+      openClayWindow(
+        url,
+        resolve,
+        BrowserWindow.fromWebContents(e.sender) ?? undefined,
+        clayThemeIsDark(theme, nativeTheme.shouldUseDarkColors),
+      );
     });
     // The config round-trip's websocket connects can clobber a timezone/custom
     // offset (post_connect re-syncs host time); re-assert it after a real save.
@@ -1090,6 +1123,15 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     const names = await fs.readdir(dir).catch(() => [] as string[]);
     const max = nextIndexedName(names, safeBase, safeExt);
     return `${safeBase}-${max + 1}.${safeExt}`;
+  });
+
+  // Show a saved capture in the file manager (the "Show in folder" toast action).
+  // The path comes from the renderer, so it is only revealed when it exists and
+  // resolves inside the current capture dir; anything else is ignored.
+  ipcMain.handle("capture:reveal", async (e, file: string): Promise<void> => {
+    assertMainSender(e);
+    const dir = captureDir ?? path.resolve(app.getPath("downloads"));
+    await revealCapture(file, dir, (f) => shell.showItemInFolder(f));
   });
 
   ipcMain.handle("capture:save", async (e, name: string, bytes: Uint8Array) => {

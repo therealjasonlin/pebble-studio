@@ -1,12 +1,14 @@
-import { resolveTheme, applyTheme } from "./theme.js";
+import { resolveTheme, applyTheme, storedThemeChoice } from "./theme.js";
 import { EmulatorView } from "./components/EmulatorView.js";
 import { VersionSwitcher } from "./components/VersionSwitcher.js";
 import { AppLibrary } from "./components/AppLibrary.js";
+import { scheduleFaceThumb } from "./thumbCapture.js";
 import { ChangelogModal } from "./components/ChangelogModal.js";
 import { CaptureBar } from "./components/CaptureBar.js";
 import { NavRail } from "./components/NavRail.js";
 import { SettingsPane } from "./components/SettingsPane.js";
-import type { PlatformId } from "../shared/types.js";
+import type { PlatformId, LibraryEntry } from "../shared/types.js";
+import { logoMark } from "./ui/logo.js";
 import { getPlatform, PLATFORMS } from "../main/backend/emulatorRegistry.js";
 import { detectHostTimezone, type TimeConfig } from "../main/backend/timeController.js";
 
@@ -24,7 +26,9 @@ interface StudioApi {
   pickDirectory(): Promise<string | null>;
   setCaptureDir(dir: string): Promise<void>;
   libAdd(pbwPath: string): Promise<string[]>;
-  libList(): Promise<string[]>;
+  libList(): Promise<LibraryEntry[]>;
+  libMove(path: string, toIndex: number): Promise<LibraryEntry[]>;
+  thumbSave(uuid: string, png: Uint8Array): Promise<void>;
   libRemove(p: string): Promise<string[]>;
   libInstallAll(): Promise<void>;
   loadedList(): Promise<string[]>;
@@ -41,6 +45,7 @@ interface StudioApi {
   getAppLogHistory(): Promise<string[]>;
   setLogCapture(on: boolean): Promise<void>;
   nextCaptureName(base: string, ext: string): Promise<string>;
+  captureReveal(file: string): Promise<void>;
   backlightAlways(on: boolean): Promise<void>;
   backlightCaptureHold(on: boolean): Promise<void>;
   backlightMethod(m: string): Promise<void>;
@@ -63,7 +68,8 @@ interface StudioApi {
   // v0.0.13: Clay / per-app config (Task B). clayOpenWindow resolves with the
   // RAW still-percent-encoded close fragment ("" = cancelled).
   clayPhonesimPort(): Promise<number | null>;
-  clayOpenWindow(url: string): Promise<string>;
+  // `theme` is the app's chosen theme, so the config window's scrollbars match it.
+  clayOpenWindow(url: string, theme?: "light" | "dark"): Promise<string>;
   // v3.0.3: Pebble SDK management. sdkInfo reports the active version + source;
   // sdkInstall opens a picker then installs ("Replace & persist", null = cancel);
   // sdkReset returns to the bundled SDK.
@@ -98,9 +104,7 @@ declare global {
   }
 }
 
-type ThemeChoice = "light" | "dark";
-const themeMode: ThemeChoice =
-  localStorage.getItem("pebble-studio:theme") === "light" ? "light" : "dark";
+const themeMode = storedThemeChoice();
 applyTheme(resolveTheme(themeMode));
 
 const app = document.getElementById("app")!;
@@ -109,17 +113,10 @@ app.innerHTML = `
   <div class="app-shell">
     <header class="cmdbar">
       <div class="cmdbar-brand">
-        <span class="brand-mark" aria-hidden="true">P</span>
-        <span class="brand-name type-body-strong">Pebble Studio</span>
-        <span class="backend-pill" id="backend-pill" title="Active backend">
-          <span class="backend-dot"></span><span id="backend-kind">…</span>
-        </span>
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Pebble Studio</span>
       </div>
-      <div class="cmdbar-actions" id="cmdbar-actions">
-        <label class="combo" id="version-combo">
-          <span class="combo-caption">Model</span>
-        </label>
-      </div>
+      <div class="cmdbar-actions" id="cmdbar-actions"></div>
     </header>
     <div class="workspace">
       <div class="nav-rail-host" id="nav-rail-host"></div>
@@ -130,6 +127,7 @@ app.innerHTML = `
     </div>
   </div>
 `;
+document.querySelector(".brand-mark")!.append(logoMark(22));
 
 // Startup watch = an explicit, persistent preference (Settings → "Startup watch"),
 // decoupled from the active watch: switching watches via the top combo no longer
@@ -174,10 +172,23 @@ function selectPlatform(id: PlatformId): void {
 }
 
 const switcher = new VersionSwitcher((id: PlatformId) => selectPlatform(id), initialPlatform);
+let cancelThumb: () => void = () => {};
 const library = new AppLibrary(
   () => switcher.value,
   (platformId: string) => view.reconnectAfterClear(platformId as PlatformId),
   () => view.isLive(),
+  (entry: LibraryEntry) => {
+    // Watchface thumbnails: capture the screen 2 s after a face reaches the front.
+    // Only the newest schedule fires; a model switch mid-delay drops the capture.
+    cancelThumb();
+    const platformAtStart = switcher.value;
+    cancelThumb = scheduleFaceThumb(entry, {
+      stillRunning: (path) => library.runningPath === path,
+      snapshot: async () => (switcher.value === platformAtStart ? view.snapshotPng() : null),
+      save: (uuid, png) => window.studio.thumbSave(uuid, png),
+      refresh: () => void library.refresh(),
+    });
+  },
 );
 
 // Application-menu wiring (v1.0.0): File → Install PBW / Clear Emulator reuse the
@@ -227,11 +238,9 @@ const settings = new SettingsPane(themeMode, initialPlatform, (id: PlatformId) =
   getBoard: () => switcher.value,
 });
 
-// Command bar: version switcher (Fluent combobox) controls the persistent
-// live preview, so it stays in the top command bar. The theme toggle now lives
-// in the Settings pane.
-const combo = document.getElementById("version-combo")!;
-combo.appendChild(switcher.el);
+// Command bar: the model picker controls the persistent live preview, so it
+// stays in the top command bar. The theme toggle lives in the Settings pane.
+document.getElementById("cmdbar-actions")!.appendChild(switcher.el);
 
 // Stage column = the persistent live device (primary content).
 document.getElementById("stage-col")!.appendChild(view.el);
@@ -249,9 +258,14 @@ function buildCard(title: string, body: HTMLElement): HTMLElement {
   return card;
 }
 
+// #18: the Capture tab shows the capture bar with its Captures settings below.
+const captureBody = document.createElement("div");
+captureBody.append(captureBar.el, settings.capturesEl);
+
 const panes: Record<string, HTMLElement> = {
   apps: buildCard("Apps", library.el),
-  capture: buildCard("Capture", captureBar.el),
+  capture: buildCard("Capture", captureBody),
+  emulator: buildCard("Emulator", settings.emulatorEl),
   settings: buildCard("Settings", settings.el),
 };
 
@@ -263,9 +277,10 @@ function showPane(id: string): void {
 
 const navRail = new NavRail(
   [
-    { id: "apps", label: "Apps", glyph: "▦" },
-    { id: "capture", label: "Capture", glyph: "◉" },
-    { id: "settings", label: "Settings", glyph: "⚙" },
+    { id: "apps", label: "Apps", icon: "apps" },
+    { id: "capture", label: "Capture", icon: "capture" },
+    { id: "emulator", label: "Emulator", icon: "watch" },
+    { id: "settings", label: "Settings", icon: "settings" },
   ],
   showPane,
   "apps",
@@ -273,24 +288,22 @@ const navRail = new NavRail(
 document.getElementById("nav-rail-host")!.appendChild(navRail.el);
 showPane(navRail.value);
 
-// D (v0.0.6): one-shot entrance treatment — the nav rail, stage, and inspector
-// fade/slide in with a small stagger on first paint so the UI never looks frozen.
-// The `app-enter` class drives staggered CSS keyframes (per-column delays);
-// `prefers-reduced-motion` keeps everything instant (see app.css). The class is
-// dropped once the animation finishes so it stays a first-paint-only effect.
+// First paint: the `app-enter` class gives the shell one plain opacity fade
+// (see app.css); `prefers-reduced-motion` makes it instant. The class is dropped
+// when the shell's own animation ends (not a child's bubbling animationend), so
+// it stays a first-paint-only effect.
 const shell = document.querySelector<HTMLElement>(".app-shell");
 if (shell) {
   shell.classList.add("app-enter");
-  shell.addEventListener(
-    "animationend",
-    () => shell.classList.remove("app-enter"),
-    { once: true },
-  );
+  const done = (e: AnimationEvent): void => {
+    if (e.target !== shell) return;
+    shell.classList.remove("app-enter");
+    shell.removeEventListener("animationend", done);
+  };
+  shell.addEventListener("animationend", done);
 }
 
 async function init(): Promise<void> {
-  const kindEl = document.getElementById("backend-kind")!;
-
   // J (v0.0.6): restore the diagnostics flag into EmulatorView. Canonical truthy
   // value is the string "on" (matches EmulatorView's own startup reader).
   view.setDiagnostics(localStorage.getItem("pebble-studio:diagnostics") === "on");
@@ -315,14 +328,13 @@ async function init(): Promise<void> {
     const { kind } = await window.studio.initBackend(
       prebootEnabled ? { prebootBoard: switcher.value } : {},
     );
-    kindEl.textContent = kind;
+    view.setBackend(kind);
     await library.refresh();
     // Manual (default): load the chrome idle with a Launch button — do NOT boot.
     // Auto: boot the resolved startup watch.
     await view.show(switcher.value, { boot: bootMode === "auto" });
   } catch (err) {
-    kindEl.textContent = "error";
-    document.getElementById("backend-pill")?.classList.add("backend-pill--error");
+    view.setBackend(null);
     console.error("backend init failed", err);
   }
 }

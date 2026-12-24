@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   parseMonitorPort,
   createBacklightController,
+  preserveAlways,
 } from "../../src/main/backend/backlight.js";
 
 /**
@@ -95,9 +96,18 @@ describe("createBacklightController", () => {
     vi.useRealTimers();
   });
 
-  it("method 'back' (default): a tick reads the monitor and tries to send a key", async () => {
+  it("method 'motion' is the default: a tick sends motion, never a Back key", async () => {
     const ctrl = makeController();
-    ctrl.setAlways(true); // sync() fires once immediately (back is the default)
+    ctrl.setAlways(true); // sync() fires once immediately
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendMotion).toHaveBeenCalled();
+    expect(readPort).not.toHaveBeenCalled();
+  });
+
+  it("method 'back': a tick reads the monitor and tries to send a key", async () => {
+    const ctrl = makeController();
+    ctrl.setMethod("back");
+    ctrl.setAlways(true); // sync() fires once immediately
     await vi.advanceTimersByTimeAsync(0);
     expect(readPort).toHaveBeenCalled();
     // The read returned no port, so motion was never used.
@@ -142,6 +152,7 @@ describe("createBacklightController", () => {
 
   it("setMethod('off') stops a running interval even with always set", async () => {
     const ctrl = makeController();
+    ctrl.setMethod("back");
     ctrl.setAlways(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(readPort).toHaveBeenCalled();
@@ -204,5 +215,40 @@ describe("createBacklightController", () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(readPort).not.toHaveBeenCalled();
     expect(sendMotion).not.toHaveBeenCalled();
+  });
+});
+
+describe("always-on intent across a restart", () => {
+  const make = () => createBacklightController(() => "native", vi.fn(async () => {}), vi.fn(async () => null));
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("isAlways reflects setAlways and is cleared by stop()", () => {
+    const c = make();
+    expect(c.isAlways()).toBe(false);
+    c.setAlways(true);
+    expect(c.isAlways()).toBe(true);
+    c.stop();
+    expect(c.isAlways()).toBe(false);
+  });
+
+  it("preserveAlways re-applies always-on after a restart that called stop()", async () => {
+    const c = make();
+    c.setAlways(true);
+    await preserveAlways(c, async () => { c.stop(); });
+    expect(c.isAlways()).toBe(true);
+  });
+
+  it("preserveAlways leaves it off when it was off", async () => {
+    const c = make();
+    await preserveAlways(c, async () => { c.stop(); });
+    expect(c.isAlways()).toBe(false);
+  });
+
+  it("preserveAlways does not re-apply when the restart fails", async () => {
+    const c = make();
+    c.setAlways(true);
+    await expect(preserveAlways(c, async () => { c.stop(); throw new Error("boot failed"); })).rejects.toThrow("boot failed");
+    expect(c.isAlways()).toBe(false);
   });
 });

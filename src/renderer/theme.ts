@@ -2,107 +2,125 @@ export type ThemeMode = "light" | "dark" | "system";
 export type ThemeTokens = Record<string, string>;
 
 /**
- * Windows 11 Fluent + Material design tokens.
- *
- * Surface layering: `--bg` (Mica base) < `--surface` (card) < `--raised`
- * (popovers / inputs sitting on a card). Accent follows Win11 conventions:
- * light ~#005FB8, dark ~#60CDFF. Elevation tokens hold ready-made box-shadow
- * values so components stay consistent. `--noise` carries a tiny atmospheric
- * gradient/texture layer used by the app backdrop.
+ * v3.2 design tokens. Surface layering: `--bg` (app canvas) < `--window`
+ * (stage/window panel) < `--surface` (card) < `--surface-2` (inset/raised) <
+ * `--control`. Accent, on (running/connected), danger and warn each have a
+ * fill token and a `*-text` token tuned for legible text on the surface.
+ * Legacy names (`--raised`, `--border`, `--elev-*`, `--device-shadow`,
+ * menu tokens, ...) stay defined, mapped to the nearest new value, so CSS not
+ * yet converted keeps working. Motion tokens are theme-independent and live
+ * in app.css.
  */
+const SHARED: ThemeTokens = {
+  "--r-sm": "6px",
+  "--r-md": "8px",
+  "--r-lg": "12px",
+  "--shadow-1": "0 1px 2px rgba(0,0,0,.35)",
+  "--shadow-2": "0 10px 24px -8px rgba(0,0,0,.6)",
+  // Legacy elevation names -> nearest new step.
+  "--elev-1": "0 1px 2px rgba(0,0,0,.35)",
+  "--elev-2": "0 1px 2px rgba(0,0,0,.35)",
+  "--elev-3": "0 10px 24px -8px rgba(0,0,0,.6)",
+  "--device-shadow": "0 10px 24px -8px rgba(0,0,0,.6)",
+};
+
 const DARK: ThemeTokens = {
-  // Mica base + card/layer per Fluent spec. Base #202020, card #2B2B2B.
-  "--bg": "#202020",
-  // Subtle neutral tint layered into the opaque Mica backdrop.
+  ...SHARED,
+  "--bg": "#141618",
+  "--window": "#1B1D20",
   "--bg-tint": "rgba(255,255,255,0.03)",
-  "--surface": "#2b2b2b",
-  "--surface-2": "#272727",
-  "--raised": "#2f2f2f",
-  "--text": "rgba(255,255,255,0.89)",
-  "--text-secondary": "rgba(255,255,255,0.6)",
-  "--text-tertiary": "rgba(255,255,255,0.45)",
-  "--accent": "#60cdff",
-  "--accent-hover": "#7ad6ff",
-  "--accent-press": "#4cc2f5",
-  "--accent-fg": "#003e5c",
-  "--accent-soft": "rgba(96,205,255,0.14)",
-  "--accent-soft-hover": "rgba(96,205,255,0.22)",
-  // Fluent stroke at 7% in dark.
-  "--border": "rgba(255,255,255,0.07)",
-  "--border-strong": "rgba(255,255,255,0.12)",
-  "--hairline": "rgba(255,255,255,0.07)",
-  // Subtle darker hairline for the bottom edge of controls (Fluent control stroke).
+  "--surface": "#222529",
+  "--surface-2": "#2A2E33",
+  "--raised": "#2A2E33",
+  "--control": "#32373D",
+  "--control-hover": "#3A4047",
+  "--control-press": "#2A2E33",
   "--control-bottom": "rgba(0,0,0,0.30)",
-  "--control": "rgba(255,255,255,0.06)",
-  "--control-hover": "rgba(255,255,255,0.09)",
-  "--control-press": "rgba(255,255,255,0.04)",
-  // Acrylic fill for transient surfaces (semi-transparent; paired with blur).
-  "--acrylic": "rgba(44,44,44,0.78)",
-  // Menu / popup surface (dropdowns, listboxes) — Acrylic-tinted, blurred in CSS.
-  "--menu-bg": "rgba(44,44,44,0.82)",
-  "--menu-text": "rgba(255,255,255,0.89)",
-  "--menu-text-secondary": "rgba(255,255,255,0.55)",
-  "--menu-hover": "rgba(255,255,255,0.08)",
-  "--menu-selected": "rgba(96,205,255,0.20)",
-  "--menu-selected-text": "rgba(255,255,255,0.92)",
-  "--menu-border": "rgba(255,255,255,0.10)",
-  "--danger": "#ff99a4",
-  "--danger-soft": "rgba(255,153,164,0.18)",
+  "--hairline": "rgba(255,255,255,.075)",
+  "--line-strong": "rgba(255,255,255,.13)",
+  "--border": "rgba(255,255,255,.075)",
+  "--border-strong": "rgba(255,255,255,.13)",
+  "--text": "#ECEEF0",
+  "--text-secondary": "#A4AAB1",
+  "--text-tertiary": "#6F767E",
+  "--accent": "#00AAFF",
+  "--accent-text": "#00AAFF",
+  "--accent-hover": "#33BBFF",
+  "--accent-press": "#0099E6",
+  "--accent-fg": "#04141F",
+  "--accent-soft": "rgba(0,170,255,0.14)",
+  "--accent-soft-hover": "rgba(0,170,255,0.22)",
+  "--on": "#55FFAA",
+  "--on-text": "#9DFFCE",
+  "--on-ink": "#0B2A1A",
+  "--danger": "#FF5500",
+  "--danger-text": "#FF8A55",
+  "--danger-soft": "rgba(255,85,0,0.18)",
+  "--warn": "#FFAA00",
+  "--warn-text": "#FFC24D",
   "--success": "#3fb950",
-  "--warn": "#ca5010",
-  // Soft elevation — depth comes mostly from layered materials, so shadows are light.
-  "--elev-1": "0 1px 2px rgba(0,0,0,0.28)",
-  "--elev-2": "0 2px 6px rgba(0,0,0,0.32)",
-  "--elev-3": "0 8px 20px rgba(0,0,0,0.40)",
-  "--device-shadow": "0 16px 40px rgba(0,0,0,0.45)",
+  "--acrylic": "rgba(34,37,41,0.92)",
+  "--menu-bg": "#2A2E33",
+  "--menu-text": "#ECEEF0",
+  "--menu-text-secondary": "#A4AAB1",
+  "--menu-hover": "rgba(255,255,255,0.08)",
+  "--menu-selected": "rgba(0,170,255,0.20)",
+  "--menu-selected-text": "#ECEEF0",
+  "--menu-border": "rgba(255,255,255,.13)",
 };
 
 const LIGHT: ThemeTokens = {
-  // Mica base + card/layer per Fluent spec. Base #F3F3F3, card #FFFFFF.
-  "--bg": "#f3f3f3",
-  // Subtle neutral tint layered into the opaque Mica backdrop.
+  ...SHARED,
+  "--bg": "#eef0f2",
+  "--window": "#f7f8f9",
   "--bg-tint": "rgba(0,0,0,0.02)",
   "--surface": "#ffffff",
-  "--surface-2": "#fbfbfb",
+  "--surface-2": "#eef0f2",
   "--raised": "#ffffff",
-  "--text": "rgba(0,0,0,0.89)",
-  "--text-secondary": "rgba(0,0,0,0.6)",
-  "--text-tertiary": "rgba(0,0,0,0.45)",
-  "--accent": "#005fb8",
-  "--accent-hover": "#0a6cc9",
-  "--accent-press": "#005299",
-  "--accent-fg": "#ffffff",
-  "--accent-soft": "rgba(0,95,184,0.10)",
-  "--accent-soft-hover": "rgba(0,95,184,0.16)",
-  // Fluent stroke at 6% in light.
-  "--border": "rgba(0,0,0,0.06)",
-  "--border-strong": "rgba(0,0,0,0.12)",
-  "--hairline": "rgba(0,0,0,0.06)",
-  // Subtle darker hairline for the bottom edge of controls (Fluent control stroke).
+  "--control": "#e4e7ea",
+  "--control-hover": "#d9dde1",
+  "--control-press": "#eef0f2",
   "--control-bottom": "rgba(0,0,0,0.16)",
-  "--control": "rgba(0,0,0,0.03)",
-  "--control-hover": "rgba(0,0,0,0.06)",
-  "--control-press": "rgba(0,0,0,0.02)",
-  // Acrylic fill for transient surfaces (semi-transparent; paired with blur).
-  "--acrylic": "rgba(252,252,252,0.78)",
-  // Menu / popup surface (dropdowns, listboxes) — Acrylic-tinted, blurred in CSS.
-  "--menu-bg": "rgba(252,252,252,0.85)",
-  "--menu-text": "rgba(0,0,0,0.89)",
-  "--menu-text-secondary": "rgba(0,0,0,0.50)",
-  "--menu-hover": "rgba(0,0,0,0.05)",
-  "--menu-selected": "rgba(0,95,184,0.12)",
-  "--menu-selected-text": "#003c75",
-  "--menu-border": "rgba(0,0,0,0.08)",
-  "--danger": "#c42b1c",
-  "--danger-soft": "rgba(196,43,28,0.10)",
+  "--hairline": "rgba(0,0,0,.08)",
+  "--line-strong": "rgba(0,0,0,.14)",
+  "--border": "rgba(0,0,0,.08)",
+  "--border-strong": "rgba(0,0,0,.14)",
+  "--text": "#15171A",
+  "--text-secondary": "#4A5058",
+  "--text-tertiary": "#7A8188",
+  "--accent": "#00AAFF",
+  "--accent-text": "#0055AA",
+  "--accent-hover": "#0099E6",
+  "--accent-press": "#0088CC",
+  "--accent-fg": "#04141F",
+  "--accent-soft": "rgba(0,85,170,0.10)",
+  "--accent-soft-hover": "rgba(0,85,170,0.16)",
+  "--on": "#55FFAA",
+  "--on-text": "#00AA55",
+  "--on-ink": "#0B2A1A",
+  "--danger": "#FF5500",
+  "--danger-text": "#AA0000",
+  "--danger-soft": "rgba(170,0,0,0.10)",
+  "--warn": "#FFAA00",
+  "--warn-text": "#AA5500",
   "--success": "#0f7b0f",
-  "--warn": "#8b3a00",
-  // Soft elevation — depth comes mostly from layered materials, so shadows are light.
-  "--elev-1": "0 1px 2px rgba(0,0,0,0.06)",
-  "--elev-2": "0 2px 6px rgba(0,0,0,0.08)",
-  "--elev-3": "0 8px 20px rgba(0,0,0,0.12)",
-  "--device-shadow": "0 16px 40px rgba(0,0,0,0.18)",
+  "--acrylic": "rgba(255,255,255,0.92)",
+  "--menu-bg": "#ffffff",
+  "--menu-text": "#15171A",
+  "--menu-text-secondary": "#4A5058",
+  "--menu-hover": "rgba(0,0,0,0.05)",
+  "--menu-selected": "rgba(0,85,170,0.12)",
+  "--menu-selected-text": "#0055AA",
+  "--menu-border": "rgba(0,0,0,.14)",
 };
+
+/** Where the light/dark choice is saved. */
+export const THEME_STORAGE_KEY = "pebble-studio:theme";
+
+/** The saved light/dark choice; dark unless light was saved. */
+export function storedThemeChoice(storage: Pick<Storage, "getItem"> = localStorage): "light" | "dark" {
+  return storage.getItem(THEME_STORAGE_KEY) === "light" ? "light" : "dark";
+}
 
 export function resolveTheme(mode: ThemeMode, prefersDark = false): ThemeTokens {
   if (mode === "dark") return DARK;
