@@ -128,7 +128,13 @@ export function holdButton(opts: {
       if (next <= 0) {
         setFill(0);
         mode = "idle";
+        // Say how long to hold, then settle back to the action name (also the
+        // accessible name) once the button has stayed idle.
         setLabel(hint());
+        settle = setTimeout(() => {
+          settle = undefined;
+          if (mode === "idle") setLabel(opts.label);
+        }, SETTLE_MS);
         return;
       }
       setFill(next);

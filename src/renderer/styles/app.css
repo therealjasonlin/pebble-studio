@@ -1175,6 +1175,7 @@ body {
   transition: border-color var(--t-hover) var(--ease), background var(--t-hover) var(--ease);
 }
 .lib-drop-zone.over {
+  border-style: solid;
   border-color: var(--accent);
   background: var(--accent-soft);
 }
@@ -1261,6 +1262,58 @@ body {
   transition: background-color var(--t-hover) var(--ease);
 }
 .lib-item:hover, .lib-item:focus-within { background: var(--surface-2); }
+/* A row being removed stays folded even when the list repaints mid-collapse. */
+.lib-item.lib-item--gone {
+  height: 0; min-height: 0; padding-top: 0; padding-bottom: 0; opacity: 0; overflow: hidden;
+}
+
+/* Reorder grip: shown on row hover or focus; the only place a drag starts. */
+.lib-grip.ui-icon-btn {
+  flex: none;
+  width: 24px;
+  margin: 0 -6px 0 -4px;
+  cursor: grab;
+  touch-action: none;
+  opacity: 0;
+  transition: opacity var(--t-hover) var(--ease), background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+}
+.lib-item:hover .lib-grip, .lib-item:focus-within .lib-grip, .lib-grip:focus-visible { opacity: 1; }
+.lib-grip.ui-icon-btn:active { transform: none; }
+@media (hover: none) { .lib-grip.ui-icon-btn { opacity: 1; } }
+
+/* Drag: the clone follows the pointer; a 2 px accent line with a 6 px end ring marks the gap. */
+body.lib-dragging, body.lib-dragging * { cursor: grabbing !important; user-select: none; }
+body.lib-dragging .ui-tooltip { display: none; }
+.lib-drag-ghost {
+  position: fixed;
+  z-index: 1000;
+  margin: 0;
+  list-style: none;
+  pointer-events: none;
+  background: var(--surface-2);
+  box-shadow: var(--shadow-2);
+}
+.lib-drag-ghost .lib-grip, .lib-drag-ghost .lib-actions__reveal { opacity: 1; }
+.lib-drop-line {
+  position: fixed;
+  z-index: 1001;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 1px;
+  pointer-events: none;
+}
+.lib-drop-line::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: -2px;
+  width: 6px;
+  height: 6px;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: var(--surface);
+}
 
 /* 40 px thumbnail: capture, else the app icon on the dark tile, else a neutral glyph. */
 .lib-thumb {
@@ -1338,36 +1391,26 @@ body {
 }
 .lib-loaded-count {
   margin-left: auto;
+  white-space: nowrap;
   font-size: var(--type-caption);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
-/* Clear emulator button (subtle danger). Task 16 replaces it with the hold button. */
-.lib-clear-btn {
-  flex-shrink: 0;
-  background: transparent;
-  border: 1px solid var(--danger);
-  color: var(--danger-text);
-  font: inherit;
-  font-size: var(--type-caption);
-  font-weight: 500;
-  min-height: 24px;
-  padding: 3px 10px;
-  border-radius: var(--radius-control);
-  cursor: pointer;
-  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+/* Footer: hold-to-clear set apart at the right, "Your library is kept" under it. */
+.lib-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  padding-top: 4px;
 }
-.lib-loaded-count:empty + .lib-clear-btn { margin-left: auto; }
-.lib-clear-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-}
-.lib-clear-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
+.lib-footer__note {
+  font-size: 12px;
+  color: var(--text-tertiary);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lib-item, .lib-actions__reveal, .lib-clear-btn { transition: none; }
+  .lib-item, .lib-actions__reveal, .lib-grip.ui-icon-btn, .lib-drop-zone { transition: none; }
 }
 
 /* ── Capture bar ─────────────────────────────────────────────────────────── */

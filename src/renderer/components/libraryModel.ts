@@ -1,20 +1,24 @@
 // Pure library model for the App Library panel: grouping, the filter, the meta line
 // and the group-local to library-index mapping used by reorder. No DOM here.
 import type { LibraryEntry, PlatformId } from "../../shared/types.js";
-import { frameModel } from "../chrome/frames.js";
+import { FRAME_PLATFORMS, frameModel } from "../chrome/frames.js";
 
 export type LibFilter = "all" | "face" | "app";
 export const FILTER_KEY = "pebble-studio:lib-filter";
 
 const FILTERS: readonly LibFilter[] = ["all", "face", "app"];
-const PLATFORM_IDS: readonly PlatformId[] = ["aplite", "basalt", "chalk", "diorite", "emery", "flint", "gabbro"];
-const ROUND = new Set<string>(PLATFORM_IDS.filter((p) => frameModel(p).round));
+const ROUND = new Set<string>(FRAME_PLATFORMS.filter((p) => frameModel(p).round));
 
 /** The saved filter, or "all" when nothing (or something unknown) is saved. */
 export function loadFilter(storage: Pick<Storage, "getItem">): LibFilter {
   let v: string | null = null;
   try { v = storage.getItem(FILTER_KEY); } catch { /* storage unavailable */ }
   return (FILTERS as readonly string[]).includes(v ?? "") ? (v as LibFilter) : "all";
+}
+
+/** The first line of an error's message, trimmed ("" when there is none). */
+export function firstLine(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).split("\n")[0].trim();
 }
 
 /** Extract the filename from an absolute path (works on both / and \ separators). */
