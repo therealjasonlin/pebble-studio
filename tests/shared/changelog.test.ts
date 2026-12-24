@@ -20,4 +20,15 @@ describe("CHANGELOG", () => {
     const v = CHANGELOG.map((e) => e.version);
     expect(new Set(v).size).toBe(v.length);
   });
+  it("3.2.0 lists the backlight and wake-screen behaviour changes", () => {
+    const c = CHANGELOG.find((e) => e.version === "3.2.0")!.changes;
+    expect(c).toContain("Backlight in the toolbar is now an on/off toggle that keeps the screen lit");
+    expect(c).toContain("The Capture tab's one-time light is now called Wake screen");
+    expect(c).toContain("The Backlight button setting was removed");
+  });
+  it("3.1.0 no longer names the retired reinstall glyph", () => {
+    const c = CHANGELOG.find((e) => e.version === "3.1.0")!.changes.join("\n");
+    expect(c).toContain("New Reinstall button next to each app");
+    expect(c).not.toContain("\u27F3");
+  });
 });
