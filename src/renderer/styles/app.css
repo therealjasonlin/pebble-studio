@@ -1704,3 +1704,65 @@ body {
   background: var(--danger-soft);
   border-color: var(--danger);
 }
+
+/* ---- UI components (v3.2) ---- */
+.ui-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 32px; padding: 0 14px; border-radius: var(--r-md);
+  font-family: inherit; font-size: 13px; font-weight: 600; line-height: 1;
+  background: var(--control); color: var(--text); border: 1px solid var(--border-strong);
+  cursor: pointer; user-select: none; white-space: nowrap;
+  transition: background-color var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease), transform var(--t-press) var(--ease);
+}
+.ui-btn:hover:not(:disabled) { background: var(--surface-2); }
+.ui-btn:active:not(:disabled) { transform: scale(.97); }
+.ui-btn svg { width: 16px; height: 16px; flex: none; }
+.ui-btn--primary { background: var(--text); color: var(--bg); border-color: transparent; }
+.ui-btn--primary:hover:not(:disabled) { background: var(--text); }
+.ui-btn--quiet { background: transparent; border-color: transparent; color: var(--text-secondary); }
+.ui-btn--quiet:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.ui-btn--danger { color: var(--danger-text); }
+.ui-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.ui-btn.is-working { color: var(--text-secondary); cursor: progress; }
+.ui-btn.is-done, .ui-btn.is-done:hover { background: var(--on); color: var(--on-ink); border-color: transparent; }
+.ui-btn.is-error, .ui-btn.is-error:hover { color: var(--danger-text); border-color: var(--danger); }
+.ui-btn__spinner {
+  width: 12px; height: 12px; flex: none; border-radius: 50%;
+  border: 2px solid currentColor; border-right-color: transparent;
+  animation: ui-spin 700ms linear infinite;
+}
+@keyframes ui-spin { to { transform: rotate(360deg); } }
+
+.ui-icon-btn {
+  width: 32px; height: 32px; display: inline-grid; place-items: center; padding: 0;
+  border: 0; border-radius: var(--r-md); background: none; color: var(--text-tertiary); cursor: pointer;
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease), transform var(--t-press) var(--ease);
+}
+.ui-icon-btn:hover { background: var(--surface-2); color: var(--text); }
+.ui-icon-btn:active { transform: scale(.94); }
+.ui-icon-btn svg { width: 16px; height: 16px; }
+.ui-icon-btn--danger:hover { color: var(--danger-text); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+
+.ui-tooltip {
+  position: fixed; z-index: 1000; display: flex; gap: 8px; align-items: center; white-space: nowrap;
+  background: var(--menu-bg); color: var(--text); font-size: 12px; padding: 5px 8px;
+  border-radius: var(--r-sm); box-shadow: var(--shadow-1); pointer-events: none;
+  animation: ui-tip-in 100ms var(--ease);
+}
+.ui-tooltip kbd {
+  font-family: inherit; font-size: 12px; font-weight: 600; padding: 1px 5px; border-radius: 4px;
+  background: var(--menu-hover); color: var(--text-secondary);
+}
+@keyframes ui-tip-in { from { opacity: 0; } }
+
+.ui-status { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); }
+.ui-status__dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--text-tertiary); }
+.ui-status[data-status="running"] .ui-status__dot { background: var(--on); }
+.ui-status[data-status="starting"] .ui-status__dot { background: var(--warn); }
+.ui-status[data-status="stopped"] .ui-status__dot { background: var(--text-tertiary); }
+.ui-status[data-status="error"] .ui-status__dot { background: var(--danger); }
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-btn, .ui-icon-btn, .ui-tooltip { transition: none; animation: none; }
+  .ui-btn__spinner { animation-duration: 1.6s; }
+}
