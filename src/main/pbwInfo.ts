@@ -167,8 +167,15 @@ export async function readPbwInfo(file: string, platform?: PlatformId): Promise<
   return info;
 }
 
+/** Uncached .pbw reads run at most this many at a time (a big library lists without a read storm). */
+export const PBW_READ_CONCURRENCY = 4;
+
 export class PbwInfoCache {
   private cache = new Map<string, PbwInfo>();
+  /** Files that failed to read, by path + mtime + size: an unchanged bad file is not read again. */
+  private failed = new Map<string, unknown>();
+  private active = 0;
+  private waiting: (() => void)[] = [];
   constructor(private read: typeof readPbwInfo = readPbwInfo) {}
 
   async get(file: string, platform?: PlatformId): Promise<PbwInfo> {
@@ -178,11 +185,36 @@ export class PbwInfoCache {
     } catch {
       throw new PbwReadError("cannot read file");
     }
-    const key = `${file}\0${st.mtimeMs}\0${st.size}\0${platform ?? ""}`;
+    const fileKey = `${file}\0${st.mtimeMs}\0${st.size}`;
+    if (this.failed.has(fileKey)) throw this.failed.get(fileKey);
+    const key = `${fileKey}\0${platform ?? ""}`;
     const hit = this.cache.get(key);
     if (hit) return hit;
-    const info = await this.read(file, platform);
-    this.cache.set(key, info);
-    return info;
+    await this.acquire();
+    try {
+      const info = await this.read(file, platform);
+      this.cache.set(key, info);
+      return info;
+    } catch (e) {
+      this.failed.set(fileKey, e);
+      throw e;
+    } finally {
+      this.release();
+    }
+  }
+
+  private acquire(): Promise<void> {
+    if (this.active < PBW_READ_CONCURRENCY) {
+      this.active++;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => this.waiting.push(resolve));
+  }
+
+  /** Hands the slot straight to the next waiter, or frees it. */
+  private release(): void {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.active--;
   }
 }

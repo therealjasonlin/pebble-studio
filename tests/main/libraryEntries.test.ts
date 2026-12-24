@@ -1,6 +1,9 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { listEntries } from "../../src/main/libraryEntries.js";
-import type { PbwInfoCache } from "../../src/main/pbwInfo.js";
+import { PbwInfoCache, PbwReadError, PBW_READ_CONCURRENCY } from "../../src/main/pbwInfo.js";
 import type { ThumbStore } from "../../src/main/thumbs.js";
 import type { PbwInfo } from "../../src/shared/types.js";
 
@@ -39,5 +42,58 @@ describe("listEntries", () => {
     const cache = { get: vi.fn().mockResolvedValue(info) } as unknown as PbwInfoCache;
     const out = await listEntries(["a"], cache, thumbs());
     expect("thumb" in out[0]).toBe(false);
+  });
+});
+
+describe("listEntries with the real PbwInfoCache", () => {
+  let dir: string;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "libentries-")); });
+  afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+  const file = (name: string, body = "x"): string => {
+    const f = path.join(dir, name);
+    fs.writeFileSync(f, body);
+    return f;
+  };
+
+  it("a second list with an unchanged bad file does not read it again", async () => {
+    const bad = file("bad.pbw");
+    const read = vi.fn().mockRejectedValue(new PbwReadError("not a zip file"));
+    const cache = new PbwInfoCache(read);
+    const first = await listEntries([bad], cache, thumbs(), "basalt");
+    expect(first[0].error).toBe("Can't read this file");
+    const second = await listEntries([bad], cache, thumbs(), "emery");
+    expect(second[0].error).toBe("Can't read this file");
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-reads a bad file once it changes on disk", async () => {
+    const bad = file("bad.pbw");
+    const read = vi.fn().mockRejectedValueOnce(new PbwReadError("not a zip file")).mockResolvedValue(info);
+    const cache = new PbwInfoCache(read);
+    await listEntries([bad], cache, thumbs());
+    fs.writeFileSync(bad, "fixed and longer");
+    const t = new Date(Date.now() + 5000);
+    fs.utimesSync(bad, t, t);
+    const out = await listEntries([bad], cache, thumbs());
+    expect(out[0].info).toEqual(info);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads at most 4 uncached files at a time", async () => {
+    expect(PBW_READ_CONCURRENCY).toBe(4);
+    const paths = Array.from({ length: 10 }, (_, i) => file(`a${i}.pbw`));
+    let active = 0;
+    let peak = 0;
+    const read = vi.fn().mockImplementation(async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+      return info;
+    });
+    const out = await listEntries(paths, new PbwInfoCache(read), thumbs());
+    expect(out.every((e) => e.info)).toBe(true);
+    expect(read).toHaveBeenCalledTimes(10);
+    expect(peak).toBe(4);
   });
 });
