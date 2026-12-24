@@ -4,6 +4,7 @@
 #
 # Produces a self-contained, RELOCATABLE CPython (python-build-standalone) with
 # pebble-tool 5.5.1 + pypkjs 3.1.0 (quickjs-ng; no stpyv8) + pyreadline3 installed
+# from the hash lock scripts\pebble-py-requirements.txt,
 # and the native-Windows POSIX-ism patches applied
 # (scripts\apply-pebble-tool-patches.py). pypkjs has no Windows wheel, so it is
 # built from its sdist with MSVC Build Tools 2022 (vcvars64) to get the
@@ -101,12 +102,22 @@ Set-Content -Encoding ascii -Path $vcCmd -Value "@call `"$vcvars`" >nul`r`n@set"
 }
 if (-not (Get-Command cl.exe -EA SilentlyContinue)) { throw "cl.exe is not on PATH after vcvars64.bat" }
 
-Write-Host "Installing pebble-tool 5.5.1 + pypkjs 3.1.0 (sdist, MSVC) + pyreadline3 ..." -ForegroundColor Cyan
-# sourcemap is pinned because its newest release (0.3.0) is an sdist whose build
-# backend needs Python 3.14; pebble-tool only asks for >=0.2.0.
-& $pyexe -I -m pip install --no-warn-script-location --no-binary pypkjs `
-  pebble-tool==5.5.1 pypkjs==3.1.0 libpebble2==0.0.38 quickjs-ng==0.18.0.2 pyreadline3==3.4.1 `
-  sourcemap==0.2.1
+# Every package comes from the hash-locked scripts\pebble-py-requirements.txt
+# (exact versions + SHA-256; no resolver, no unhashed downloads). The sdists
+# (pypkjs, cobs, PyQRCode) build with --no-build-isolation, so their build
+# backend is the hashed setuptools + wheel from the same lock, installed first.
+$lock = Join-Path $PSScriptRoot "pebble-py-requirements.txt"
+$backendLock = Join-Path $work "pebble-py-build-backend.txt"
+$backendLines = @(Get-Content $lock | Where-Object { $_ -match '^(setuptools|wheel)==' })
+if ($backendLines.Count -ne 2) { throw "lock must have exactly one setuptools and one wheel line (found $($backendLines.Count))" }
+Set-Content -Encoding ascii -Path $backendLock -Value $backendLines
+Write-Host "Installing the hashed build backend (setuptools, wheel) ..." -ForegroundColor Cyan
+& $pyexe -I -m pip install --no-warn-script-location --no-cache-dir --require-hashes --no-deps -r $backendLock
+if ($LASTEXITCODE -ne 0) { throw "pip install of the build backend failed" }
+
+Write-Host "Installing pebble-tool 5.5.1 + pypkjs 3.1.0 (sdist, MSVC) from the hash lock ..." -ForegroundColor Cyan
+& $pyexe -I -m pip install --no-warn-script-location --no-cache-dir --require-hashes --no-deps `
+  --no-binary pypkjs --no-build-isolation -r $lock
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 
 # pypkjs runs without _speex (watch-microphone audio is then undecoded), so report
@@ -131,7 +142,10 @@ foreach ($helper in @("pebble_studio_sim.py", "pebble_studio_clearcache.py", "si
     Copy-Item -Force $src (Join-Path $newSp $helper)
     Write-Host "Carried over $helper" -ForegroundColor Cyan
   } elseif ($helper -ne "sitecustomize.py") {
-    Write-Host "WARNING: $helper not found in $oldSp (restore it with git checkout -- $OutDir)" -ForegroundColor Yellow
+    Write-Host ("WARNING: $helper not found in $oldSp. Restore the tracked helpers with: git checkout -- " +
+      "vendor/pebble-py/Lib/site-packages/pebble_studio_sim.py " +
+      "vendor/pebble-py/Lib/site-packages/pebble_studio_clearcache.py " +
+      "vendor/pebble-py/Lib/site-packages/sitecustomize.py") -ForegroundColor Yellow
   }
 }
 
