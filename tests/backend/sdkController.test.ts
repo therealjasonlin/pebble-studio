@@ -1,7 +1,12 @@
 import { describe, it, expect } from "vitest";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { win32 as winPath } from "node:path";
 import {
   locateSdkCore,
+  importSdkCore,
   looksLikeArchive,
   applyFullLauncherFirmware,
   revertFullLauncherFirmware,
@@ -480,5 +485,25 @@ describe("invalidateVersionSnapshots", () => {
     const fs = fakeSnapFs({ [winPath.join(ROOT, "..")]: ["x"] }, [winPath.join(ROOT, "..", "x", ".snapshot")]);
     await invalidateVersionSnapshots(fs, ROOT, "..");
     expect(fs.removed).toEqual([]);
+  });
+});
+
+describe("importSdkCore (import without activating)", () => {
+  it("imports a folder into SDKs\\<ver>, stamps .complete, and never writes .active-sdk", async () => {
+    const root = await mkdtemp(join(tmpdir(), "impcore-"));
+    try {
+      const src = join(root, "src", "sdk-core");
+      await mkdir(src, { recursive: true });
+      await writeFile(join(src, "manifest.json"), sdkCoreManifest("4.33.1"));
+      const ctx = { packaged: false, resourcesPath: root, repoRoot: root, userDataDir: join(root, "ud") };
+      const v = await importSdkCore(ctx, join(root, "src"), { run: async () => ({ code: 1, stdout: "", stderr: "" }) });
+      expect(v).toBe("4.33.1");
+      const sdkRoot = join(root, "ud", "pebble-data", "pebble-sdk");
+      expect(existsSync(join(sdkRoot, "SDKs", "4.33.1", "sdk-core", "manifest.json"))).toBe(true);
+      expect(existsSync(join(sdkRoot, "SDKs", "4.33.1", "sdk-core", ".complete"))).toBe(true);
+      expect(existsSync(join(sdkRoot, ".active-sdk"))).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

@@ -445,16 +445,15 @@ async function removeCustomVersionTree(persistSdkRoot: string, version: string):
 }
 
 /**
- * Install an uploaded SDK from `pickedPath` (an archive file or an extracted
- * folder) as the active "Replace & persist" SDK. Returns the installed version.
- * Throws a short, user-facing message when the upload doesn't contain a Pebble
- * SDK or a step fails (callers surface `err.message`).
+ * Steps 1-4 of an SDK install: extract (archive) / locate / copy / validate the
+ * SDK at `pickedPath` into `SDKs\<ver>\sdk-core` and stamp `.complete`. Never
+ * activates it (no `.active-sdk` write). Returns the imported version.
  */
-export async function installCustomSdk(
+export async function importSdkCore(
   ctx: WinRuntimeCtx,
   pickedPath: string,
   deps: InstallSdkDeps,
-): Promise<SdkInfo> {
+): Promise<string> {
   const log = deps.onProgress ?? (() => {});
   const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
   const tmpDir = winPath.join(persistSdkRoot, ".upload-tmp");
@@ -525,17 +524,33 @@ export async function installCustomSdk(
     // finished install and never re-copies the (non-existent) bundle over it.
     await writeFile(winPath.join(target, SDK_COMPLETE_MARKER), version);
 
-    // 5. Write the override marker so provisioning prefers this SDK from now on.
-    await writeFile(winPath.join(persistSdkRoot, ACTIVE_SDK_MARKER), version);
-
-    // 6. Drop any QEMU snapshot bundles for this version: they may hold a
-    //    restore image of DIFFERENT firmware bytes under the same {fwRev, sdkVer,
-    //    exeStamp} key, and an instant-launch restore would boot the old
-    //    firmware, bypassing this upload entirely. Best-effort.
+    // Drop any QEMU snapshot bundles for this version: they may hold a restore
+    // image of DIFFERENT firmware bytes under the same key, and an instant-launch
+    // restore would boot the old firmware. Best-effort.
     await invalidateVersionSnapshots(realProvisionFs(), persistSdkRoot, version).catch(() => {});
+    return version;
   } finally {
     await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+/**
+ * Install an uploaded SDK from `pickedPath` (an archive file or an extracted
+ * folder) as the active "Replace & persist" SDK. Returns the installed version.
+ * Throws a short, user-facing message when the upload doesn't contain a Pebble
+ * SDK or a step fails (callers surface `err.message`).
+ */
+export async function installCustomSdk(
+  ctx: WinRuntimeCtx,
+  pickedPath: string,
+  deps: InstallSdkDeps,
+): Promise<SdkInfo> {
+  const log = deps.onProgress ?? (() => {});
+  const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
+  const version = await importSdkCore(ctx, pickedPath, deps);
+
+  // 5. Write the override marker so provisioning prefers this SDK from now on.
+  await writeFile(winPath.join(persistSdkRoot, ACTIVE_SDK_MARKER), version);
 
   // 6. Re-provision (seeds keymaps, points `current` at the new version). The
   //    override marker is written above because provisioning reads it to pick the
