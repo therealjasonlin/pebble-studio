@@ -541,8 +541,10 @@ export class CaptureBar {
       this.setStatus("");
       this.encodeTimer = setTimeout(() => {
         this.encodeTimer = null;
-        try { gif.abort(); } catch { /* already dead */ }
+        // Fail with the timeout reason FIRST: gif.abort() fires "abort"
+        // synchronously, and that handler is then a no-op for this encoder.
         this.encodeFailed(gif, "GIF encoding took too long and was stopped.");
+        try { gif.abort(); } catch { /* already dead */ }
       }, GIF_ENCODE_TIMEOUT_MS);
       try {
         gif.render();

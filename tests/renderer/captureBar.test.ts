@@ -6,7 +6,7 @@ vi.mock("gif.js", () => ({
   default: class {
     handlers: Record<string, (a?: unknown) => void> = {};
     rendered = false;
-    abort = vi.fn();
+    abort = vi.fn(() => this.handlers.abort?.()); // gif.js fires "abort" synchronously
     constructor() { gifs.push(this); }
     on(ev: string, cb: (a?: unknown) => void): void { this.handlers[ev] = cb; }
     addFrame(): void {}
@@ -136,6 +136,7 @@ describe("CaptureBar", () => {
     vi.advanceTimersByTime(1_000);
     expect(recBtn(bar).classList.contains("is-error")).toBe(true);
     expect(gifs[0].abort).toHaveBeenCalled();
+    expect(bar.el.querySelector(".capture-status")!.textContent).toBe("GIF encoding took too long and was stopped.");
     // A late "finished" from the abandoned encoder is ignored.
     gifs[0].handlers.finished?.({ arrayBuffer: async () => new ArrayBuffer(4) });
     await flush(20);

@@ -60,3 +60,9 @@ describe("app.css shell fixes", () => {
     expect(css).not.toMatch(/var\(--line\)/);
   });
 });
+
+describe("app.css help tips", () => {
+  it("the bubble wraps even inside a no-wrap label tail", () => {
+    expect(rule(".help-tip__bubble")).toMatch(/white-space: normal;/);
+  });
+});
