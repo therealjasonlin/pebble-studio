@@ -458,8 +458,8 @@ export class EmulatorView {
         <div class="emu-diag-body" id="emu-diag-body" hidden>
           <pre class="emu-diag-log" id="emu-diag-log"></pre>
           <div class="emu-diag-actions">
-            <button class="emu-diag-btn" id="emu-diag-copy" type="button">Copy log</button>
-            <button class="emu-diag-btn" id="emu-diag-clear" type="button">Clear</button>
+            <button class="ui-btn ui-btn--quiet emu-diag-btn" id="emu-diag-copy" type="button">Copy log</button>
+            <button class="ui-btn ui-btn--quiet emu-diag-btn" id="emu-diag-clear" type="button">Clear</button>
           </div>
         </div>
       </div>
@@ -471,7 +471,7 @@ export class EmulatorView {
         <div class="emu-diag-body" id="emu-logs-body" hidden>
           <pre class="emu-diag-log" id="emu-logs-log"></pre>
           <div class="emu-diag-actions">
-            <button class="emu-diag-btn" id="emu-logs-copy" type="button">Copy log</button>
+            <button class="ui-btn ui-btn--quiet emu-diag-btn" id="emu-logs-copy" type="button">Copy log</button>
           </div>
         </div>
       </div>

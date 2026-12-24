@@ -1,11 +1,14 @@
 /* ============================================================================
-   Pebble Studio — Windows 11 Fluent Design system
+   Pebble Studio design system (v3.2)
    ----------------------------------------------------------------------------
-   4px spacing grid · 8px window/card radius · 4px control radius · opaque Mica
-   backdrop · Acrylic (blur) only on transient surfaces · hairline strokes with
-   a marginally darker bottom edge · accent used sparingly for primary/selection.
-   Type ramp: Caption 12 / Body 14 / Body Strong 14·600 / Subtitle 20·600 /
-   Title 28·600. Color + elevation tokens live in theme.ts.
+   Solid, opaque surfaces with hairline strokes; no blur, no glow. Corners are
+   6 / 8 / 12 px (--r-sm, --r-md, --r-lg). The accent marks focus, selection and
+   the primary action only; text that needs the accent hue uses --accent-text.
+   Type is Segoe UI Variable at 12, 13, 14, 18 and 24 px, sentence case, with
+   tabular numbers for times, counts and versions. Motion uses one ease and
+   four durations (press, hover, enter, exit); nothing moves on its own except
+   progress, and reduced motion makes everything instant. Colour tokens for
+   both themes live in theme.ts.
    ========================================================================== */
 
 :root {
@@ -68,6 +71,9 @@
 }
 
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* The hidden attribute always hides, even when a component rule sets display. */
+[hidden] { display: none !important; }
 
 /* Scrollbars, app-wide (every scrolling element: the stage at 2x/3x, the
    inspector, the library, settings, logs, menus): 8 px, a transparent track and
@@ -148,30 +154,14 @@ body {
   flex-direction: column;
 }
 
-/* D (v0.0.6): one-shot entrance — the three workspace columns fade/slide in with
-   a small stagger on first paint so the UI never looks frozen. `app-enter` is
-   added in main.ts and removed on animationend. A trailing shell animation
-   drives that `animationend` so it fires after the last column settles. */
-.app-shell.app-enter .nav-rail-host,
-.app-shell.app-enter .stage-col,
-.app-shell.app-enter .inspector {
-  animation: app-enter-col 320ms var(--ease) both;
-}
-.app-shell.app-enter .nav-rail-host { animation-delay: 40ms; }
-.app-shell.app-enter .stage-col     { animation-delay: 100ms; }
-.app-shell.app-enter .inspector     { animation-delay: 160ms; }
-.app-shell.app-enter { animation: app-enter-shell 1ms linear 480ms both; }
-@keyframes app-enter-col {
-  from { opacity: 0; transform: translateY(10px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-@keyframes app-enter-shell { to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  /* Honor reduced-motion: no transform/fade, but the shell still settles so the
-     `app-enter` class is dropped (its animationend still fires). */
-  .app-shell.app-enter .nav-rail-host,
-  .app-shell.app-enter .stage-col,
-  .app-shell.app-enter .inspector { animation: none; }
+/* First paint: the whole shell fades in once, opacity only (no movement, no
+   stagger). `app-enter` is added in main.ts and dropped on its animationend.
+   Reduced motion makes it instant through the global 0 ms rule above, which
+   still fires animationend so the class is dropped. */
+.app-shell.app-enter { animation: app-enter 160ms var(--ease) both; }
+@keyframes app-enter {
+  from { opacity: 0; }
+  to   { opacity: 1; }
 }
 
 /* ── Command bar ─────────────────────────────────────────────────────────── */
@@ -714,16 +704,14 @@ body {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 55%, transparent);
 }
 
-/* J (v0.0.6, collapsible since v0.0.13): diagnostics panel — a small mono read-out
+/* J (v0.0.6, collapsible since v0.0.13): diagnostics panel — a small read-out
    (FPS + a persistent, timestamped session log) shown below the zoom row only when
    diagnostic mode is on. Collapsed by default: a one-line summary header toggles the
    full session log, which persists across emulator launch/crash so a "loads then
    crashes" event can be read and copied after the fact. */
 .emu-diag {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-size: var(--type-caption);
   color: var(--text-tertiary);
-  letter-spacing: 0.2px;
   text-align: start;
 }
 .emu-diag[hidden] { display: none; }
@@ -757,7 +745,9 @@ body {
    the layout. */
 .emu-diag-log {
   margin: 0;
-  font: inherit;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: var(--type-caption);
+  letter-spacing: 0.2px;
   color: var(--text-tertiary);
   white-space: pre-wrap;
   word-break: break-word;
@@ -767,26 +757,14 @@ body {
   padding: 6px 8px;
   background: var(--control, rgba(127, 127, 127, 0.06));
   border: 1px solid var(--border, rgba(127, 127, 127, 0.18));
-  border-radius: 4px;
+  border-radius: var(--r-sm);
 }
 
+/* Copy log / Clear are ui-btn ui-btn--quiet (the shared button styles). */
 .emu-diag-actions {
   display: flex;
   gap: 8px;
   margin-top: 6px;
-}
-.emu-diag-btn {
-  font: inherit;
-  cursor: pointer;
-  padding: 2px 10px;
-  border-radius: 4px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
-  background: var(--control, rgba(127, 127, 127, 0.08));
-  color: var(--text-secondary);
-}
-.emu-diag-btn:hover {
-  background: var(--control-hover, rgba(127, 127, 127, 0.16));
-  color: var(--text);
 }
 
 .emu-logs { margin-top: 4px; }
@@ -794,7 +772,6 @@ body {
 .emu-status {
   font-size: var(--type-caption);
   color: var(--text-tertiary);
-  min-height: 1em;
   text-align: center;
 }
 
@@ -805,8 +782,10 @@ body {
   justify-content: center;
   align-items: center;
   gap: 8px;
-  min-height: 1em;
 }
+/* Collapse the row, and its gap in the stage column, when there is no status
+   text and the time badge is hidden. */
+.emu-status-row:has(> .emu-status:empty):not(:has(> .emu-time-badge:not([hidden]))) { display: none; }
 
 /* ── Inspector column (swappable pane) ───────────────────────────────────── */
 .inspector {
@@ -1326,7 +1305,7 @@ body.lib-dragging .ui-tooltip { display: none; }
 .lib-item:focus-within .lib-actions__reveal,
 .lib-actions__reveal:has([aria-busy="true"]) { opacity: 1; }
 .lib-reinstall[aria-busy="true"]:disabled { opacity: 1; }
-.lib-reinstall .ui-btn__spinner { color: var(--accent); }
+.lib-reinstall .ui-btn__spinner { color: var(--accent-text); }
 @media (hover: none) { .lib-actions__reveal { opacity: 1; } }
 
 /* Header row: filter, on-watch count, Clear */
@@ -1610,7 +1589,7 @@ body.lib-dragging .ui-tooltip { display: none; }
 .toast.is-leaving { opacity: 0; transform: translateY(6px); transition: opacity var(--t-exit) var(--ease), transform var(--t-exit) var(--ease); }
 .toast__act {
   margin-left: auto; height: 28px; padding: 0 10px; border-radius: var(--r-sm); border: 0;
-  background: none; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer;
+  background: none; color: var(--accent-text); font: inherit; font-weight: 600; cursor: pointer;
   transition: background-color var(--t-hover) var(--ease);
 }
 .toast__act:hover { background: var(--surface); }
@@ -1636,7 +1615,7 @@ body.lib-dragging .ui-tooltip { display: none; }
 .ui-hold__label { position: relative; display: inline-flex; align-items: center; gap: 6px; }
 .ui-hold__label svg { width: 14px; height: 14px; }
 .ui-hold.is-armed { color: var(--text); }
-.ui-hold.is-done { border-color: var(--on); color: var(--on); }
+.ui-hold.is-done { background: var(--on); border-color: transparent; color: var(--on-ink); }
 .ui-hold.is-error { background: color-mix(in srgb, var(--danger) 16%, transparent); border-color: var(--danger); color: var(--danger-text); }
 
 /* progress button */

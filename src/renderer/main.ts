@@ -289,19 +289,19 @@ const navRail = new NavRail(
 document.getElementById("nav-rail-host")!.appendChild(navRail.el);
 showPane(navRail.value);
 
-// D (v0.0.6): one-shot entrance treatment — the nav rail, stage, and inspector
-// fade/slide in with a small stagger on first paint so the UI never looks frozen.
-// The `app-enter` class drives staggered CSS keyframes (per-column delays);
-// `prefers-reduced-motion` keeps everything instant (see app.css). The class is
-// dropped once the animation finishes so it stays a first-paint-only effect.
+// First paint: the `app-enter` class gives the shell one plain opacity fade
+// (see app.css); `prefers-reduced-motion` makes it instant. The class is dropped
+// when the shell's own animation ends (not a child's bubbling animationend), so
+// it stays a first-paint-only effect.
 const shell = document.querySelector<HTMLElement>(".app-shell");
 if (shell) {
   shell.classList.add("app-enter");
-  shell.addEventListener(
-    "animationend",
-    () => shell.classList.remove("app-enter"),
-    { once: true },
-  );
+  const done = (e: AnimationEvent): void => {
+    if (e.target !== shell) return;
+    shell.classList.remove("app-enter");
+    shell.removeEventListener("animationend", done);
+  };
+  shell.addEventListener("animationend", done);
 }
 
 async function init(): Promise<void> {
