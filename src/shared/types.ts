@@ -18,3 +18,13 @@ export type ButtonAction = "press" | "hold" | "release";
 export interface UpscaleOptions {
   factor: 1 | 2 | 4 | 8;
 }
+
+export interface PbwInfo {
+  uuid: string;
+  name: string;
+  version: string;
+  kind: "face" | "app";
+  platforms: string[];
+  configurable: boolean;
+  icon?: string;
+}
