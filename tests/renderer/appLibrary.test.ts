@@ -66,7 +66,7 @@ afterEach(() => {
 });
 
 describe("AppLibrary rows", () => {
-  it("each row has Settings, Reinstall, Remove by aria-label, Remove last", async () => {
+  it("each row has Reorder, Settings, Reinstall, Remove by aria-label, Remove last", async () => {
     studio.libList.mockResolvedValue([EA, EB, EC]);
     const lib = mount();
     await lib.refresh();
@@ -74,9 +74,9 @@ describe("AppLibrary rows", () => {
     expect(rows).toHaveLength(3);
     const labels = (r: Element) => Array.from(r.querySelectorAll("button")).map((b) => b.getAttribute("aria-label"));
     const byPath = (p: string) => rows.find((r) => (r as HTMLElement).dataset.path === p)!;
-    expect(labels(byPath(A))).toEqual(["Settings for a", "Reinstall a from disk", "Remove a"]);
-    expect(labels(byPath(B))).toEqual(["Reinstall b from disk", "Remove b"]);
-    expect(labels(byPath(C))).toEqual(["Settings for c.pbw", "Reinstall c.pbw from disk", "Remove c.pbw"]);
+    expect(labels(byPath(A))).toEqual(["Reorder a", "Settings for a", "Reinstall a from disk", "Remove a"]);
+    expect(labels(byPath(B))).toEqual(["Reorder b", "Reinstall b from disk", "Remove b"]);
+    expect(labels(byPath(C))).toEqual(["Reorder c.pbw", "Settings for c.pbw", "Reinstall c.pbw from disk", "Remove c.pbw"]);
     // No glyph text left on any button.
     for (const b of lib.el.querySelectorAll(".lib-item button")) expect(b.textContent).toBe("");
   });
@@ -354,3 +354,407 @@ describe("AppLibrary filter", () => {
     expect(Array.from(lib2.el.querySelectorAll<HTMLElement>(".lib-item")).map((r) => r.dataset.path)).toEqual([A]);
   });
 });
+
+// ── Task 16: drag and keyboard reorder, drop zone, hold to clear ────────────────
+const face = (id: string): LibraryEntry => ({ path: id, info: { ...INFO, uuid: `u-${id}`, name: id, kind: "face" } });
+const app = (id: string): LibraryEntry => ({ path: id, info: { ...INFO, uuid: `u-${id}`, name: id, kind: "app" } });
+const grip = (lib: AppLibrary, path: string) => row(lib, path)!.querySelector<HTMLButtonElement>(".lib-grip")!;
+const altKey = (key: string) => new KeyboardEvent("keydown", { key, altKey: true, bubbles: true, cancelable: true });
+const pointer = (type: string, clientY: number, clientX = 10) =>
+  new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX, clientY });
+
+/** Lay rows out 40 px apart, 300 px wide, in DOM order within each group. */
+function stubRowRects(lib: AppLibrary): void {
+  for (const list of lib.el.querySelectorAll(".lib-list")) {
+    Array.from(list.querySelectorAll<HTMLElement>(".lib-item")).forEach((r, i) => {
+      r.getBoundingClientRect = () =>
+        ({ top: i * 40, bottom: i * 40 + 40, left: 0, right: 300, width: 300, height: 40, x: 0, y: i * 40, toJSON: () => ({}) }) as DOMRect;
+    });
+  }
+}
+
+describe("AppLibrary keyboard reorder", () => {
+  it("Alt+Down on a handle moves the row one place within its group", async () => {
+    const order = [face("f1"), app("a1"), face("f2")];
+    studio.libList.mockResolvedValue(order);
+    studio.libMove.mockResolvedValue([order[1], order[2], order[0]]);
+    const lib = mount();
+    await lib.refresh();
+    grip(lib, "f1").focus();
+    grip(lib, "f1").dispatchEvent(altKey("ArrowDown"));
+    await settle();
+    expect(studio.libMove).toHaveBeenCalledWith("f1", 2);
+    expect(document.activeElement).toBe(grip(lib, "f1"));
+    // The app between the faces did not move.
+    const faces = lib.el.querySelector('.lib-group[data-kind="face"]')!;
+    expect(Array.from(faces.querySelectorAll<HTMLElement>(".lib-item")).map((r) => r.dataset.path)).toEqual(["f2", "f1"]);
+  });
+
+  it("Alt+Up on the first row of a group does nothing", async () => {
+    studio.libList.mockResolvedValue([app("a1"), face("f1"), face("f2")]);
+    const lib = mount();
+    await lib.refresh();
+    grip(lib, "f1").dispatchEvent(altKey("ArrowUp"));
+    await settle();
+    expect(studio.libMove).not.toHaveBeenCalled();
+  });
+
+  it("the handle is labelled and only the handle starts a drag", async () => {
+    studio.libList.mockResolvedValue([face("f1"), face("f2")]);
+    const lib = mount();
+    await lib.refresh();
+    expect(grip(lib, "f1").getAttribute("aria-label")).toBe("Reorder f1");
+    stubRowRects(lib);
+    btn(lib, "Remove f2").dispatchEvent(pointer("pointerdown", 60));
+    window.dispatchEvent(pointer("pointermove", 0));
+    window.dispatchEvent(pointer("pointerup", 0));
+    await settle();
+    expect(studio.libMove).not.toHaveBeenCalled();
+    expect(document.querySelector(".lib-drag-ghost")).toBeNull();
+  });
+});
+
+describe("AppLibrary pointer drag", () => {
+  it("a pointer drag drops between rows and persists", async () => {
+    const order = [face("f1"), face("f2"), face("f3")];
+    studio.libList.mockResolvedValue(order);
+    studio.libMove.mockResolvedValue([order[2], order[0], order[1]]);
+    const lib = mount();
+    await lib.refresh();
+    stubRowRects(lib);
+    grip(lib, "f3").dispatchEvent(pointer("pointerdown", 100));
+    window.dispatchEvent(pointer("pointermove", 0));
+    expect(row(lib, "f3")!.style.opacity).toBe("0.4");
+    expect(document.querySelector(".lib-drag-ghost")).not.toBeNull();
+    expect(document.querySelector(".lib-drop-line")).not.toBeNull();
+    window.dispatchEvent(pointer("pointerup", 0));
+    await settle();
+    expect(studio.libMove).toHaveBeenCalledWith("f3", 0);
+    expect(document.querySelector(".lib-drag-ghost")).toBeNull();
+    expect(document.querySelector(".lib-drop-line")).toBeNull();
+    const paths = Array.from(lib.el.querySelectorAll<HTMLElement>(".lib-item")).map((r) => r.dataset.path);
+    expect(paths).toEqual(["f3", "f1", "f2"]);
+  });
+
+  // Review Focus 4: a drop inside the Watchfaces group leaves interleaved apps in place.
+  it("maps a drop inside the group to the library index past interleaved apps (Review Focus 4)", async () => {
+    studio.libList.mockResolvedValue([face("f1"), app("a1"), face("f2"), app("a2"), face("f3")]);
+    const lib = mount();
+    await lib.refresh();
+    stubRowRects(lib);
+    // f1 to the end of the faces: after f3 (library index 4 once f1 is lifted out).
+    grip(lib, "f1").dispatchEvent(pointer("pointerdown", 20));
+    window.dispatchEvent(pointer("pointermove", 115));
+    window.dispatchEvent(pointer("pointerup", 115));
+    await settle();
+    expect(studio.libMove).toHaveBeenCalledWith("f1", 4);
+  });
+
+  it("Esc cancels a drag with no IPC", async () => {
+    studio.libList.mockResolvedValue([face("f1"), face("f2"), face("f3")]);
+    const lib = mount();
+    await lib.refresh();
+    stubRowRects(lib);
+    grip(lib, "f3").dispatchEvent(pointer("pointerdown", 100));
+    window.dispatchEvent(pointer("pointermove", 0));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    window.dispatchEvent(pointer("pointerup", 0));
+    await settle();
+    expect(studio.libMove).not.toHaveBeenCalled();
+    expect(row(lib, "f3")!.style.opacity).toBe("");
+    expect(document.querySelector(".lib-drag-ghost")).toBeNull();
+  });
+
+  it("dropping outside the group cancels with no IPC", async () => {
+    studio.libList.mockResolvedValue([face("f1"), face("f2")]);
+    const lib = mount();
+    await lib.refresh();
+    stubRowRects(lib);
+    grip(lib, "f2").dispatchEvent(pointer("pointerdown", 60));
+    window.dispatchEvent(pointer("pointermove", 400));
+    expect(document.querySelector<HTMLElement>(".lib-drop-line")?.hidden ?? true).toBe(true);
+    window.dispatchEvent(pointer("pointerup", 400));
+    await settle();
+    expect(studio.libMove).not.toHaveBeenCalled();
+  });
+
+  it("a drop back in place makes no IPC", async () => {
+    studio.libList.mockResolvedValue([face("f1"), face("f2")]);
+    const lib = mount();
+    await lib.refresh();
+    stubRowRects(lib);
+    grip(lib, "f2").dispatchEvent(pointer("pointerdown", 60));
+    window.dispatchEvent(pointer("pointermove", 70));
+    window.dispatchEvent(pointer("pointerup", 70));
+    await settle();
+    expect(studio.libMove).not.toHaveBeenCalled();
+  });
+});
+
+describe("AppLibrary hold to clear", () => {
+  it("the footer has a hold-to-clear button and no direct Clear button", async () => {
+    const lib = mount();
+    await lib.refresh();
+    expect(lib.el.querySelector(".lib-clear-btn")).toBeNull();
+    expect(lib.el.textContent).toContain("Hold to clear watch");
+    expect(lib.el.textContent).toContain("Your library is kept");
+    expect(lib.el.querySelector(".lib-footer .ui-hold")).not.toBeNull();
+    expect(lib.el.querySelector(".lib-header .ui-hold")).toBeNull();
+  });
+
+  it("completing the hold clears the watch", async () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance", "setTimeout", "clearTimeout"] });
+    const lib = mount();
+    await lib.refresh();
+    const hold = lib.el.querySelector<HTMLButtonElement>(".lib-footer .ui-hold")!;
+    hold.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(studio.loadedClear).toHaveBeenCalledWith("emery");
+  });
+});
+
+describe("AppLibrary drop zone", () => {
+  function dropFiles(target: Element, paths: string[]): void {
+    const files = paths.map((p) => ({ name: p, path: p }) as unknown as File);
+    const ev = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "dataTransfer", { value: { files, types: ["Files"] } });
+    target.dispatchEvent(ev);
+  }
+  function dragOver(type: string, target: Element): Event {
+    const ev = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "dataTransfer", { value: { files: [], types: ["Files"], dropEffect: "none" } });
+    target.dispatchEvent(ev);
+    return ev;
+  }
+  beforeEach(() => {
+    (studio as unknown as { pathForFile: (f: { path: string }) => string }).pathForFile = (f) => f.path;
+  });
+
+  it("dropping a file while stopped toasts the queued wording", async () => {
+    live = false;
+    const lib = mount();
+    await lib.refresh();
+    dropFiles(lib.el.querySelector(".lib-drop-zone")!, [B]);
+    await settle();
+    expect(studio.libAdd).toHaveBeenCalledWith(B);
+    expect(studio.install).not.toHaveBeenCalled();
+    expect(document.querySelector(".toast__msg")!.textContent).toBe("b added; it will install when the watch starts");
+  });
+
+  it("dropping a file while live installs and toasts the installed wording", async () => {
+    const lib = mount();
+    await lib.refresh();
+    dropFiles(lib.el.querySelector(".lib-drop-zone")!, [B]);
+    await settle();
+    expect(studio.install).toHaveBeenCalledWith(B);
+    expect(document.querySelector(".toast__msg")!.textContent).toBe("b installed");
+  });
+
+  it("falls back to the file name when the refreshed entry has no info", async () => {
+    live = false;
+    studio.libList.mockResolvedValue([EA, EC]);
+    const lib = mount();
+    await lib.refresh();
+    dropFiles(lib.el.querySelector(".lib-drop-zone")!, [C]);
+    await settle();
+    expect(document.querySelector(".toast__msg")!.textContent).toBe("c.pbw added; it will install when the watch starts");
+  });
+
+  it("a file dragged anywhere over the inspector lights the zone, and dropping there installs", async () => {
+    const lib = mount();
+    const inspector = document.createElement("aside");
+    inspector.className = "inspector";
+    const other = document.createElement("div");
+    inspector.append(other, lib.el);
+    document.body.replaceChildren(inspector);
+    await lib.refresh();
+    const zone = lib.el.querySelector(".lib-drop-zone")!;
+    const ev = dragOver("dragover", other);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(zone.classList.contains("over")).toBe(true);
+    dropFiles(other, [B]);
+    await settle();
+    expect(zone.classList.contains("over")).toBe(false);
+    expect(studio.libAdd).toHaveBeenCalledWith(B);
+  });
+});
+
+describe("AppLibrary remove and Undo failures", () => {
+  it("a failed remove says Couldn't remove and keeps the row", async () => {
+    const lib = mount();
+    await lib.refresh();
+    studio.libRemove.mockRejectedValue(new Error("disk"));
+    btn(lib, "Remove b").click();
+    await settle();
+    expect(errorText(lib)).toBe("Couldn't remove b");
+    expect(row(lib, B)).not.toBeNull();
+    expect(row(lib, B)!.classList.contains("lib-item--gone")).toBe(false);
+    expect(document.querySelector(".toast__msg")?.textContent ?? "").not.toBe("Removed b");
+  });
+
+  it("a failed Undo says Couldn't restore with the reason", async () => {
+    const lib = mount();
+    await lib.refresh();
+    studio.libList.mockResolvedValue([EA]);
+    btn(lib, "Remove b").click();
+    await settle();
+    studio.libAdd.mockRejectedValue(new Error("gone\nstack"));
+    document.querySelector<HTMLButtonElement>(".toast__act")!.click();
+    await settle();
+    expect(errorText(lib)).toBe("Couldn't restore b.pbw — gone");
+    expect(studio.install).not.toHaveBeenCalled();
+  });
+
+  it("Undo while live installs the app again; while stopped it does not", async () => {
+    const lib = mount();
+    await lib.refresh();
+    studio.libList.mockResolvedValue([EA]);
+    btn(lib, "Remove b").click();
+    await settle();
+    studio.libList.mockResolvedValue([EA, EB]);
+    document.querySelector<HTMLButtonElement>(".toast__act")!.click();
+    await settle();
+    expect(studio.install).toHaveBeenCalledWith(B);
+
+    studio.install.mockClear();
+    live = false;
+    studio.libList.mockResolvedValue([EA]);
+    btn(lib, "Remove b").click();
+    await settle();
+    studio.libList.mockResolvedValue([EA, EB]);
+    document.querySelector<HTMLButtonElement>(".toast__act")!.click();
+    await settle();
+    expect(studio.libAdd).toHaveBeenLastCalledWith(B);
+    expect(studio.install).not.toHaveBeenCalled();
+  });
+});
+
+describe("AppLibrary motion", () => {
+  let animate: ReturnType<typeof vi.fn>;
+  let finish: () => void;
+  const setReduced = (on: boolean) => {
+    window.matchMedia = ((q: string) => ({ matches: on && q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+  };
+  beforeEach(() => {
+    animate = vi.fn(() => ({ finished: new Promise<void>((r) => { finish = r; }), cancel() {} }));
+    (HTMLElement.prototype as unknown as { animate: unknown }).animate = animate;
+    document.documentElement.style.setProperty("--accent-soft", "rgba(1,2,3,0.1)");
+  });
+  afterEach(() => {
+    delete (HTMLElement.prototype as unknown as { animate?: unknown }).animate;
+    delete (window as unknown as { matchMedia?: unknown }).matchMedia;
+    document.documentElement.style.removeProperty("--accent-soft");
+  });
+
+  it("a repaint during the remove collapse keeps the row collapsed", async () => {
+    setReduced(false);
+    const lib = mount();
+    await lib.refresh();
+    btn(lib, "Remove b").click();
+    await flush();
+    expect(animate).toHaveBeenCalled(); // the collapse is running
+    await lib.refresh(); // a repaint mid-collapse
+    expect(row(lib, B)!.classList.contains("lib-item--gone")).toBe(true);
+    studio.libList.mockResolvedValue([EA]);
+    finish();
+    await settle();
+    expect(row(lib, B)).toBeNull();
+  });
+
+  it("collapse and flash are skipped under reduced motion", async () => {
+    setReduced(true);
+    const lib = mount();
+    await lib.refresh();
+    studio.libList.mockResolvedValue([EA]);
+    btn(lib, "Remove b").click();
+    await settle();
+    expect(studio.libRemove).toHaveBeenCalledWith(B);
+    studio.libList.mockResolvedValue([EA, EB]);
+    document.querySelector<HTMLButtonElement>(".toast__act")!.click();
+    await settle();
+    expect(row(lib, B)).not.toBeNull();
+    expect(animate).not.toHaveBeenCalled();
+  });
+
+  it("Undo flashes the restored row from the accent-soft token", async () => {
+    setReduced(false);
+    animate.mockImplementation(() => ({ finished: Promise.resolve(), cancel() {} }));
+    const lib = mount();
+    await lib.refresh();
+    studio.libList.mockResolvedValue([EA]);
+    btn(lib, "Remove b").click();
+    await settle();
+    animate.mockClear();
+    studio.libList.mockResolvedValue([EA, EB]);
+    document.querySelector<HTMLButtonElement>(".toast__act")!.click();
+    await settle();
+    const frames = animate.mock.calls.map((c) => c[0] as Keyframe[]);
+    expect(frames.some((f) => f[0].backgroundColor === "rgba(1,2,3,0.1)")).toBe(true);
+  });
+});
+
+describe("AppLibrary flash token", () => {
+  it("does not flash with a hard-coded colour when the token is missing", async () => {
+    const animate = vi.fn(() => ({ finished: Promise.resolve(), cancel() {} }));
+    (HTMLElement.prototype as unknown as { animate: unknown }).animate = animate;
+    try {
+      const lib = mount();
+      await lib.refresh();
+      studio.libList.mockResolvedValue([EA]);
+      btn(lib, "Remove b").click();
+      await settle();
+      animate.mockClear();
+      studio.libList.mockResolvedValue([EA, EB]);
+      document.querySelector<HTMLButtonElement>(".toast__act")!.click();
+      await settle();
+      const colours = animate.mock.calls.map((c) => (c[0] as Keyframe[])[0].backgroundColor);
+      expect(colours).not.toContain("rgba(0,170,255,0.14)");
+    } finally {
+      delete (HTMLElement.prototype as unknown as { animate?: unknown }).animate;
+    }
+  });
+});
+
+describe("AppLibrary onForeground after every install", () => {
+  it("reinstalling the app that is already Running reports it again", async () => {
+    const fg = vi.fn();
+    const lib = mount(fg);
+    await lib.refresh();
+    reinstallButtons(lib)[0].click();
+    await settle();
+    expect(lib.runningPath).toBe(A);
+    expect(fg).toHaveBeenCalledTimes(1);
+    reinstallButtons(lib)[0].click();
+    await settle();
+    expect(fg).toHaveBeenCalledTimes(2);
+    expect(fg).toHaveBeenLastCalledWith(EA);
+    // A plain refresh afterwards doesn't report it again.
+    await lib.refresh();
+    expect(fg).toHaveBeenCalledTimes(2);
+  });
+
+  it("a multi-file drop while live reports once, for the last file", async () => {
+    (studio as unknown as { pathForFile: (f: { path: string }) => string }).pathForFile = (f) => f.path;
+    const fg = vi.fn();
+    const lib = mount(fg);
+    await lib.refresh();
+    const ev = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "dataTransfer", { value: { files: [{ path: A }, { path: B }], types: ["Files"] } });
+    lib.el.querySelector(".lib-drop-zone")!.dispatchEvent(ev);
+    await settle();
+    expect(studio.install).toHaveBeenCalledTimes(2);
+    expect(fg).toHaveBeenCalledTimes(1);
+    expect(fg).toHaveBeenCalledWith(EB);
+  });
+
+  it("an install that is only queued (watch stopped) does not report", async () => {
+    live = false;
+    const fg = vi.fn();
+    const lib = mount(fg);
+    await lib.refresh();
+    reinstallButtons(lib)[0].click();
+    await settle();
+    expect(fg).not.toHaveBeenCalled();
+  });
+});
+

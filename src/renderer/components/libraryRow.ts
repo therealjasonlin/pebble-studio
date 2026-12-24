@@ -118,9 +118,15 @@ export interface RowState {
   reinstallingPath: string | null;
   clayInFlight: boolean;
   reinstallInFlight: boolean;
+  /** Rows being removed: built already folded, so a repaint mid-collapse can't regrow them. */
+  removing: ReadonlySet<string>;
 }
 
 export interface RowActions {
+  /** A primary-button press on the row's grip handle (the only place a drag starts). */
+  dragStart(path: string, row: HTMLLIElement, ev: PointerEvent): void;
+  /** Alt+ArrowUp (-1) or Alt+ArrowDown (+1) on the grip handle. */
+  keyMove(path: string, delta: -1 | 1): void;
   settings(path: string): void;
   reinstall(path: string, btn: HTMLButtonElement): void;
   remove(e: LibraryEntry, row: HTMLLIElement): void;
@@ -132,8 +138,22 @@ export function buildRow(e: LibraryEntry, s: RowState, act: RowActions): HTMLLIE
   const li = document.createElement("li");
   li.className = "lib-item";
   li.dataset.path = e.path;
+  if (s.removing.has(e.path)) li.classList.add("lib-item--gone");
 
-  li.appendChild(buildThumb(e));
+  // Reorder handle: shown on row hover or focus. Pointer drag, or Alt+Up / Alt+Down.
+  const gripBtn = iconButton({ icon: "grip", label: `Reorder ${name}` });
+  gripBtn.classList.add("lib-grip");
+  gripBtn.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+  gripBtn.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    act.dragStart(e.path, li, ev);
+  });
+  gripBtn.addEventListener("keydown", (ev) => {
+    if (!ev.altKey || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown")) return;
+    ev.preventDefault();
+    act.keyMove(e.path, ev.key === "ArrowUp" ? -1 : 1);
+  });
+  li.append(gripBtn, buildThumb(e));
 
   const body = document.createElement("div");
   body.className = "lib-body";

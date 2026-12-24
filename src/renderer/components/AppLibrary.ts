@@ -9,18 +9,23 @@ import { icon } from "../ui/icons.js";
 import { segmented, type Segmented } from "../ui/segmented.js";
 import { showToast } from "../ui/toast.js";
 import { reducedMotion } from "../ui/motion.js";
+import { holdButton } from "../ui/holdButton.js";
 import {
   FILTER_KEY,
   basename,
   displayName,
   firstLine,
   groupEntries,
+  groupOf,
+  libraryIndexForGroupMove,
   loadFilter,
   type LibFilter,
 } from "./libraryModel.js";
 import { EASE, buildRow, collapse, spinner } from "./libraryRow.js";
+import { beginRowDrag } from "./libraryDrag.js";
 
 const FLASH_MS = 700;
+const FLIP_MS = 220;
 const REINSTALLED_MS = 1800;
 
 
@@ -35,8 +40,12 @@ const REINSTALLED_MS = 1800;
  * after a launch, the last library app in the loaded set. Clear or the watch stopping
  * clears it.
  *
- * Seams for drag reorder (Task 16): every row is `li.lib-item[data-path]`, inside one
- * `section.lib-group[data-kind]` per group, each with its own `ul.lib-list`.
+ * Reorder: a row's grip handle drags it within its group (libraryDrag.ts), or moves it
+ * one place with Alt+Up / Alt+Down. Either way the group position maps to a library
+ * index (libraryIndexForGroupMove), so rows of the other group never move.
+ *
+ * Every row is `li.lib-item[data-path]`, inside one `section.lib-group[data-kind]` per
+ * group, each with its own `ul.lib-list`. "Clear emulator" is a hold button in the footer.
  */
 export class AppLibrary {
   readonly el: HTMLElement;
@@ -46,7 +55,7 @@ export class AppLibrary {
   private readonly errorMsg: HTMLElement;
   private readonly header: HTMLElement;
   private readonly loadedCount: HTMLElement;
-  private readonly clearBtn: HTMLButtonElement;
+  private readonly footer: HTMLElement;
   private readonly filterSeg: Segmented<LibFilter>;
 
   /** Returns the currently active platform id (injected from main.ts). */
@@ -81,6 +90,13 @@ export class AppLibrary {
   private reinstalledPath: string | null = null;
   private reinstalledTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly removing = new Set<string>();
+  /** True while a row is being dragged: paints wait so the dragged row stays put. */
+  private dragging = false;
+  private paintPending = false;
+  /** True while a lib:move is in flight (one reorder at a time). */
+  private moveInFlight = false;
+  /** True while a Clear is running (hold button or File menu). */
+  private clearing = false;
 
   constructor(
     getPlatformId: () => string,
@@ -97,7 +113,7 @@ export class AppLibrary {
     this.el = document.createElement("div");
     this.el.className = "lib-panel";
 
-    // Header row: filter, loaded count, Clear button
+    // Header row: filter and the on-watch count (Clear lives in the footer)
     this.header = document.createElement("div");
     this.header.className = "lib-header";
 
@@ -121,18 +137,24 @@ export class AppLibrary {
     this.loadedCount.className = "lib-loaded-count";
     this.loadedCount.textContent = "";
 
-    this.clearBtn = document.createElement("button");
-    this.clearBtn.className = "lib-clear-btn";
-    this.clearBtn.type = "button";
-    this.clearBtn.textContent = "Clear emulator";
-    this.clearBtn.title = "Wipe all user apps from the running emulator (library is preserved)";
-    this.clearBtn.disabled = false; // available at all times; handleClear guards double-clicks
-
-    this.clearBtn.addEventListener("click", () => void this.handleClear());
-
     this.header.appendChild(this.filterSeg.el);
     this.header.appendChild(this.loadedCount);
-    this.header.appendChild(this.clearBtn);
+
+    // Footer: Clear emulator, set apart at the right. Wiping the watch is not
+    // undoable, so it takes a 2 s hold; the library itself is kept.
+    this.footer = document.createElement("div");
+    this.footer.className = "lib-footer";
+    const hold = holdButton({
+      label: "Hold to clear watch",
+      doneLabel: "Watch cleared",
+      onComplete: async () => {
+        if (!(await this.handleClear())) throw new Error("clear failed");
+      },
+    });
+    const kept = document.createElement("span");
+    kept.className = "lib-footer__note";
+    kept.textContent = "Your library is kept";
+    this.footer.append(hold.el, kept);
 
     this.dropZone = document.createElement("div");
     this.dropZone.className = "lib-drop-zone";
@@ -168,17 +190,21 @@ export class AppLibrary {
     this.el.appendChild(this.header);
     this.el.appendChild(this.dropZone);
     this.el.appendChild(this.groupsEl);
+    this.el.appendChild(this.footer);
 
-    this.dropZone.addEventListener("dragover", (e) => {
-      e.preventDefault();
-      this.dropZone.classList.add("over");
+    // Files dragged anywhere over the inspector (or this panel, when it isn't in one)
+    // light the zone, and dropping there installs. Listened for on the document so the
+    // whole inspector is a target; a panel that isn't mounted ignores them.
+    document.addEventListener("dragenter", (e) => this.onFileDrag(e));
+    document.addEventListener("dragover", (e) => this.onFileDrag(e));
+    document.addEventListener("dragleave", (e) => {
+      const region = this.dropRegion(e);
+      if (!region) return;
+      const to = e.relatedTarget;
+      if (!(to instanceof Node) || !region.contains(to)) this.dropZone.classList.remove("over");
     });
-
-    this.dropZone.addEventListener("dragleave", () => {
-      this.dropZone.classList.remove("over");
-    });
-
-    this.dropZone.addEventListener("drop", (e) => {
+    document.addEventListener("drop", (e) => {
+      if (!this.dropRegion(e) || !hasFiles(e)) return;
       e.preventDefault();
       this.dropZone.classList.remove("over");
       void this.handleDrop(e);
@@ -202,13 +228,54 @@ export class AppLibrary {
     this.foregroundPending = true;
   }
 
+  /** A successful install on the live watch: it is Running, and the next paint reports
+   * it to onForeground even when it already was Running (a reinstall), so a face's
+   * thumbnail is recaptured after every install. */
+  private markInstalled(p: string): void {
+    this.running = p;
+    this.foregroundPending = true;
+  }
+
+  /** The element file drags count over, when the event is inside it and the panel is mounted. */
+  private dropRegion(e: Event): HTMLElement | null {
+    if (!this.el.isConnected) return null;
+    const region = this.el.closest<HTMLElement>(".inspector") ?? this.el;
+    return e.target instanceof Node && region.contains(e.target) ? region : null;
+  }
+
+  private onFileDrag(e: DragEvent): void {
+    if (!this.dropRegion(e) || !hasFiles(e)) return;
+    e.preventDefault(); // allow the drop
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    this.dropZone.classList.add("over");
+  }
+
   private async handleDrop(e: DragEvent): Promise<void> {
-    this.errorMsg.textContent = "";
     const files = Array.from(e.dataTransfer?.files ?? []);
-    for (const file of files) {
-      await this.installPath(window.studio.pathForFile(file));
+    await this.addPaths(files.map((f) => window.studio.pathForFile(f)));
+  }
+
+  /**
+   * Drop and the file picker: run each path through the add / install flow, refresh,
+   * then flash each new row and toast the outcome ("<name> installed", or queued for
+   * the next start when the watch isn't running).
+   */
+  private async addPaths(paths: string[]): Promise<void> {
+    this.errorMsg.textContent = "";
+    const done: { path: string; installed: boolean }[] = [];
+    for (const p of paths) {
+      const r = await this.installPath(p, { quiet: true });
+      if (r !== "failed") done.push({ path: p, installed: r === "installed" });
     }
     await this.refresh();
+    for (const d of done) {
+      this.flash(d.path, "on");
+      const entry = this.entries.find((x) => x.path === d.path);
+      const name = entry ? displayName(entry) : basename(d.path);
+      showToast({
+        message: d.installed ? `${name} installed` : `${name} added; it will install when the watch starts`,
+      });
+    }
   }
 
   /** Public entry point for the File → Install PBW… menu item. */
@@ -222,27 +289,25 @@ export class AppLibrary {
     this.errorMsg.textContent = "";
     const paths = await window.studio.pickPbw();
     if (paths.length === 0) return; // cancelled — no-op, no error shown
-    for (const filePath of paths) {
-      await this.installPath(filePath);
-    }
-    await this.refresh();
+    await this.addPaths(paths);
   }
 
   /**
    * Shared install routine for drag-drop, the file picker and reinstall (DRY).
    * Validates the extension, then runs the libAdd + install pair. On failure
    * surfaces the real reason (first line of the driver's error message), which
-   * already includes the underlying stderr. Returns true only when the app was
-   * installed on the live watch (it then becomes Running).
+   * already includes the underlying stderr. Returns "installed" when the app went onto
+   * the live watch (it then becomes Running), "queued" when it was only added. `quiet`
+   * skips the inline "Added…" note (the caller toasts instead).
    */
-  private async installPath(filePath: string): Promise<boolean> {
+  private async installPath(filePath: string, opts: { quiet?: boolean } = {}): Promise<"installed" | "queued" | "failed"> {
     const name = basename(filePath);
     // Reset the benign "info" styling up front so a rejection (or install error)
     // never renders in the leftover info color from a prior "Added X…" message.
     this.errorMsg.classList.remove("lib-error--info");
     if (!filePath.endsWith(".pbw")) {
       this.errorMsg.textContent = `Not a .pbw file: ${name}`;
-      return false;
+      return "failed";
     }
     try {
       await window.studio.libAdd(filePath);
@@ -250,14 +315,16 @@ export class AppLibrary {
       // Launch (libInstallAll). Installing against a dead emulator errors or
       // spawns a stray non-VNC qemu. Same code path for drag-drop AND file-pick.
       if (!this.live()) {
-        this.errorMsg.classList.add("lib-error--info");
-        this.errorMsg.textContent = `Added ${name} — it will install when the watch launches`;
-        return false;
+        if (!opts.quiet) {
+          this.errorMsg.classList.add("lib-error--info");
+          this.errorMsg.textContent = `Added ${name} — it will install when the watch launches`;
+        }
+        return "queued";
       }
       this.errorMsg.classList.remove("lib-error--info");
       await window.studio.install(filePath);
-      this.setRunning(filePath);
-      return true;
+      this.markInstalled(filePath);
+      return "installed";
     } catch (err) {
       console.error("[lib] install failed", filePath, err);
       this.errorMsg.classList.remove("lib-error--info");
@@ -265,7 +332,7 @@ export class AppLibrary {
       this.errorMsg.textContent = reason
         ? `Install failed: ${name} — ${reason}`
         : `Install failed: ${name}`;
-      return false;
+      return "failed";
     }
   }
 
@@ -280,7 +347,7 @@ export class AppLibrary {
     this.errorMsg.textContent = "";
     let ok = false;
     try {
-      ok = await this.installPath(pbwPath);
+      ok = (await this.installPath(pbwPath)) === "installed";
     } finally {
       this.reinstallInFlight = false;
       this.reinstallingPath = null;
@@ -306,20 +373,28 @@ export class AppLibrary {
     }
   }
 
-  private async handleClear(): Promise<void> {
-    this.clearBtn.disabled = true;
+  /** Wipe the apps on the watch (not the library). Resolves false when it failed or a
+   * clear was already running. */
+  private async handleClear(): Promise<boolean> {
+    if (this.clearing) return false; // double-trigger guard (hold + File menu)
+    this.clearing = true;
     this.errorMsg.textContent = "";
     this.setRunning(null);
     const platformId = this.getPlatformId();
+    let ok = false;
     try {
       await window.studio.loadedClear(platformId);
       // Notify EmulatorView to reconnect VNC (main process already rebooted the emu).
       if (this.onClear) await this.onClear(platformId);
+      ok = true;
     } catch (err) {
       console.error("[lib] clear failed", err);
       this.errorMsg.textContent = "Clear failed — see console";
+    } finally {
+      this.clearing = false;
     }
     await this.refresh();
+    return ok;
   }
 
   /** Remove: fold the row away, drop it from the library, then offer Undo. */
@@ -330,6 +405,7 @@ export class AppLibrary {
     const oldIndex = this.entries.findIndex((x) => x.path === e.path);
     try {
       await collapse(row);
+      row.classList.add("lib-item--gone");
       await window.studio.libRemove(e.path);
     } catch (err) {
       console.error("[lib] remove failed", e.path, err);
@@ -372,11 +448,11 @@ export class AppLibrary {
       return;
     }
     await this.refresh();
-    this.flash(path);
+    this.flash(path, "accent");
     if (!this.live()) return;
     try {
       await window.studio.install(path);
-      this.setRunning(path);
+      this.markInstalled(path);
     } catch (err) {
       console.error("[lib] reinstall after undo failed", path, err);
       const reason = firstLine(err);
@@ -387,13 +463,110 @@ export class AppLibrary {
     await this.refresh();
   }
 
-  /** 700 ms accent fade on a row (skipped under reduced motion). */
-  private flash(path: string): void {
+  /** 700 ms fade on a row from a theme token: cerulean (`--accent-soft`) after a move or
+   * Undo, aquamarine (`--on`, softened) for a newly added file. Skipped under reduced
+   * motion, and when the token isn't set. */
+  private flash(path: string, tone: "accent" | "on"): void {
     const row = this.rowFor(path);
     if (!row || reducedMotion() || typeof row.animate !== "function") return;
-    const from = getComputedStyle(this.el).getPropertyValue("--accent-soft").trim() || "rgba(0,170,255,0.14)";
+    const css = getComputedStyle(this.el);
+    const token = css.getPropertyValue(tone === "accent" ? "--accent-soft" : "--on").trim();
+    if (!token) return;
+    const from = tone === "accent" ? token : `color-mix(in srgb, ${token} 18%, transparent)`;
     const to = getComputedStyle(row).backgroundColor;
     row.animate([{ backgroundColor: from }, { backgroundColor: to }], { duration: FLASH_MS, easing: EASE });
+  }
+
+  /** Row tops by path, for FLIP. */
+  private rowTops(): Map<string, number> {
+    const m = new Map<string, number>();
+    for (const r of this.groupsEl.querySelectorAll<HTMLElement>(".lib-item")) {
+      if (r.dataset.path) m.set(r.dataset.path, r.getBoundingClientRect().top);
+    }
+    return m;
+  }
+
+  /** Slide rows from where they were (`before`) to where they are now: 220 ms FLIP. */
+  private flip(before: Map<string, number>): void {
+    if (reducedMotion()) return;
+    for (const r of this.groupsEl.querySelectorAll<HTMLElement>(".lib-item")) {
+      const was = r.dataset.path ? before.get(r.dataset.path) : undefined;
+      if (was === undefined || typeof r.animate !== "function") continue;
+      const dy = was - r.getBoundingClientRect().top;
+      if (dy === 0) continue;
+      r.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: FLIP_MS, easing: EASE });
+    }
+  }
+
+  /** Start a pointer drag from a row's grip; the drop maps to a library index. */
+  private startDrag(path: string, row: HTMLLIElement, ev: PointerEvent): void {
+    const list = row.parentElement;
+    if (this.dragging || this.moveInFlight || this.removing.has(path) || !list) return;
+    const domOrder = Array.from(list.querySelectorAll<HTMLElement>(":scope > .lib-item")).map((r) => r.dataset.path ?? "");
+    this.dragging = true;
+    beginRowDrag({
+      row,
+      list,
+      start: ev,
+      onEnd: () => {
+        this.dragging = false;
+        if (this.paintPending) { this.paintPending = false; this.paint(); }
+      },
+      onDrop: (gap) => {
+        // Resolve the gap against the current entries by its anchor row (the row the
+        // dragged one lands before), so a refresh during the drag can't skew it.
+        const anchor = gap < domOrder.length ? domOrder[gap] : null;
+        const peers = this.groupPaths(path).filter((p) => p !== path);
+        const k = anchor === null ? peers.length : peers.indexOf(anchor);
+        if (k >= 0) void this.moveWithinGroup(path, k, false);
+      },
+    });
+  }
+
+  /** Alt+Up / Alt+Down from a grip: one place within the group; focus stays on the grip. */
+  private keyMove(path: string, delta: -1 | 1): void {
+    const cur = this.groupPaths(path).indexOf(path);
+    if (cur < 0) return;
+    void this.moveWithinGroup(path, cur + delta, true);
+  }
+
+  /** The paths of `path`'s group (Watchfaces or Apps), in library order. */
+  private groupPaths(path: string): string[] {
+    const e = this.entries.find((x) => x.path === path);
+    if (!e) return [];
+    const kind = groupOf(e);
+    return this.entries.filter((x) => groupOf(x) === kind).map((x) => x.path);
+  }
+
+  /** Move `path` to `toGroupIndex` within its group and persist it (lib:move). */
+  private async moveWithinGroup(path: string, toGroupIndex: number, refocus: boolean): Promise<void> {
+    if (this.moveInFlight) return;
+    const group = this.groupPaths(path);
+    const cur = group.indexOf(path);
+    if (cur < 0 || toGroupIndex < 0 || toGroupIndex >= group.length || toGroupIndex === cur) return;
+    const index = libraryIndexForGroupMove(this.entries.map((x) => x.path), group, path, toGroupIndex);
+    const before = this.rowTops();
+    this.moveInFlight = true;
+    let next: LibraryEntry[];
+    try {
+      next = await window.studio.libMove(path, index);
+    } catch (err) {
+      console.error("[lib] move failed", path, err);
+      this.errorMsg.classList.remove("lib-error--info");
+      const entry = this.entries.find((x) => x.path === path);
+      this.errorMsg.textContent = `Couldn't move ${entry ? displayName(entry) : basename(path)}`;
+      return;
+    } finally {
+      this.moveInFlight = false;
+    }
+    // lib:move answers with the whole library in its new order. Any refresh still in
+    // flight read the old order, so it must not paint over this one.
+    this.refreshSeq++;
+    this.entries = next;
+    this.paint();
+    this.flip(before);
+    this.flash(path, "accent");
+    if (refocus) this.rowFor(path)?.querySelector<HTMLButtonElement>(".lib-grip")?.focus();
   }
 
   private rowFor(path: string): HTMLElement | null {
@@ -415,7 +588,7 @@ export class AppLibrary {
     for (const btn of this.groupsEl.querySelectorAll<HTMLButtonElement>(".lib-gear")) {
       btn.disabled = disabled;
     }
-    // Clear stays available at all times (see refresh()); never gate it on liveness.
+    // The hold-to-clear button stays available at all times; never gate it on liveness.
   }
 
   /**
@@ -483,10 +656,6 @@ export class AppLibrary {
     // never claim more than the visible list shows.
     const count = libEntries.filter((e) => this.loaded.has(e.path)).length;
     this.loadedCount.textContent = count > 0 ? `${count} on watch` : "";
-    // Clear wipes the whole running emulator (not just tracked apps). Keep it
-    // available at ALL times; handleClear disables it only for the duration of
-    // the wipe to guard against a double-click.
-    this.clearBtn.disabled = false;
 
     this.paint();
 
@@ -499,6 +668,7 @@ export class AppLibrary {
 
   /** Rebuild the groups from the last snapshot (no IPC). */
   private paint(): void {
+    if (this.dragging) { this.paintPending = true; return; }
     const { faces, apps } = groupEntries(this.entries, this.filter);
     const groups: HTMLElement[] = [];
     if (faces.length > 0) groups.push(this.buildGroup("face", "Watchfaces", faces));
@@ -538,12 +708,20 @@ export class AppLibrary {
         reinstallingPath: this.reinstallingPath,
         clayInFlight: this.clayInFlight,
         reinstallInFlight: this.reinstallInFlight,
+        removing: this.removing,
       },
       {
+        dragStart: (path, row, ev) => this.startDrag(path, row, ev),
+        keyMove: (path, delta) => this.keyMove(path, delta),
         settings: (path) => void this.handleClayConfig(path),
         reinstall: (path, btn) => void this.handleReinstall(path, btn),
         remove: (entry, row) => void this.handleRemove(entry, row),
       },
     );
   }
+}
+
+/** True when a drag carries files (not text or an element). */
+function hasFiles(e: DragEvent): boolean {
+  return Array.from(e.dataTransfer?.types ?? []).includes("Files");
 }
