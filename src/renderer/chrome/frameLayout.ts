@@ -1,4 +1,4 @@
-import { fitScale } from "../components/EmulatorView.js";
+import { fitScale } from "./fitScale.js";
 import type { FrameModel } from "./frames.js";
 
 interface Size { w: number; h: number }

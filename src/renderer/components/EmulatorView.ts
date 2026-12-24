@@ -1,5 +1,6 @@
 import type { PlatformId, ButtonId } from "../../shared/types.js";
 import { getChrome } from "../chrome/chromeRegistry.js";
+import { fitScale } from "../chrome/fitScale.js";
 import { getPlatform } from "../../main/backend/emulatorRegistry.js"; // pure module, bundled by Vite
 import { connectVnc, type VncHandle } from "../vncClient.js";
 import { loadBindings, resolveAction, type Bindings } from "../keybindings.js";
@@ -133,24 +134,7 @@ const AUTO_RELAUNCH_HEALTHY_MS = 45_000;
  */
 const FRAME_BORDER_PX = 1;
 
-/**
- * Pure Fit-scale math (extracted so it's unit-testable and timing-independent):
- * the largest uniform scale that fits a natural-size frame into the available
- * box, clamped to [0.25, 6]. Returns 0 for non-positive inputs (caller bails).
- *
- * Kept side-effect-free and DOM-free on purpose — `applyFitScale` does the
- * measuring and feeds the numbers here. The clamp ceiling (6) matches the
- * historical Fit cap.
- */
-export function fitScale(
-  availW: number,
-  availH: number,
-  naturalW: number,
-  naturalH: number,
-): number {
-  if (availW <= 0 || availH <= 0 || naturalW <= 0 || naturalH <= 0) return 0;
-  return Math.max(0.25, Math.min(availW / naturalW, availH / naturalH, 6));
-}
+export { fitScale } from "../chrome/fitScale.js";
 
 /**
  * The renderer's StudioApi (declared in main.ts, owned by Wave 2b) doesn't yet

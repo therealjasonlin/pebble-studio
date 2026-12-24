@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, it, expect } from "vitest";
 import { frameModel } from "../../src/renderer/chrome/frames.js";
 import { frameLayout, fitCaseScale } from "../../src/renderer/chrome/frameLayout.js";
