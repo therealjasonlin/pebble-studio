@@ -38,6 +38,15 @@ describe("button", () => {
     expect(b.el.classList.contains("is-error")).toBe(false);
   });
 
+  it("ignores clicks while disabled", () => {
+    const fn = vi.fn();
+    const b = button({ label: "Save", onClick: fn });
+    b.el.disabled = true;
+    b.el.click();
+    expect(fn).not.toHaveBeenCalled();
+    expect(b.state).toBe("rest");
+  });
+
   it("applies the variant class and icon", () => {
     const b = button({ label: "Go", variant: "primary", icon: "play" });
     expect(b.el.classList.contains("ui-btn--primary")).toBe(true);

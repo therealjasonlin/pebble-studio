@@ -1726,6 +1726,7 @@ body {
 .ui-btn.is-working { color: var(--text-secondary); cursor: progress; }
 .ui-btn.is-done, .ui-btn.is-done:hover { background: var(--on); color: var(--on-ink); border-color: transparent; }
 .ui-btn.is-error, .ui-btn.is-error:hover { color: var(--danger-text); border-color: var(--danger); }
+.ui-btn:disabled:not(.is-working) { opacity: .45; cursor: default; }
 .ui-btn__spinner {
   width: 12px; height: 12px; flex: none; border-radius: 50%;
   border: 2px solid currentColor; border-right-color: transparent;
@@ -1740,6 +1741,9 @@ body {
 }
 .ui-icon-btn:hover { background: var(--surface-2); color: var(--text); }
 .ui-icon-btn:active { transform: scale(.94); }
+.ui-icon-btn:disabled { opacity: .45; cursor: default; }
+.ui-icon-btn:disabled:hover { background: none; color: var(--text-tertiary); }
+.ui-icon-btn:disabled:active { transform: none; }
 .ui-icon-btn svg { width: 16px; height: 16px; }
 .ui-icon-btn--danger:hover { color: var(--danger-text); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 
