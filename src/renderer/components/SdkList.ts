@@ -112,6 +112,7 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
 
   async function use(version: string): Promise<void> {
     if (busy || downloading) return;
+    setStatus("");
     busy = true;
     render();
     const wasLive = opts.isLive ? opts.isLive() : true;
@@ -130,6 +131,7 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
 
   async function install(mode: "file" | "folder"): Promise<void> {
     if (busy || downloading) return;
+    setStatus("");
     busy = true;
     render();
     const wasLive = opts.isLive ? opts.isLive() : true;
@@ -150,11 +152,12 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
 
   async function download(row: SdkRow, slot: HTMLElement): Promise<void> {
     if (downloading || busy) return;
+    setStatus("");
     downloading = row.version;
     let importing = false;
     let userCancelled = false;
 
-    const prog = progressButton({ label: "Download", doneLabel: "Downloaded" });
+    const prog = progressButton({ label: "Download", doneLabel: "Downloaded", progressLabel: "Downloading" });
     const cancel = button({ label: "Cancel", variant: "quiet" });
     const doCancel = (): void => {
       if (importing || userCancelled) return;
@@ -244,7 +247,15 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
         const rm = holdButton({
           label: "Remove",
           doneLabel: "Removed",
-          onComplete: async () => { apply(await api.sdkRemove(r.version)); },
+          onComplete: async () => {
+            setStatus("");
+            try {
+              apply(await api.sdkRemove(r.version));
+            } catch (err) {
+              setStatus(`Couldn't remove SDK: ${reason(err)}`);
+              throw err; // keep the button's error state
+            }
+          },
         });
         rm.el.disabled = lock;
         actions.append(rm.el);

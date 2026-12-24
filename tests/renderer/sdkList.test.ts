@@ -188,3 +188,75 @@ describe("SdkList use / remove / install / offline", () => {
     expect(el.querySelectorAll("[data-sdk]").length).toBe(0);
   });
 });
+
+const statusOf = (el: HTMLElement): string => el.querySelector('[role="status"]')!.textContent ?? "";
+
+describe("SdkList errors and status", () => {
+  it("names a failed Download in the status line", async () => {
+    const api = makeApi({ sdkDownload: vi.fn(async () => { throw new Error("disk full"); }) });
+    const { el } = await mount(api);
+    btn(rowEl(el, "4.33.1"), "Download")!.click();
+    await flush();
+    expect(statusOf(el)).toContain("Download failed: disk full");
+  });
+  it("names a failed Use in the status line", async () => {
+    const api = makeApi({ sdkUse: vi.fn(async () => { throw new Error("boot busy"); }) });
+    const { el } = await mount(api);
+    btn(rowEl(el, "4.17"), "Use")!.click();
+    await flush();
+    expect(statusOf(el)).toContain("boot busy");
+  });
+  it("names a failed Remove in the status line", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    try {
+      const api = makeApi({ sdkRemove: vi.fn(async () => { throw new Error("locked"); }) });
+      const { el } = await mount(api);
+      const rm = btn(rowEl(el, "4.17"), "Remove")!;
+      rm.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+      vi.advanceTimersByTime(2100);
+      await flush();
+      expect(statusOf(el)).toContain("Couldn't remove SDK: locked");
+    } finally { vi.useRealTimers(); }
+  });
+  it("holding Remove to completion calls sdkRemove", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    try {
+      const api = makeApi();
+      const { el } = await mount(api);
+      const rm = btn(rowEl(el, "4.17"), "Remove")!;
+      rm.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+      vi.advanceTimersByTime(2100);
+      await flush();
+      expect(api.sdkRemove).toHaveBeenCalledWith("4.17");
+    } finally { vi.useRealTimers(); }
+  });
+  it("labels the download button Downloading", async () => {
+    const api = makeApi({ sdkDownload: vi.fn(() => new Promise<SdkListResult>(() => {})) });
+    const { el } = await mount(api);
+    btn(rowEl(el, "4.33.1"), "Download")!.click();
+    await flush();
+    api.progress!({ version: "4.33.1", received: 40, total: 100, phase: "downloading" });
+    expect(rowEl(el, "4.33.1").textContent).toContain("Downloading 40%");
+  });
+  it("clears an old failure when the next action starts", async () => {
+    let fail = true;
+    let release!: () => void;
+    const api = makeApi({
+      sdkUse: vi.fn(async (v: string) => {
+        if (fail) throw new Error("boot busy");
+        await new Promise<void>((r) => { release = r; });
+        return { version: v, source: "custom" as const, fullLauncher: false };
+      }),
+    });
+    const { el } = await mount(api);
+    btn(rowEl(el, "4.17"), "Use")!.click();
+    await flush();
+    expect(statusOf(el)).toContain("boot busy");
+    fail = false;
+    btn(rowEl(el, "4.17"), "Use")!.click();
+    await flush();
+    expect(statusOf(el)).not.toContain("boot busy");
+    release();
+    await flush();
+  });
+});
