@@ -1470,7 +1470,7 @@ body.lib-dragging .ui-tooltip { display: none; }
 .ui-btn:active:not(:disabled) { transform: scale(.97); }
 .ui-btn svg { width: 16px; height: 16px; flex: none; }
 .ui-btn--primary { background: var(--text); color: var(--bg); border-color: transparent; }
-.ui-btn--primary:hover:not(:disabled) { background: var(--text); }
+.ui-btn--primary:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 86%, var(--bg)); }
 .ui-btn--quiet { background: transparent; border-color: transparent; color: var(--text-secondary); }
 .ui-btn--quiet:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
 .ui-btn--danger { color: var(--danger-text); }
@@ -1662,3 +1662,8 @@ body.lib-dragging .ui-tooltip { display: none; }
   .toast, .toast__timer { animation-duration: 1ms !important; }
   .toast.is-leaving, .ui-prog__bar, .ui-prog__face { transition-duration: 1ms !important; }
 }
+
+/* Disclosure carets (diagnostics, emulator logs): the chev icon, rotated when open. */
+.emu-diag-caret svg { display: block; transition: transform var(--t-enter) var(--ease); }
+.emu-diag-caret.is-open svg { transform: rotate(180deg); }
+.emu-time-badge { display: inline-flex; gap: 8px; }

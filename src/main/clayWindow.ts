@@ -1,4 +1,5 @@
 import type { BrowserWindow } from "electron";
+import { resolveTheme } from "../renderer/theme.js";
 
 /**
  * Clay config child window + emulator state-file parsing (Task B2).
@@ -43,6 +44,23 @@ export function parsePhonesimPort(json: string, platform: string): number | null
     /* missing / partial / malformed json → no port */
   }
   return null;
+}
+
+/**
+ * The app's bespoke 8 px scrollbars for the config page, which does not load
+ * app.css. Colours come from the theme tokens (--line-strong thumb,
+ * --text-tertiary hover, --text-secondary press). Injected with insertCSS, so
+ * the untrusted page itself gets no new script access.
+ */
+export function clayScrollbarCss(dark: boolean): string {
+  const t = resolveTheme(dark ? "dark" : "light");
+  return `::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-thumb { min-width: 24px; min-height: 24px; border: 1px solid transparent; border-radius: 999px; background-color: ${t["--line-strong"]}; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: ${t["--text-tertiary"]}; }
+::-webkit-scrollbar-thumb:active { background-color: ${t["--text-secondary"]}; }
+`;
 }
 
 /** Matches a pebblejs://close URL: after "close" comes end-of-string, '#', '?'
@@ -240,6 +258,13 @@ export function openClayWindow(
   win.on("closed", () => fire(""));
   win.webContents.on("did-fail-load", (_e, errorCode, _desc, _url, isMainFrame) => {
     if (isMainFrame && errorCode !== -3 && !fired) win.close();
+  });
+
+  // Re-inject on every load: insertCSS does not survive a navigation.
+  win.webContents.on("did-finish-load", () => {
+    void win.webContents
+      .insertCSS(clayScrollbarCss(electron.nativeTheme.shouldUseDarkColors))
+      .catch(() => { /* window closed mid-load */ });
   });
 
   void win.loadURL(loadUrl);

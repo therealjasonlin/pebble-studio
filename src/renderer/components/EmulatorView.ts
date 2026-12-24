@@ -14,8 +14,8 @@ import { BACKLIGHT_ALWAYS_EVENT, loadBacklightAlways, setBacklightAlways } from 
 import { getPlatform } from "../../main/backend/emulatorRegistry.js"; // pure module, bundled by Vite
 import { connectVnc, type VncHandle } from "../vncClient.js";
 import { loadBindings, resolveAction, type Bindings } from "../keybindings.js";
-import type { TimeConfig } from "../../main/backend/timeController.js";
-import { SessionLog } from "../sessionLog.js";
+import { RATE_MULT, type TimeConfig } from "../../main/backend/timeController.js";
+import { SessionLog, BOOT_NOTE_SEP } from "../sessionLog.js";
 import { applySunlightLut } from "../sunlightLut.js";
 import {
   shouldRunLiveSunlight,
@@ -452,7 +452,7 @@ export class EmulatorView {
       </div>
       <div class="emu-diag" id="emu-diag" hidden>
         <button class="emu-diag-header" id="emu-diag-toggle" type="button" aria-expanded="false" title="Show/hide the diagnostics session log">
-          <span class="emu-diag-caret" aria-hidden="true">▸</span>
+          <span class="emu-diag-caret" aria-hidden="true"></span>
           <span class="emu-diag-summary" id="emu-diag-summary">Diagnostics</span>
         </button>
         <div class="emu-diag-body" id="emu-diag-body" hidden>
@@ -465,7 +465,7 @@ export class EmulatorView {
       </div>
       <div class="emu-diag emu-logs" id="emu-logs" hidden>
         <button class="emu-diag-header" id="emu-logs-toggle" type="button" aria-expanded="false" title="Show/hide the emulator app logs (pebble logs)">
-          <span class="emu-diag-caret" aria-hidden="true">▸</span>
+          <span class="emu-diag-caret" aria-hidden="true"></span>
           <span class="emu-diag-summary" id="emu-logs-summary">Emulator logs</span>
         </button>
         <div class="emu-diag-body" id="emu-logs-body" hidden>
@@ -540,6 +540,8 @@ export class EmulatorView {
     this.diagSummary = this.el.querySelector<HTMLElement>("#emu-diag-summary")!;
     this.diagBody = this.el.querySelector<HTMLElement>("#emu-diag-body")!;
     this.diagLog = this.el.querySelector<HTMLElement>("#emu-diag-log")!;
+    // Both disclosure carets are the chev icon; CSS rotates it 180 degrees when open.
+    for (const c of this.el.querySelectorAll(".emu-diag-caret")) c.append(icon("chev", { size: 14 }));
     this.diagToggle = this.el.querySelector<HTMLButtonElement>("#emu-diag-toggle")!;
     this.diagCopyBtn = this.el.querySelector<HTMLButtonElement>("#emu-diag-copy")!;
     this.diagToggle.addEventListener("click", () => this.setDiagExpanded(!this.diagExpanded));
@@ -1233,21 +1235,27 @@ export class EmulatorView {
     const cfg = this.timeCfg;
     if (!cfg) { this.hideTimeBadge(); return; }
     const parts: string[] = [];
+    const speed = (): string => `${RATE_MULT[cfg.rate]}\u00D7 speed`;
     if (cfg.source === "custom") {
       const d = new Date(cfg.customWallMs); // UTC-naive → read via getUTC*
       const label = `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()} ${d.getUTCFullYear()} ` +
         fmtHM(d.getUTCHours(), d.getUTCMinutes(), cfg.hour24);
-      const icon = cfg.rate === "frozen" ? "❄" : cfg.rate !== "1x" ? `⏩ ${cfg.rate}` : "🕒";
-      parts.push(`${icon} ${label}`);
+      parts.push(cfg.rate === "frozen" ? "Paused" : cfg.rate !== "1x" ? speed() : "Custom time");
+      parts.push(label);
     } else if (cfg.rate !== "1x" || cfg.timezone !== this.hostTz) {
-      if (cfg.rate === "frozen") parts.push("❄");
-      else if (cfg.rate !== "1x") parts.push(`⏩ ${cfg.rate}`);
-      if (cfg.timezone !== this.hostTz) parts.push(`🌐 ${cfg.timezone.split("/").pop()?.replace(/_/g, " ") ?? cfg.timezone}`);
+      if (cfg.rate === "frozen") parts.push("Paused");
+      else if (cfg.rate !== "1x") parts.push(speed());
+      if (cfg.timezone !== this.hostTz) parts.push(cfg.timezone.split("/").pop()?.replace(/_/g, " ") ?? cfg.timezone);
     }
     if (parts.length === 0) { this.hideTimeBadge(); return; }
     const now = new Date();
-    parts.push(`sys ${fmtHM(now.getHours(), now.getMinutes(), cfg.hour24)}`);
-    this.timeBadge.textContent = parts.join(" · ");
+    parts.push(`System ${fmtHM(now.getHours(), now.getMinutes(), cfg.hour24)}`);
+    // One span per part; the CSS gap separates them (no middle-dot strings).
+    this.timeBadge.replaceChildren(...parts.map((t) => {
+      const span = document.createElement("span");
+      span.textContent = t;
+      return span;
+    }));
     this.timeBadge.hidden = false;
     this.startBadgeTicker();
   }
@@ -1283,8 +1291,7 @@ export class EmulatorView {
     this.diagExpanded = expanded;
     this.diagBody.hidden = !expanded;
     this.diagToggle.setAttribute("aria-expanded", expanded ? "true" : "false");
-    const caret = this.diagToggle.querySelector(".emu-diag-caret");
-    if (caret) caret.textContent = expanded ? "▾" : "▸";
+    this.diagToggle.querySelector(".emu-diag-caret")?.classList.toggle("is-open", expanded);
     if (expanded) this.renderDiag();
     // Toggling the diag body changes the stage's height; the stage observer re-fits.
   }
@@ -1301,15 +1308,15 @@ export class EmulatorView {
 
   /**
    * Render the collapsible diagnostics panel: a one-line summary (always visible —
-   * `~fps · N log lines · <latest note>`) plus, when expanded, the full timestamped
+   * `~fps, N log lines, <latest note>`) plus, when expanded, the full timestamped
    * session log. Cheap; called on each fps tick and on every log change.
    */
   private renderDiag(): void {
     if (!this.diagnostics) return;
     const n = this.sessionLog.size;
-    const summary = `~${this.fps} fps · ${n} log ${n === 1 ? "line" : "lines"}`;
+    const summary = `~${this.fps} fps, ${n} log ${n === 1 ? "line" : "lines"}`;
     this.diagSummary.textContent = this.lastBootNote
-      ? `${summary} · ${this.lastBootNote.split(" · ")[0]}`
+      ? `${summary}, ${this.lastBootNote.split(BOOT_NOTE_SEP)[0]}`
       : summary;
     if (this.diagExpanded) {
       this.diagLog.textContent = this.sessionLog.toText() || "(empty)";
@@ -1395,15 +1402,14 @@ export class EmulatorView {
     const toggle = this.el.querySelector<HTMLButtonElement>("#emu-logs-toggle")!;
     body.hidden = !expanded;
     toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
-    const caret = toggle.querySelector(".emu-diag-caret");
-    if (caret) caret.textContent = expanded ? "▾" : "▸";
+    toggle.querySelector(".emu-diag-caret")?.classList.toggle("is-open", expanded);
     if (expanded) this.renderEmuLog();
   }
 
   private renderEmuLogSummary(): void {
     const n = this.emuLogLines.length;
     const summary = this.el.querySelector<HTMLElement>("#emu-logs-summary")!;
-    summary.textContent = `Emulator logs · ${n} ${n === 1 ? "line" : "lines"}`;
+    summary.textContent = `Emulator logs, ${n} ${n === 1 ? "line" : "lines"}`;
   }
 
   private renderEmuLog(): void {

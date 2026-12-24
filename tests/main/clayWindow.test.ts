@@ -3,6 +3,7 @@ import {
   parsePhonesimPort,
   extractCloseFragment,
   rewriteClayConfigUrl,
+  clayScrollbarCss,
 } from "../../src/main/clayWindow.js";
 
 describe("parsePhonesimPort", () => {
@@ -144,5 +145,14 @@ describe("rewriteClayConfigUrl", () => {
   it("does not treat an unrelated host as a clay bootstrap", () => {
     expect(rewriteClayConfigUrl("https://notclay.example/#x")).toBe("https://notclay.example/#x");
     expect(rewriteClayConfigUrl("https://pebble.com/#x")).toBe("https://pebble.com/#x");
+  });
+});
+
+describe("clayScrollbarCss", () => {
+  it("styles 8 px scrollbars with the theme colours", () => {
+    const dark = clayScrollbarCss(true);
+    expect(dark).toContain("width: 8px");
+    expect(dark).toContain("rgba(255,255,255,.13)");
+    expect(clayScrollbarCss(false)).toContain("rgba(0,0,0,.14)");
   });
 });

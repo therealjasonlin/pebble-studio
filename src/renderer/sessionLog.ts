@@ -31,9 +31,15 @@ export interface SessionLogOptions {
 
 const DEFAULT_CAP = 300;
 
-/** Phase key for boot-tick collapse: the text before the first " · " separator. */
+/**
+ * The backend joins boot-step fields with a middle dot. It is a protocol
+ * delimiter, not UI text, so it is matched by code point.
+ */
+export const BOOT_NOTE_SEP = / \u00B7 /;
+
+/** Phase key for boot-tick collapse: the text before the first boot-note separator. */
 function phasePrefix(s: string): string {
-  return s.split(" · ")[0];
+  return s.split(BOOT_NOTE_SEP)[0];
 }
 
 export class SessionLog {
@@ -48,7 +54,7 @@ export class SessionLog {
 
   /**
    * Append a boot-progress note. Consecutive ticks for the SAME phase (sharing
-   * the text before the first " · ") collapse onto one updating entry — mirroring
+   * the text before the first separator) collapse onto one updating entry — mirroring
    * the live boot overlay so a stuck phase emitting a tick every 1.5 s doesn't
    * flood the log. A different phase, or any non-boot entry in between, breaks the
    * run so the next tick starts a fresh line.
