@@ -31,11 +31,8 @@ export interface SessionLogOptions {
 
 const DEFAULT_CAP = 300;
 
-/**
- * The backend joins boot-step fields with a middle dot. It is a protocol
- * delimiter, not UI text, so it is matched by code point.
- */
-export const BOOT_NOTE_SEP = / \u00B7 /;
+/** The backend joins boot-step fields (phase, elapsed, probe) with a comma and a space. */
+export const BOOT_NOTE_SEP = /, /;
 
 /** Phase key for boot-tick collapse: the text before the first boot-note separator. */
 function phasePrefix(s: string): string {

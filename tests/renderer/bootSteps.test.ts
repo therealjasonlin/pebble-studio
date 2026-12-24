@@ -5,13 +5,13 @@ describe("bootStepFor", () => {
   it.each<[string, BootStep]>([
     ["Killing stale emulator…", 0],
     ["Checking emulator ports…", 0],
-    ["Stale stack cleared · qemu✗ rfb✗ ws✗", 0],
+    ["Stale stack cleared, qemu down", 0],
     ["Preparing keymap…", 0],
     ["Waiting for emulator state file…", 1],
-    ["Waiting for emulator state file… · 4s · qemu✓", 1],
+    ["Waiting for emulator state file…, 4s, qemu ready", 1],
     ["Waiting for qemu VNC (RFB :5901)…", 1],
     ["Waiting for websockify (ws :6080)…", 2],
-    ["Waiting for websockify (ws :6080)… · 3s · qemu✓", 2],
+    ["Waiting for websockify (ws :6080)…, 3s, qemu ready", 2],
     ["Ready", 3],
     ["Ready (recovered after wipe)", 3],
   ])("maps %j to step %i", (msg, step) => {

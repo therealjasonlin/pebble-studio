@@ -637,6 +637,8 @@ body {
 .emu-finish__name { min-width: 110px; color: var(--text); }
 
 .emu-time-badge {
+  display: inline-flex;
+  gap: 8px;
   font-size: var(--type-caption);
   font-weight: 600;
   color: var(--text-secondary);
@@ -1666,4 +1668,3 @@ body.lib-dragging .ui-tooltip { display: none; }
 /* Disclosure carets (diagnostics, emulator logs): the chev icon, rotated when open. */
 .emu-diag-caret svg { display: block; transition: transform var(--t-enter) var(--ease); }
 .emu-diag-caret.is-open svg { transform: rotate(180deg); }
-.emu-time-badge { display: inline-flex; gap: 8px; }
