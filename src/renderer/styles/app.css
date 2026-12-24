@@ -1843,3 +1843,69 @@ body {
   transition: border-color var(--t-hover) var(--ease);
 }
 .ui-scrub__value:hover, .ui-scrub__value.is-active { border-color: var(--accent); }
+
+/* toast */
+.toast-slot { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 1000; pointer-events: none; }
+.toast {
+  position: relative; overflow: hidden; display: flex; align-items: center; gap: 12px;
+  min-width: 300px; padding: 10px 10px 10px 14px; border-radius: var(--r-lg);
+  background: var(--surface-2); color: var(--text); font-size: 13px;
+  box-shadow: var(--shadow-2); pointer-events: auto;
+  animation: toast-in var(--t-enter) var(--ease);
+}
+.toast.is-leaving { opacity: 0; transform: translateY(6px); transition: opacity var(--t-exit) var(--ease), transform var(--t-exit) var(--ease); }
+.toast__act {
+  margin-left: auto; height: 28px; padding: 0 10px; border-radius: var(--r-sm); border: 0;
+  background: none; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer;
+  transition: background-color var(--t-hover) var(--ease);
+}
+.toast__act:hover { background: var(--surface); }
+.toast__timer {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent);
+  transform-origin: left center; animation: toast-timer linear forwards;
+}
+@keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes toast-timer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+
+/* hold button */
+.ui-hold {
+  position: relative; overflow: hidden; display: inline-flex; align-items: center; justify-content: center;
+  height: 32px; padding: 0 14px; border-radius: var(--r-md); font: inherit; font-size: 13px; font-weight: 600;
+  background: transparent; color: var(--danger-text); border: 1px solid var(--danger);
+  cursor: pointer; user-select: none; white-space: nowrap; touch-action: none;
+  transition: border-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+}
+.ui-hold__fill {
+  position: absolute; inset: 0; background: var(--danger);
+  transform-origin: left center; transform: scaleX(var(--fill, 0));
+}
+.ui-hold__label { position: relative; display: inline-flex; align-items: center; gap: 6px; }
+.ui-hold__label svg { width: 14px; height: 14px; }
+.ui-hold.is-armed { color: var(--text); }
+.ui-hold.is-done { border-color: var(--on); color: var(--on); }
+
+/* progress button */
+.ui-prog { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.ui-prog__face {
+  position: relative; overflow: hidden; display: inline-flex; align-items: center; justify-content: center;
+  height: 36px; padding: 0 16px; border-radius: var(--r-md); border: 0; font: inherit; font-size: 13px; font-weight: 600;
+  background: var(--text); color: var(--bg); cursor: pointer; font-variant-numeric: tabular-nums;
+  transition: background-color var(--t-enter) var(--ease), color var(--t-enter) var(--ease), transform var(--t-press) var(--ease);
+}
+.ui-prog__face:active:not(.is-busy) { transform: scale(.97); }
+.ui-prog__bar {
+  position: absolute; inset: 0; background: var(--accent); opacity: .9;
+  transform-origin: left center; transform: scaleX(0); transition: transform var(--t-hover) linear;
+}
+.ui-prog__label { position: relative; display: inline-flex; align-items: center; gap: 8px; }
+.ui-prog__label svg { width: 16px; height: 16px; }
+.ui-prog__face.is-busy { background: var(--surface-2); color: var(--text); cursor: default; }
+.ui-prog__face.is-done { background: var(--on); color: var(--on-ink, #0b2a1a); }
+.ui-prog__face.is-error { background: var(--danger); color: var(--on-ink, #0b2a1a); }
+.ui-prog__step { min-height: 18px; font-size: 12px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.ui-prog__step.is-error { color: var(--danger-text); }
+
+@media (prefers-reduced-motion: reduce) {
+  .toast, .toast__timer { animation-duration: 1ms !important; }
+  .toast.is-leaving, .ui-prog__bar, .ui-prog__face { transition-duration: 1ms !important; }
+}
