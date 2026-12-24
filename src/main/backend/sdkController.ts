@@ -453,6 +453,7 @@ export async function importSdkCore(
   ctx: WinRuntimeCtx,
   pickedPath: string,
   deps: InstallSdkDeps,
+  expectedVersion?: string,
 ): Promise<string> {
   const log = deps.onProgress ?? (() => {});
   const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
@@ -493,6 +494,11 @@ export async function importSdkCore(
       throw new Error("No Pebble SDK found in the upload (missing sdk-core/manifest.json).");
     }
     const { sdkCoreDir, version } = found;
+    // Verify BEFORE any rm/cp/write so a mismatched archive can't overwrite an
+    // existing SDKs\<version> it merely claims to be.
+    if (expectedVersion !== undefined && version !== expectedVersion) {
+      throw new Error(`The archive's version (${version}) doesn't match the requested version (${expectedVersion}).`);
+    }
 
     // 3. Copy it into the persist dir as SDKs\<version>\sdk-core (replace any prior).
     log(`Installing Pebble SDK ${version}…`);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -502,6 +502,26 @@ describe("importSdkCore (import without activating)", () => {
       expect(existsSync(join(sdkRoot, "SDKs", "4.33.1", "sdk-core", "manifest.json"))).toBe(true);
       expect(existsSync(join(sdkRoot, "SDKs", "4.33.1", "sdk-core", ".complete"))).toBe(true);
       expect(existsSync(join(sdkRoot, ".active-sdk"))).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a mismatched expectedVersion throws before touching an existing SDKs\\<ver>", async () => {
+    const root = await mkdtemp(join(tmpdir(), "impcore2-"));
+    try {
+      const src = join(root, "src", "sdk-core");
+      await mkdir(src, { recursive: true });
+      await writeFile(join(src, "manifest.json"), sdkCoreManifest("4.17"));
+      const ctx = { packaged: false, resourcesPath: root, repoRoot: root, userDataDir: join(root, "ud") };
+      const existing = join(root, "ud", "pebble-data", "pebble-sdk", "SDKs", "4.17", "sdk-core");
+      await mkdir(existing, { recursive: true });
+      await writeFile(join(existing, "marker.txt"), "keep me");
+      await expect(
+        importSdkCore(ctx, join(root, "src"), { run: async () => ({ code: 1, stdout: "", stderr: "" }) }, "4.33.1"),
+      ).rejects.toThrow(/version/i);
+      expect(await readFile(join(existing, "marker.txt"), "utf8")).toBe("keep me");
+      expect(existsSync(join(existing, "manifest.json"))).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

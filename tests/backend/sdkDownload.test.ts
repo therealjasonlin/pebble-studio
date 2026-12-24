@@ -3,7 +3,7 @@ import { mkdtemp, rm, readdir, stat, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { downloadSdk, isDownloadInFlight, _resetDownloadState, SDK_DOWNLOAD_MAX_BYTES, type HttpGet, type DownloadProgress } from "../../src/main/backend/sdkDownload.js";
+import { downloadSdk, sweepDownloadTmp, cancelInFlightDownload, isDownloadInFlight, _resetDownloadState, SDK_DOWNLOAD_MAX_BYTES, type HttpGet, type DownloadProgress } from "../../src/main/backend/sdkDownload.js";
 
 const DETAIL_URL = "https://sdk.repebble.com/v1/files/sdk-core/4.33.1?channel=";
 const ARCHIVE_URL = "https://sdk.repebble.com/sdk-core-4.33.1.tar.bz2";
@@ -38,10 +38,10 @@ describe("downloadSdk", () => {
     const get = fakeGet({ archive: chunks([bytes(10), bytes(20), bytes(30)]), headers: { "content-length": "60" } });
     const r = await downloadSdk("4.33.1", base(get, {
       onProgress: (p: DownloadProgress) => prog.push(p),
-      import: async (p: string) => { importPath = p; sizeAtImport = (await stat(p)).size; return "4.33.1"; },
+      import: async (p: string, _v: string) => { importPath = p; sizeAtImport = (await stat(p)).size; return "4.33.1"; },
     })).promise;
     expect(r).toBe("4.33.1");
-    expect(prog.map((p) => p.received)).toEqual([10, 30, 60]);
+    expect(prog.filter((p) => p.phase === "downloading").map((p) => p.received)).toEqual([10, 30, 60]);
     expect(prog[0].total).toBe(60);
     expect(importPath.startsWith(tmpRoot())).toBe(true);
     expect(sizeAtImport).toBe(60);
@@ -106,23 +106,62 @@ describe("downloadSdk", () => {
     expect(existsSync(tmpRoot())).toBe(false);
   });
 
-  it("manifest mismatch rejects and removes the imported tree if new", async () => {
-    const removed: string[] = [];
-    const get = fakeGet({});
-    await expect(downloadSdk("4.33.1", base(get, { import: async () => "4.17", listVersions: async () => ["4.44"], removeVersion: async (v: string) => { removed.push(v); } })).promise).rejects.toThrow(/version/i);
-    expect(removed).toEqual(["4.17"]);
+  it("passes the requested version to import and rejects a mismatched result", async () => {
+    let asked = "";
+    await expect(downloadSdk("4.33.1", base(fakeGet({}), { import: async (_p: string, v: string) => { asked = v; return "4.17"; } })).promise).rejects.toThrow(/version/i);
+    expect(asked).toBe("4.33.1");
   });
 
-  it("manifest mismatch keeps a tree that already existed", async () => {
-    const removed: string[] = [];
-    await expect(downloadSdk("4.33.1", base(fakeGet({}), { import: async () => "4.17", listVersions: async () => ["4.17"], removeVersion: async (v: string) => { removed.push(v); } })).promise).rejects.toThrow(/version/i);
-    expect(removed).toEqual([]);
+  it("emits an importing progress event before import is called", async () => {
+    const order: string[] = [];
+    await downloadSdk("4.33.1", base(fakeGet({}), {
+      onProgress: (p: DownloadProgress) => order.push(p.phase),
+      import: async () => { order.push("import"); return "4.33.1"; },
+    })).promise;
+    expect(order).toEqual(["downloading", "importing", "import"]);
   });
 
-  it("default removal deletes the real SDKs\\<v> tree when new", async () => {
-    const sdks = join(root, "pebble-sdk", "SDKs");
-    await expect(downloadSdk("4.33.1", base(fakeGet({}), { import: async () => { await mkdir(join(sdks, "4.17"), { recursive: true }); return "4.17"; } })).promise).rejects.toThrow(/version/i);
-    expect(existsSync(join(sdks, "4.17"))).toBe(false);
+  it("cancel during the detail fetch rejects with cancel", async () => {
+    const get: HttpGet = (_u, signal) => new Promise((_r, rej) => signal.addEventListener("abort", () => rej(new Error("aborted by net")), { once: true }));
+    const h = downloadSdk("4.33.1", base(get));
+    h.cancel();
+    await expect(h.promise).rejects.toThrow(/cancel/i);
+  });
+
+  it("keeps a network error message from the detail fetch", async () => {
+    const get: HttpGet = async () => { throw new Error("ECONNRESET boom"); };
+    await expect(downloadSdk("4.33.1", base(get)).promise).rejects.toThrow(/ECONNRESET boom/);
+  });
+
+  it("keeps a body read error from the detail fetch", async () => {
+    async function* bad() { throw new Error("detail stream broke"); yield new Uint8Array(); }
+    const get: HttpGet = async () => ({ status: 200, headers: {}, body: bad() });
+    await expect(downloadSdk("4.33.1", base(get)).promise).rejects.toThrow(/detail stream broke/);
+  });
+
+  it("sweepDownloadTmp removes leftovers, only when idle", async () => {
+    await mkdir(join(tmpRoot(), "4.1-abc"), { recursive: true });
+    await mkdir(join(tmpRoot(), "4.2-def"), { recursive: true });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    async function* slow() { await gate; yield bytes(1); }
+    const h = downloadSdk("4.33.1", base(fakeGet({ archive: slow() })));
+    await sweepDownloadTmp(tmpRoot());
+    expect((await readdir(tmpRoot())).length).toBeGreaterThanOrEqual(2);
+    release();
+    await h.promise;
+    await sweepDownloadTmp(tmpRoot());
+    expect(await readdir(tmpRoot())).toEqual([]);
+  });
+
+  it("cancelInFlightDownload aborts the running download", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    async function* slow() { await gate; yield bytes(1); }
+    const h = downloadSdk("4.33.1", base(fakeGet({ archive: slow() })));
+    cancelInFlightDownload();
+    await expect(h.promise).rejects.toThrow(/cancel/i);
+    release();
   });
 
   it("allows only one download at a time", async () => {

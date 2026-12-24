@@ -7,7 +7,7 @@
 import { createWriteStream } from "node:fs";
 import { mkdir, readdir, rm, statfs } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { isAllowedSdkUrl, parseSdkDetail } from "./sdkCatalog.js";
 
 export const SDK_DOWNLOAD_MAX_BYTES = 200 * 1024 * 1024;
@@ -15,28 +15,39 @@ export const SDK_DOWNLOAD_MAX_BYTES = 200 * 1024 * 1024;
 const MIN_FREE_HEADROOM_BYTES = 512 * 1024 * 1024;
 const VERSION_RE = /^\d+(\.\d+)+$/;
 
-export interface DownloadProgress { version: string; received: number; total: number | null }
+export interface DownloadProgress { version: string; phase: "downloading" | "importing"; received: number; total: number | null }
 export interface HttpGet {
   (url: string, signal: AbortSignal): Promise<{ status: number; headers: Record<string, string>; body: AsyncIterable<Uint8Array> }>;
 }
 export interface SdkDownloadDeps {
   get: HttpGet;
   /** Import the downloaded archive (no activation); resolves to the imported version. */
-  import: (archivePath: string) => Promise<string>;
+  import: (archivePath: string, expectedVersion: string) => Promise<string>;
   /** `<persist>\pebble-sdk\.download-tmp`; SDKs live in its sibling `SDKs`. */
   tmpRoot: string;
   onProgress?: (p: DownloadProgress) => void;
   freeBytes?: () => Promise<number>;
-  /** Versions currently under `SDKs\` (default: readdir of the sibling SDKs dir). */
-  listVersions?: () => Promise<string[]>;
-  /** Remove `SDKs\<v>` (default: contained rm under the sibling SDKs dir). */
-  removeVersion?: (v: string) => Promise<void>;
 }
 
 let inFlight = false;
+let currentCancel: (() => void) | null = null;
+/** For a before-quit hook: abort any running download (its temp dir is removed by its own cleanup). */
+export function cancelInFlightDownload(): void { currentCancel?.(); }
+
+/** Remove every leftover entry under `tmpRoot` (crash/quit mid-download). No-op while a download runs. */
+export async function sweepDownloadTmp(tmpRoot: string): Promise<void> {
+  if (inFlight) return;
+  const root = resolve(tmpRoot);
+  const names = await readdir(root).catch(() => [] as string[]);
+  for (const n of names) {
+    const p = resolve(root, n);
+    if (dirname(p) !== root) continue;
+    await rm(p, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  }
+}
 export function isDownloadInFlight(): boolean { return inFlight; }
 /** Test-only. */
-export function _resetDownloadState(): void { inFlight = false; }
+export function _resetDownloadState(): void { inFlight = false; currentCancel = null; }
 
 const CANCELLED = "Download cancelled.";
 
@@ -65,15 +76,15 @@ export function downloadSdk(version: string, deps: SdkDownloadDeps): { promise: 
   aborted.catch(() => {});
   const race = <T>(p: Promise<T>): Promise<T> => Promise.race([p, aborted]);
   const tmpDir = join(deps.tmpRoot, `${version}-${randomBytes(6).toString("hex")}`);
-  const sdksDir = join(dirname(deps.tmpRoot), "SDKs");
 
+  currentCancel = () => ac.abort();
   const run = async (): Promise<string> => {
     // 1. Detail JSON.
     const detailRes = await race(deps.get(`https://sdk.repebble.com/v1/files/sdk-core/${version}?channel=`, ac.signal));
     checkStatus(detailRes.status, "SDK details");
+    const raw = (await race(readAll(detailRes.body, 1024 * 1024))).toString("utf8");
     let json: unknown;
-    try { json = JSON.parse((await race(readAll(detailRes.body, 1024 * 1024))).toString("utf8")); }
-    catch { throw new Error("The SDK server sent unreadable details."); }
+    try { json = JSON.parse(raw); } catch { throw new Error("The SDK server sent unreadable details."); }
     const detail = parseSdkDetail(json);
     if (!detail) throw new Error(`SDK ${version} is unavailable (no download).`);
     if (!isAllowedSdkUrl(detail.url)) throw new Error("The SDK download address is not allowed.");
@@ -108,7 +119,7 @@ export function downloadSdk(version: string, deps: SdkDownloadDeps): { promise: 
         received += chunk.byteLength;
         if (received > SDK_DOWNLOAD_MAX_BYTES) throw new Error("The SDK archive is too large to download.");
         if (!out.write(chunk)) await race(Promise.race([new Promise<void>((r) => out.once("drain", () => r())), outDone]));
-        deps.onProgress?.({ version, received, total });
+        deps.onProgress?.({ version, phase: "downloading", received, total });
       }
       if (ac.signal.aborted) throw new Error(CANCELLED);
       out.end();
@@ -120,21 +131,18 @@ export function downloadSdk(version: string, deps: SdkDownloadDeps): { promise: 
       throw e;
     }
 
-    // 3. Import (never activates), then verify the manifest version.
-    const before = new Set(await (deps.listVersions ?? (() => readdir(sdksDir).catch(() => [] as string[])))());
-    const got = await deps.import(archivePath);
-    if (got !== version) {
-      if (VERSION_RE.test(got) && !before.has(got)) {
-        await (deps.removeVersion ?? ((v) => removeContained(sdksDir, v)))(got).catch(() => {});
-      }
-      throw new Error(`The archive's version (${got}) doesn't match the requested version (${version}).`);
-    }
+    // 3. Import (never activates). Cancel is no longer possible past this point;
+    //    importSdkCore verifies the manifest version before writing anything.
+    deps.onProgress?.({ version, phase: "importing", received, total });
+    const got = await deps.import(archivePath, version);
+    if (got !== version) throw new Error(`The archive's version (${got}) doesn't match the requested version (${version}).`);
     return got;
   };
 
   const promise = run().finally(async () => {
     await rm(tmpDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
     inFlight = false;
+    currentCancel = null;
   });
   return { promise, cancel: () => ac.abort() };
 }
@@ -144,10 +152,4 @@ async function nearestDir(p: string): Promise<string> {
   for (;;) {
     try { await readdir(d); return d; } catch { const up = dirname(d); if (up === d) return d; d = up; }
   }
-}
-
-async function removeContained(sdksDir: string, v: string): Promise<void> {
-  const tree = resolve(sdksDir, v);
-  if (!tree.startsWith(resolve(sdksDir) + sep)) return;
-  await rm(tree, { recursive: true, force: true });
 }
