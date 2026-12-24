@@ -2,6 +2,7 @@ import { resolveTheme, applyTheme } from "./theme.js";
 import { EmulatorView } from "./components/EmulatorView.js";
 import { VersionSwitcher } from "./components/VersionSwitcher.js";
 import { AppLibrary } from "./components/AppLibrary.js";
+import { scheduleFaceThumb } from "./thumbCapture.js";
 import { ChangelogModal } from "./components/ChangelogModal.js";
 import { CaptureBar } from "./components/CaptureBar.js";
 import { NavRail } from "./components/NavRail.js";
@@ -171,10 +172,23 @@ function selectPlatform(id: PlatformId): void {
 }
 
 const switcher = new VersionSwitcher((id: PlatformId) => selectPlatform(id), initialPlatform);
+let cancelThumb: () => void = () => {};
 const library = new AppLibrary(
   () => switcher.value,
   (platformId: string) => view.reconnectAfterClear(platformId as PlatformId),
   () => view.isLive(),
+  (entry: LibraryEntry) => {
+    // Watchface thumbnails: capture the screen 2 s after a face reaches the front.
+    // Only the newest schedule fires; a model switch mid-delay drops the capture.
+    cancelThumb();
+    const platformAtStart = switcher.value;
+    cancelThumb = scheduleFaceThumb(entry, {
+      stillRunning: (path) => library.runningPath === path,
+      snapshot: async () => (switcher.value === platformAtStart ? view.snapshotPng() : null),
+      save: (uuid, png) => window.studio.thumbSave(uuid, png),
+      refresh: () => void library.refresh(),
+    });
+  },
 );
 
 // Application-menu wiring (v1.0.0): File → Install PBW / Clear Emulator reuse the

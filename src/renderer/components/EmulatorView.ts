@@ -1746,6 +1746,37 @@ export class EmulatorView {
     else this.logEvent("info", "Pebble Health: activation not confirmed (bridge never became ready)");
   }
 
+  /**
+   * PNG of the logical screen only (no frame): the noVNC framebuffer at the
+   * watch's native size, round models masked to a circle. Null when not live
+   * or no framebuffer is available.
+   */
+  async snapshotPng(): Promise<Uint8Array | null> {
+    if (this.state !== "live" || !this.currentPlatform) return null;
+    const src = this.findVncCanvas();
+    if (!src || src.width === 0 || src.height === 0) return null;
+    const p = getPlatform(this.currentPlatform);
+    const out = document.createElement("canvas");
+    out.width = p.width;
+    out.height = p.height;
+    const ctx = out.getContext("2d");
+    if (!ctx) return null;
+    if (p.round) {
+      ctx.beginPath();
+      ctx.arc(p.width / 2, p.height / 2, Math.min(p.width, p.height) / 2, 0, Math.PI * 2);
+      ctx.clip();
+    }
+    ctx.imageSmoothingEnabled = false;
+    try {
+      ctx.drawImage(src, 0, 0, p.width, p.height);
+    } catch {
+      return null;
+    }
+    const blob = await new Promise<Blob | null>((res) => out.toBlob(res, "image/png"));
+    if (!blob) return null;
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+
   /** Whether the emulator is currently live (VNC connected). Injected into
    * AppLibrary so it can queue installs instead of hitting a dead emulator. */
   isLive(): boolean {
