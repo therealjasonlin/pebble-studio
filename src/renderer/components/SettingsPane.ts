@@ -1681,7 +1681,7 @@ export class SettingsPane {
     this.captureDirValue.textContent = dir;
   }
 
-  /** Format "4.17 (custom, full launcher)" / "4.9.169 (bundled, full launcher)". */
+  /** Format "4.17 (custom, full launcher)" / "4.44 (bundled, full launcher)". */
   private sdkLabel(info: { version: string; source: "custom" | "bundled"; fullLauncher: boolean }): string {
     const fw = info.fullLauncher ? "full launcher" : "stock firmware";
     return `${info.version} (${info.source}, ${fw})`;

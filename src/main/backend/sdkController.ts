@@ -74,14 +74,14 @@ export interface FullLauncherReport {
  * Firmware version each board's BUNDLED overlay blobs actually are. The overlay
  * must never DOWNGRADE an uploaded SDK (#8/#11: a 4.17 upload overlaid with these
  * boots old firmware, and 4.17-built .pbws are rejected with "requires a newer
- * version of the Pebble firmware"). Modern boards carry the normal-shell v4.13.0
- * build (2026-06-15, coredevices/PebbleOS); legacy boards carry the 4.9.169
+ * version of the Pebble firmware"). Modern boards carry the normal-shell v4.48.3
+ * build (coredevices/PebbleOS release v4.48.3); legacy boards carry the 4.9.169
  * sdk-core firmware (health-seeded SPI). Update alongside vendor/pebble-sdk fw.
  */
 export const BUNDLED_FW_VERSIONS: Readonly<Record<string, string>> = {
-  emery: "4.13.0",
-  gabbro: "4.13.0",
-  flint: "4.13.0",
+  emery: "4.48.3",
+  gabbro: "4.48.3",
+  flint: "4.48.3",
   basalt: "4.9.169",
   chalk: "4.9.169",
   diorite: "4.9.169",
@@ -90,14 +90,14 @@ export const BUNDLED_FW_VERSIONS: Readonly<Record<string, string>> = {
 /**
  * The app-compat SDK-version MINOR each board's BUNDLED overlay firmware
  * ADVERTISES (firmware accepts an app iff app.minor <= this AND major==5 — see
- * PebbleOS app_install_manager.c). Modern boards carry the normal-shell gate-101
- * build (v4.13.0 code with PROCESS_INFO_CURRENT_SDK_VERSION_MINOR raised to
- * 0x65); legacy boards carry the 4.9.169 firmware (minor 86). This is the REAL
+ * PebbleOS app_install_manager.c). Modern boards carry the stock normal-shell
+ * v4.48.3 build (PROCESS_INFO_CURRENT_SDK_VERSION_MINOR 0x74 = 116, from
+ * pebble/process_management/pebble_process_info.h:195); legacy boards carry the 4.9.169 firmware (minor 86). This is the REAL
  * "will apps be rejected?" signal — a per-board number, not the SDK's release
  * string. Update alongside vendor/pebble-sdk fw. (Major is 5 for all.)
  */
 export const BUNDLED_FW_MINORS: Readonly<Record<string, number>> = {
-  emery: 101, gabbro: 101, flint: 101,
+  emery: 116, gabbro: 116, flint: 116,
   basalt: 86, chalk: 86, diorite: 86,
 };
 

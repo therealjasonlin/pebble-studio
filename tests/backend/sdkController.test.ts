@@ -9,6 +9,7 @@ import {
   isVersionNewer,
   parseAppSdkMinor,
   BUNDLED_FW_MINORS,
+  BUNDLED_FW_VERSIONS,
   invalidateVersionSnapshots,
   EXTRACT_PY,
   EXTRACT_OK_TOKEN,
@@ -228,27 +229,27 @@ describe("applyFullLauncherFirmware", () => {
 
   // ── #8/#11 fix (v3.0.11): never make apps un-installable ──────────────────
   // The overlay keeps the unlocked launcher, but the bundled blobs advertise a
-  // pinned app SDK-minor (modern 101, legacy 86 — BUNDLED_FW_MINORS). Firmware
+  // pinned app SDK-minor (modern 116, legacy 86 — BUNDLED_FW_MINORS). Firmware
   // accepts an app iff app.minor <= fw.minor (app_install_manager.c). So the gate
   // compares the UPLOADED SDK's per-board app-minor against the bundled firmware's
   // minor — the real "would apps be rejected?" test — NOT the SDK release string.
-  it("gates on app-minor: a 4.17-style SDK (modern app 101, legacy 86) is fully compatible", async () => {
+  it("gates on app-minor: a 4.17-style SDK (modern app 116, legacy 86) is fully compatible", async () => {
     const fs = fakeFwFs(fullPresent());
-    // emery/gabbro/flint app-minor 101 <= fw 101; basalt/chalk/diorite 86 <= 86.
+    // emery/gabbro/flint app-minor 116 <= fw 116; basalt/chalk/diorite 86 <= 86.
     const r = await applyFullLauncherFirmware(fs, {
       ...paths,
-      appMinorFor: (b) => (["emery", "gabbro", "flint"].includes(b) ? 101 : 86),
+      appMinorFor: (b) => (["emery", "gabbro", "flint"].includes(b) ? 116 : 86),
     });
     expect(r.applied.sort()).toEqual([...FW_REFRESH_BOARDS].sort());
     expect(r.skippedNewer).toEqual([]);
     expect(fs.has(MARKER)).toBe(true);
   });
 
-  it("gates on app-minor: an app needing 102 on emery is skipped as incompatible", async () => {
+  it("gates on app-minor: an app needing 117 on emery is skipped as incompatible", async () => {
     const fs = fakeFwFs(fullPresent());
     const r = await applyFullLauncherFirmware(fs, {
       ...paths,
-      appMinorFor: (b) => (b === "emery" ? 102 : null),
+      appMinorFor: (b) => (b === "emery" ? 117 : null),
     });
     expect(r.skippedNewer).toContain("emery");
     expect(r.applied).not.toContain("emery");
@@ -425,11 +426,15 @@ describe("parseAppSdkMinor", () => {
   it("returns null when absent", () => {
     expect(parseAppSdkMinor("nope")).toBeNull();
   });
-  it("bundled modern firmware advertises 101 after the rebuild", () => {
-    expect(BUNDLED_FW_MINORS.emery).toBe(101);
-    expect(BUNDLED_FW_MINORS.gabbro).toBe(101);
-    expect(BUNDLED_FW_MINORS.flint).toBe(101);
+  it("bundled modern firmware (v4.48.3) advertises 116", () => {
+    expect(BUNDLED_FW_MINORS.emery).toBe(116);
+    expect(BUNDLED_FW_MINORS.gabbro).toBe(116);
+    expect(BUNDLED_FW_MINORS.flint).toBe(116);
     expect(BUNDLED_FW_MINORS.basalt).toBe(86);
+  });
+  it("bundled modern firmware version is 4.48.3, legacy 4.9.169", () => {
+    expect(BUNDLED_FW_VERSIONS.gabbro).toBe("4.48.3");
+    expect(BUNDLED_FW_VERSIONS.basalt).toBe("4.9.169");
   });
 });
 

@@ -26,3 +26,6 @@ vendor/pebble-sdk/
 
 # Firmware build staging + backups (big binaries; not committed)
 vendor/factory-snapshots/
+
+# Retired bundled SDKs moved aside (never shipped)
+vendor/pebble-sdk-retired/

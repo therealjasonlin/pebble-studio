@@ -45,7 +45,7 @@ import { snapshotBundleDir } from "./snapshotManager.js";
 // Pure helpers
 // ---------------------------------------------------------------------------
 
-/** Matches a bare SDK version dir name like `4.9.169` or `4.9`. */
+/** Matches a bare SDK version dir name like `4.44` or `4.9.169`. */
 const VERSION_RE = /^\d+(\.\d+)+$/;
 
 /**
