@@ -255,46 +255,6 @@ body {
 /* Menu rows: a fixed-width lead so the 22 px mini watches line up. */
 .ui-menu__lead .picker-mini { width: 22px; height: 22px; }
 
-/* ── Fluent toggle switch (pill track + knob, accent when on) ─────────────── */
-.fluent-switch {
-  --switch-w: 40px;
-  --switch-h: 20px;
-  --knob: 12px;
-  position: relative;
-  flex: 0 0 auto;
-  width: var(--switch-w);
-  height: var(--switch-h);
-  padding: 0;
-  border-radius: 999px;
-  background: var(--control);
-  border: 1px solid var(--text-secondary);
-  cursor: pointer;
-  transition: background-color var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease);
-}
-.fluent-switch:hover { background: var(--control-hover); }
-.fluent-switch:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
-.fluent-switch-knob {
-  position: absolute;
-  top: 50%;
-  left: 3px;
-  width: var(--knob);
-  height: var(--knob);
-  border-radius: 50%;
-  background: var(--text-secondary);
-  transform: translateY(-50%);
-  transition: transform var(--t-hover) var(--ease), background-color var(--t-hover) var(--ease),
-    width var(--t-hover) var(--ease), height var(--t-hover) var(--ease);
-}
-.fluent-switch--on {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-.fluent-switch--on:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-.fluent-switch--on .fluent-switch-knob {
-  background: var(--accent-fg);
-  transform: translate(calc(var(--switch-w) - var(--knob) - 8px), -50%);
-}
-
 /* ── Workspace: nav rail + persistent stage + swappable inspector ─────────── */
 .workspace {
   flex: 1 1 auto;
@@ -947,27 +907,18 @@ body {
   vertical-align: middle;
 }
 .help-tip__glyph {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  border: 1px solid color-mix(in srgb, var(--text-secondary) 50%, transparent);
-  color: var(--text-secondary);
-  /* Center the "?" optically in the smaller circle: a 1-char flex box with a
-     line-height matching the inner height, no padding, so it sits dead-center. */
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 1;
-  text-align: center;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-tertiary);
   cursor: help;
+  transition: color var(--t-hover) var(--ease);
 }
+.help-tip__glyph svg { width: 14px; height: 14px; }
 .help-tip:hover .help-tip__glyph,
 .help-tip:focus-visible .help-tip__glyph {
   color: var(--text);
-  border-color: var(--text-secondary);
 }
 .help-tip__bubble {
   position: absolute;
@@ -981,24 +932,21 @@ body {
   max-width: 240px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--surface-2);
+  background: var(--menu-bg);
   color: var(--text);
-  border: 1px solid var(--border);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-1);
   font-size: 12px;
   font-weight: 400;
   line-height: 1.45;
   opacity: 0;
   visibility: hidden;
-  transform: translateY(-3px);
-  transition: opacity 0.12s ease, transform 0.12s ease;
+  transition: opacity var(--t-hover) var(--ease), visibility var(--t-hover);
   pointer-events: none;
 }
 .help-tip:hover .help-tip__bubble,
 .help-tip:focus-visible .help-tip__bubble {
   opacity: 1;
   visibility: visible;
-  transform: translateY(0);
 }
 /* Hover tooltip for an action button (e.g. the SDK upload buttons): a themed
    bubble that says what the button accepts. Mirrors .help-tip__bubble but anchors
@@ -1011,30 +959,28 @@ body {
   position: absolute;
   bottom: calc(100% + 6px);
   left: 50%;
-  transform: translateX(-50%) translateY(3px);
+  transform: translateX(-50%);
   z-index: 60;
   width: max-content;
   max-width: 240px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--surface-2);
+  background: var(--menu-bg);
   color: var(--text);
-  border: 1px solid var(--border);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-1);
   font-size: 12px;
   font-weight: 400;
   line-height: 1.45;
   text-align: left;
   opacity: 0;
   visibility: hidden;
-  transition: opacity 0.12s ease, transform 0.12s ease;
+  transition: opacity var(--t-hover) var(--ease), visibility var(--t-hover);
   pointer-events: none;
 }
 .btn-tip:hover .btn-tip__bubble,
 .btn-tip:focus-within .btn-tip__bubble {
   opacity: 1;
   visibility: visible;
-  transform: translateX(-50%) translateY(0);
 }
 .settings-row-label { color: var(--text); }
 .settings-row-desc { color: var(--text-secondary); margin: 0; }
@@ -1044,39 +990,30 @@ body {
   flex-direction: column;
   gap: 8px;
 }
-.lib-pick-btn--active {
-  border-color: var(--accent);
-  color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+.ui-btn.is-armed { border-color: var(--accent); color: var(--accent-text); }
+/* Apply-button cue: a staged edit (custom time, battery, simulated weather)
+   hasn't been pushed to the watch yet, so its apply button takes the accent
+   border and text. Static: nothing moves on its own. */
+.ui-btn.needs-apply { border-color: var(--accent); color: var(--accent-text); }
+/* Buttons in a section sit at their own width, and `hidden` (contextual
+   buttons such as Run custom time) must win over .ui-btn's display. */
+.settings-section > .ui-btn { align-self: flex-start; }
+.ui-btn[hidden] { display: none; }
+
+/* Boolean rows: label (and its "?" tip) on the left, the switch with its
+   On/Off word on the right. The switch keeps the label as its accessible name,
+   visually hidden; the visible label is aria-hidden and forwards clicks. */
+.settings-switch-row .settings-row-label { cursor: pointer; }
+.ui-switch--bare { flex: none; }
+.ui-switch--bare .ui-switch__btn { width: auto; }
+.ui-switch--bare .ui-switch__label {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
 }
-/* Apply-button attention cue (v2.1.8): when the staged custom-time config (date,
-   time, OR rate) hasn't been pushed to the watch yet, pulse the "Run custom time"
-   button so it's obvious that edits don't take effect until applied. Platform-
-   agnostic — the staged-edit/apply model is shared across all watch platforms.
-   Mirrors .emu-action--attn but uses the accent (a prompt, not an error).
-   Toggled in SettingsPane.renderTimeStatus via .timeDirty. */
-/* Doubled class = specificity (0,2,0) so it beats the base .lib-pick-btn rule,
-   which appears LATER in this file and would otherwise reset border/color on a
-   tie. The accent border + tinted fill are WITHIN the button box (clip-proof —
-   the settings panel scrolls and would clip an outside box-shadow ring), so the
-   cue always shows; the halo pulse is an extra flourish on top. */
-.lib-pick-btn.lib-pick-btn--needs-apply {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, var(--control));
-  animation: pick-btn-attn-pulse 1.4s var(--ease) infinite;
-}
-.lib-pick-btn.lib-pick-btn--needs-apply:hover {
-  background: color-mix(in srgb, var(--accent) 22%, var(--control));
-  border-color: var(--accent);
-}
-@keyframes pick-btn-attn-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 50%, transparent); }
-  50%      { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .lib-pick-btn.lib-pick-btn--needs-apply { animation: none; }
-}
+/* segmented / scrubNumber have no disabled state; an inert group reads as off. */
+.ui-seg.is-disabled, .ui-scrub.is-disabled { opacity: .45; }
+.settings-pane .ui-scrub__label { color: var(--text); font-size: var(--type-body); }
+
 /* Hosts the "Startup watch" dropdown. */
 .settings-default-watch {
   display: flex;
@@ -1095,7 +1032,7 @@ body {
   align-items: stretch;
   gap: 6px;
 }
-.settings-watch-label { color: var(--text); }
+.settings-watch-label { color: var(--text); flex: none; }
 .settings-watch-select {
   appearance: none;
   -webkit-appearance: none;
@@ -1119,11 +1056,7 @@ body {
    a second line. */
 .settings-watch-select--compact { min-width: 96px; }
 .settings-watch-select:hover { border-color: var(--border-strong); }
-.settings-watch-select:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
+.settings-watch-select:focus-visible { border-color: var(--accent); }
 /* Disabled custom-time controls (date/time/rate/tz when Time source = System).
    `appearance:none` strips the native disabled dimming, so grey them explicitly. */
 .settings-watch-select:disabled {
@@ -1144,15 +1077,23 @@ body {
 .settings-time-selects .settings-watch-select {
   min-width: 0;
 }
-/* The "Run custom time" button greys out alongside its controls. */
+/* A disabled pick button greys out. */
 .lib-pick-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 
-.settings-time-status { font-size: var(--type-caption); margin-top: 6px; }
-.settings-time-status--running { color: var(--success); font-weight: 600; }
-.settings-time-status--edited { color: var(--text-secondary); }
+/* Run / Reset for a custom time: shown only in Custom; the row collapses
+   when both are hidden (System). */
+.settings-time-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.settings-time-buttons:not(:has(> :not([hidden]))) { display: none; }
+.settings-time-status {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: var(--type-caption); color: var(--text-secondary); margin-top: 6px;
+}
+.settings-time-status:empty { display: none; }
+.settings-time-status .ui-status { font-size: var(--type-caption); color: var(--text); }
+.settings-time-status__text { font-variant-numeric: tabular-nums; }
 
 /* ── App library ─────────────────────────────────────────────────────────── */
 .lib-panel {
@@ -1373,76 +1314,34 @@ body {
 /* ── Capture bar ─────────────────────────────────────────────────────────── */
 .capture-bar {
   display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.capture-field {
+  display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
 }
 .capture-label {
   font-size: var(--type-body);
-  color: var(--text-secondary);
-}
-.capture-select {
-  appearance: none;
-  -webkit-appearance: none;
-  background:
-    var(--raised)
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%23808080' stroke-width='1.5'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E")
-    no-repeat right 8px center;
   color: var(--text);
-  border: 1px solid var(--border);
-  border-bottom-color: var(--control-bottom);
-  border-radius: var(--radius-sm);
-  padding: 6px 26px 6px 10px;
-  font: inherit;
-  font-size: var(--type-body);
-  cursor: pointer;
-  transition: border-color var(--t-hover) var(--ease);
 }
-.capture-select:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-
-.capture-btn {
-  background: var(--accent);
-  color: var(--accent-fg);
-  border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  padding: 7px 14px;
-  font: inherit;
-  font-size: var(--type-body);
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color var(--t-hover) var(--ease), transform var(--t-hover) var(--ease);
+.capture-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
-.capture-btn:hover { background: var(--accent-hover); }
-.capture-btn:active { background: var(--accent-press); transform: translateY(1px); }
-.capture-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
-
-.capture-btn--rec {
-  background: var(--control);
-  color: var(--accent);
-  border-color: var(--border);
-  border-bottom-color: var(--control-bottom);
-}
-.capture-btn--rec:hover { background: var(--control-hover); }
-.capture-btn--neutral { background: var(--control); color: var(--text); border-color: var(--border); }
-.capture-btn--neutral:hover { background: var(--control-hover); }
-.capture-btn--recording {
-  background: var(--danger);
-  color: #fff;
-  border-color: var(--danger);
-  animation: rec-pulse 1s ease-in-out infinite alternate;
-}
-@keyframes rec-pulse {
-  from { opacity: 1; }
-  to   { opacity: 0.7; }
-}
-
+/* Recording: the record button reads "Stop GIF" in danger tones. No pulse. */
+.ui-btn.is-recording { border-color: var(--danger); color: var(--danger-text); }
 .capture-status {
   font-size: var(--type-caption);
-  color: var(--text-tertiary);
-  word-break: break-all;
-  flex: 1 1 100%;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
   min-width: 0;
 }
+.capture-status:empty { display: none; }
 
 /* ── Responsiveness for the 1100×760 window ──────────────────────────────── */
 @media (max-width: 980px) {
@@ -1465,13 +1364,12 @@ body {
 .cl-title { flex: 1; }
 .cl-version { color: var(--text-secondary); font-size: var(--type-caption); }
 .cl-sdk { color: var(--text-secondary); font-size: var(--type-caption); opacity: 0.85; margin-top: 1px; }
-.cl-close { border: none; background: transparent; color: var(--text-secondary); font-size: 16px; cursor: pointer; padding: 4px 8px; border-radius: var(--radius-control); }
-.cl-close:hover { background: var(--control-hover); color: var(--text); }
 .cl-body { padding: 8px 18px 18px; overflow-y: auto; }
 .cl-entry { padding: 12px 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
 .cl-entry:last-child { border-bottom: none; }
 .cl-entry-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
-.cl-ev { font-weight: 700; color: var(--accent); }
+.cl-ev { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.cl-version { font-variant-numeric: tabular-nums; }
 .cl-entry ul { margin: 4px 0 0; padding-left: 18px; }
 .cl-entry li { margin: 2px 0; }
 
@@ -1499,26 +1397,19 @@ body {
   padding: 12px 18px 18px; flex-wrap: wrap;
 }
 .dlg-btn {
-  padding: 7px 16px; border-radius: var(--radius-control);
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 32px; padding: 0 14px; border-radius: var(--r-md);
   border: 1px solid var(--border-strong); background: var(--control); color: var(--text);
-  font-size: var(--type-body); cursor: pointer;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  transition: background-color var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease),
+    color var(--t-hover) var(--ease), transform var(--t-press) var(--ease);
 }
-.dlg-btn:hover { background: var(--control-hover); border-color: var(--border-strong); }
-.dlg-btn:active { transform: translateY(1px); }
-.dlg-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
-.dlg-btn--primary {
-  background: var(--accent); border-color: var(--accent); color: var(--accent-fg);
-}
-.dlg-btn--primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-.dlg-btn--danger {
-  border-color: color-mix(in srgb, var(--danger) 55%, var(--border-strong));
-  color: var(--danger);
-}
-.dlg-btn--danger:hover {
-  background: var(--danger-soft);
-  border-color: var(--danger);
-}
+.dlg-btn:hover { background: var(--surface-2); }
+.dlg-btn:active { transform: scale(.97); }
+.dlg-btn--primary { background: var(--text); color: var(--bg); border-color: transparent; }
+.dlg-btn--primary:hover { background: var(--text); }
+.dlg-btn--danger { color: var(--danger-text); }
+.dlg-btn--danger:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
 
 /* ---- UI components (v3.2) ---- */
 .ui-btn {

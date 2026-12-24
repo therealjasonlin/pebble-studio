@@ -1,4 +1,4 @@
-import { ipcMain, app, dialog, BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { ipcMain, app, dialog, shell, BrowserWindow, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { AppLogStream } from "./backend/appLogStream.js";
@@ -38,6 +38,7 @@ import { PbwInfoCache } from "./pbwInfo.js";
 import { ThumbStore } from "./thumbs.js";
 import { listEntries } from "./libraryEntries.js";
 import { assertPbwExists } from "./pbwExists.js";
+import { revealCapture } from "./capturePath.js";
 import { installLibrary } from "./libraryInstall.js";
 
 let driver: BackendDriver | null = null;
@@ -1117,6 +1118,15 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     const names = await fs.readdir(dir).catch(() => [] as string[]);
     const max = nextIndexedName(names, safeBase, safeExt);
     return `${safeBase}-${max + 1}.${safeExt}`;
+  });
+
+  // Show a saved capture in the file manager (the "Show in folder" toast action).
+  // The path comes from the renderer, so it is only revealed when it exists and
+  // resolves inside the current capture dir; anything else is ignored.
+  ipcMain.handle("capture:reveal", async (e, file: string): Promise<void> => {
+    assertMainSender(e);
+    const dir = captureDir ?? path.resolve(app.getPath("downloads"));
+    await revealCapture(file, dir, (f) => shell.showItemInFolder(f));
   });
 
   ipcMain.handle("capture:save", async (e, name: string, bytes: Uint8Array) => {
