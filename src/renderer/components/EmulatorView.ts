@@ -2,6 +2,7 @@ import type { PlatformId, ButtonId } from "../../shared/types.js";
 import { FINISHES, frameModel, frameSvg, pusherRect, resolveFinish, type FrameModel } from "../chrome/frames.js";
 import { loadFinish, saveFinish, migrateBezel } from "../chrome/finishStore.js";
 import { frameLayout, fitCaseScale } from "../chrome/frameLayout.js";
+import { isBlankFrame } from "../thumbCapture.js";
 import { reducedMotion } from "../ui/motion.js";
 import { icon, type IconName } from "../ui/icons.js";
 import { button, type UiButton } from "../ui/button.js";
@@ -1772,6 +1773,8 @@ export class EmulatorView {
     } catch {
       return null;
     }
+    // A face that has not painted yet is uniform: never overwrite a good thumbnail with it.
+    if (isBlankFrame(ctx.getImageData(0, 0, p.width, p.height).data)) return null;
     const blob = await new Promise<Blob | null>((res) => out.toBlob(res, "image/png"));
     if (!blob) return null;
     return new Uint8Array(await blob.arrayBuffer());

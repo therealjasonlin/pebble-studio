@@ -67,3 +67,66 @@ describe("scheduleFaceThumb", () => {
     expect(b.refresh).not.toHaveBeenCalled();
   });
 });
+
+import { isBlankFrame } from "../../src/renderer/thumbCapture";
+
+describe("isBlankFrame", () => {
+  const px = (...p: number[][]) => new Uint8ClampedArray(p.flat());
+  it("is blank when every pixel is the same colour", () => {
+    expect(isBlankFrame(px([0, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 255]))).toBe(true);
+    expect(isBlankFrame(px([9, 9, 9, 255], [9, 9, 9, 255]))).toBe(true);
+  });
+  it("is blank when fully transparent or empty", () => {
+    expect(isBlankFrame(px([1, 2, 3, 0], [4, 5, 6, 0]))).toBe(true);
+    expect(isBlankFrame(new Uint8ClampedArray(0))).toBe(true);
+  });
+  it("ignores transparent (masked) pixels when comparing", () => {
+    expect(isBlankFrame(px([0, 0, 0, 0], [5, 5, 5, 255], [5, 5, 5, 255]))).toBe(true);
+  });
+  it("is not blank when any opaque pixel differs", () => {
+    expect(isBlankFrame(px([0, 0, 0, 255], [0, 0, 0, 255], [0, 0, 1, 255]))).toBe(false);
+  });
+});
+
+describe("scheduleFaceThumb races", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("newest schedule wins when the caller cancels the previous one", async () => {
+    const deps = mkDeps();
+    const cancel = scheduleFaceThumb(FACE, deps);
+    await vi.advanceTimersByTimeAsync(1000);
+    cancel();
+    scheduleFaceThumb(FACE, deps);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(deps.save).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancel while the snapshot is in flight saves nothing", async () => {
+    let resolve!: (v: Uint8Array) => void;
+    const deps = mkDeps({ snapshot: vi.fn().mockReturnValue(new Promise<Uint8Array>((r) => (resolve = r))) });
+    const cancel = scheduleFaceThumb(FACE, deps);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deps.snapshot).toHaveBeenCalled();
+    cancel();
+    resolve(PNG);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deps.save).not.toHaveBeenCalled();
+    expect(deps.refresh).not.toHaveBeenCalled();
+  });
+
+  it("stillRunning flipping false during the snapshot saves nothing", async () => {
+    let running = true;
+    let resolve!: (v: Uint8Array) => void;
+    const deps = mkDeps({
+      stillRunning: vi.fn(() => running),
+      snapshot: vi.fn().mockReturnValue(new Promise<Uint8Array>((r) => (resolve = r))),
+    });
+    scheduleFaceThumb(FACE, deps);
+    await vi.advanceTimersByTimeAsync(2000);
+    running = false;
+    resolve(PNG);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deps.save).not.toHaveBeenCalled();
+  });
+});
