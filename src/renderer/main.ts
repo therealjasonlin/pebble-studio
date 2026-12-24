@@ -111,16 +111,9 @@ app.innerHTML = `
     <header class="cmdbar">
       <div class="cmdbar-brand">
         <span class="brand-mark" aria-hidden="true"></span>
-        <span class="brand-name type-body-strong">Pebble Studio</span>
-        <span class="backend-pill" id="backend-pill" title="Active backend">
-          <span class="backend-dot"></span><span id="backend-kind">…</span>
-        </span>
+        <span class="brand-name">Pebble Studio</span>
       </div>
-      <div class="cmdbar-actions" id="cmdbar-actions">
-        <label class="combo" id="version-combo">
-          <span class="combo-caption">Model</span>
-        </label>
-      </div>
+      <div class="cmdbar-actions" id="cmdbar-actions"></div>
     </header>
     <div class="workspace">
       <div class="nav-rail-host" id="nav-rail-host"></div>
@@ -229,11 +222,9 @@ const settings = new SettingsPane(themeMode, initialPlatform, (id: PlatformId) =
   getBoard: () => switcher.value,
 });
 
-// Command bar: version switcher (Fluent combobox) controls the persistent
-// live preview, so it stays in the top command bar. The theme toggle now lives
-// in the Settings pane.
-const combo = document.getElementById("version-combo")!;
-combo.appendChild(switcher.el);
+// Command bar: the model picker controls the persistent live preview, so it
+// stays in the top command bar. The theme toggle lives in the Settings pane.
+document.getElementById("cmdbar-actions")!.appendChild(switcher.el);
 
 // Stage column = the persistent live device (primary content).
 document.getElementById("stage-col")!.appendChild(view.el);
@@ -270,10 +261,10 @@ function showPane(id: string): void {
 
 const navRail = new NavRail(
   [
-    { id: "apps", label: "Apps", glyph: "▦" },
-    { id: "capture", label: "Capture", glyph: "◉" },
-    { id: "emulator", label: "Emulator", glyph: "◷" },
-    { id: "settings", label: "Settings", glyph: "⚙" },
+    { id: "apps", label: "Apps", icon: "apps" },
+    { id: "capture", label: "Capture", icon: "capture" },
+    { id: "emulator", label: "Emulator", icon: "watch" },
+    { id: "settings", label: "Settings", icon: "settings" },
   ],
   showPane,
   "apps",
@@ -297,8 +288,6 @@ if (shell) {
 }
 
 async function init(): Promise<void> {
-  const kindEl = document.getElementById("backend-kind")!;
-
   // J (v0.0.6): restore the diagnostics flag into EmulatorView. Canonical truthy
   // value is the string "on" (matches EmulatorView's own startup reader).
   view.setDiagnostics(localStorage.getItem("pebble-studio:diagnostics") === "on");
@@ -323,14 +312,13 @@ async function init(): Promise<void> {
     const { kind } = await window.studio.initBackend(
       prebootEnabled ? { prebootBoard: switcher.value } : {},
     );
-    kindEl.textContent = kind;
+    view.setBackend(kind);
     await library.refresh();
     // Manual (default): load the chrome idle with a Launch button — do NOT boot.
     // Auto: boot the resolved startup watch.
     await view.show(switcher.value, { boot: bootMode === "auto" });
   } catch (err) {
-    kindEl.textContent = "error";
-    document.getElementById("backend-pill")?.classList.add("backend-pill--error");
+    view.setBackend(null);
     console.error("backend init failed", err);
   }
 }

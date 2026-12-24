@@ -155,22 +155,17 @@ body {
 }
 
 /* ── Command bar ─────────────────────────────────────────────────────────── */
+/* The logo mark and name on the left, the model picker on the right. Solid
+   window fill with a hairline under it (no blur). */
 .cmdbar {
   flex: 0 0 auto;
-  height: 56px;
+  height: 48px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 20px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--hairline);
-  /* Acrylic chrome: translucent fill + backdrop blur. */
-  background: var(--acrylic);
-  -webkit-backdrop-filter: blur(30px) saturate(160%);
-  backdrop-filter: blur(30px) saturate(160%);
-  /* `backdrop-filter` makes this a stacking context; without an explicit z-index
-     it sits at `auto` and the later-painted `.workspace` (and its Settings
-     toggles) render ON TOP of the model dropdown popup. Lift the whole command
-     bar above the workspace so the popup (z-index:50 inside here) wins. */
+  background: var(--window);
   position: relative;
   z-index: 100;
 }
@@ -178,7 +173,7 @@ body {
 .cmdbar-brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .brand-mark {
@@ -193,30 +188,11 @@ body {
 }
 
 .brand-name {
-  font-size: 16px;
-  letter-spacing: 0.1px;
+  font-family: "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
 }
-
-.backend-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: 4px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: var(--control);
-  border: 1px solid var(--hairline);
-  font-size: var(--type-caption);
-  color: var(--text-secondary);
-}
-.backend-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--success);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 22%, transparent);
-}
-.backend-pill--error .backend-dot { background: var(--danger); box-shadow: none; }
 
 .cmdbar-actions {
   display: flex;
@@ -224,101 +200,40 @@ body {
   gap: 10px;
 }
 
-/* ── Fluent combobox (version switcher) ──────────────────────────────────── */
-.combo {
+/* ── Model picker (VersionSwitcher) ──────────────────────────────────────── */
+/* Trigger: a 26 px mini watch in the current finish, the model name and a
+   chevron. The menu itself is ui/menu.ts (.ui-menu) and grows from here. */
+.picker { display: inline-flex; }
+.picker-btn {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-}
-.combo-caption {
-  font-size: var(--type-caption);
-  color: var(--text-tertiary);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-}
-/* Custom themed combobox (replaces the native <select> whose option list
-   could not be themed and rendered white-on-white in one theme). */
-.version-combo {
-  position: relative;
-  display: inline-block;
-}
-.version-combo-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 168px;
-  background: var(--raised);
+  height: 34px;
+  padding: 0 8px 0 6px;
+  border-radius: var(--r-md);
+  background: var(--control);
+  border: 1px solid var(--hairline);
   color: var(--text);
-  /* Fluent control stroke: 1px hairline all round, marginally darker at bottom. */
-  border: 1px solid var(--border);
-  border-bottom-color: var(--control-bottom);
-  border-radius: var(--radius-control);
-  padding: 7px 12px;
   font: inherit;
-  font-size: var(--type-body);
+  font-size: 13px;
   cursor: pointer;
-  transition: border-color var(--t-hover) var(--ease), background-color var(--t-hover) var(--ease);
+  transition: background-color var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease), transform var(--t-press) var(--ease);
 }
-.version-combo-label { flex: 1 1 auto; text-align: left; }
-.version-combo-caret {
-  flex: 0 0 auto;
+.picker-btn:hover { background: var(--control-hover); }
+.picker-btn:active { transform: scale(.97); }
+.picker-btn[aria-expanded="true"] { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.picker-btn__mini { display: grid; place-items: center; min-width: 20px; height: 26px; }
+.picker-btn__chev {
+  width: 16px;
+  height: 16px;
   color: var(--text-tertiary);
-  font-size: var(--type-caption);
-  line-height: 1;
+  transition: transform var(--t-enter) var(--ease);
 }
-.version-combo-btn:hover { background-color: var(--control-hover); border-color: var(--border-strong); }
-.version-combo-btn:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
-.version-combo-btn[aria-expanded="true"] {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
-
-/* Opaque flyout: solid surface (no blur) — user preference. */
-.version-combo-popup {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 50;
-  min-width: 100%;
-  max-height: 320px;
-  overflow-y: auto;
-  padding: 4px;
-  background: var(--surface);
-  color: var(--menu-text);
-  border: 1px solid var(--menu-border);
-  border-radius: var(--radius-card);
-  box-shadow: var(--elev-3);
-}
-.version-combo-popup[hidden] { display: none; }
-.version-combo-option {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  color: var(--menu-text);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.version-combo-opt-label { font-size: var(--type-body); }
-.version-combo-opt-id {
-  font-size: var(--type-caption);
-  color: var(--menu-text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-.version-combo-option.is-active { background: var(--menu-hover); }
-.version-combo-option.is-selected {
-  background: var(--menu-selected);
-  color: var(--menu-selected-text);
-}
-.version-combo-option.is-selected .version-combo-opt-id { color: var(--menu-selected-text); opacity: 0.75; }
-.version-combo-option.is-selected.is-active { background: var(--menu-selected); }
+.picker-btn[aria-expanded="true"] .picker-btn__chev { transform: rotate(180deg); }
+.picker-mini { display: grid; place-items: center; line-height: 0; }
+.picker-mini svg { width: auto; }
+/* Menu rows: a fixed-width lead so the 22 px mini watches line up. */
+.ui-menu__lead .picker-mini { width: 22px; height: 22px; }
 
 /* ── Fluent toggle switch (pill track + knob, accent when on) ─────────────── */
 .fluent-switch {
@@ -371,57 +286,57 @@ body {
 }
 
 /* ── Left navigation rail ────────────────────────────────────────────────── */
+/* SVG icon over a label, no badges. One 3 px accent indicator slides to the
+   selected item (transform, --t-enter); Settings is pinned to the bottom. */
 .nav-rail-host {
   display: flex;
 }
 .nav-rail {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  width: 64px;
-  padding: 4px;
-  border-radius: var(--radius-card);
+  gap: 2px;
+  width: 72px;
+  padding: 8px;
+  border-radius: var(--r-lg);
   background: var(--surface);
   border: 1px solid var(--hairline);
-  box-shadow: var(--elev-1);
 }
 .nav-rail-item {
-  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 4px;
   width: 100%;
-  height: 56px;
-  padding: 0;
+  min-height: 52px;
+  padding: 8px 0 6px;
   border: none;
   background: transparent;
-  color: var(--text-secondary);
-  border-radius: var(--radius-control);
+  color: var(--text-tertiary);
+  border-radius: var(--r-md);
   cursor: pointer;
   font: inherit;
-  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease), transform var(--t-press) var(--ease);
 }
-.nav-rail-item:hover { background: var(--control-hover); color: var(--text); }
-.nav-rail-item:active { background: var(--control-press); }
-.nav-rail-item:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
-.nav-rail-item--active { color: var(--text); }
-.nav-rail-glyph { font-size: 18px; line-height: 1; }
-.nav-rail-label { font-size: var(--type-caption); line-height: 1; }
-/* Accent pill on the left edge when selected. */
-.nav-rail-pill {
+.nav-rail-item:hover { color: var(--text-secondary); background: var(--menu-hover); }
+.nav-rail-item:active { transform: scale(.97); }
+.nav-rail-item--active,
+.nav-rail-item--active:hover { color: var(--text); background: var(--surface-2); }
+.nav-rail-item[data-nav="settings"] { margin-top: auto; }
+.nav-rail-item svg { width: 22px; height: 22px; flex: none; }
+.nav-rail-label { font-size: 12px; line-height: 1; }
+.nav-indicator {
   position: absolute;
   left: 0;
-  top: 50%;
+  top: 0;
   width: 3px;
-  height: 0;
-  border-radius: 999px;
+  height: 24px;
+  border-radius: 0 3px 3px 0;
   background: var(--accent);
-  transform: translateY(-50%);
-  transition: height var(--t-hover) var(--ease);
+  pointer-events: none;
+  transition: transform var(--t-enter) var(--ease);
 }
-.nav-rail-item--active .nav-rail-pill { height: 18px; }
 
 /* ── Device stage (hero) ─────────────────────────────────────────────────── */
 .stage-col {
@@ -471,12 +386,24 @@ body {
    over the last 48 px of the visible stage. The screen host (noVNC) and the hit
    buttons sit outside the clip and never fade. The SVG draws its own shadow, so
    nothing here adds a box-shadow. */
-.emu-stage {
+.emu-stage-wrap {
   position: relative;
   flex: 1 1 auto;
   align-self: stretch;
   min-height: 240px;
+}
+.emu-stage {
+  position: absolute;
+  inset: 0;
   overflow: hidden;
+}
+/* Zoom: the segmented control in the stage's top-right corner (it stays put
+   while the stage scrolls). */
+.emu-zoom {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 3;
 }
 .emu-stage--scroll { overflow: auto; }
 
@@ -613,19 +540,67 @@ body {
    Selector doubled for the same specificity reason as --live above.
    Uses --warn token so dark (#ca5010) and light (#8b3a00) each clear WCAG AA. */
 .emu-status.emu-status--dead {
-  color: var(--warn);
+  color: var(--warn-text);
   font-weight: 700;
   letter-spacing: 0.3px;
 }
 
+/* Stage caption: bold model name, the status dot plus word, the screen spec. */
 .emu-caption {
-  font-size: var(--type-body);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 13px;
   color: var(--text-secondary);
-  font-weight: 600;
-  letter-spacing: 0.2px;
-  padding-top: 16px;
-  padding-bottom: 12px;
+  min-height: 20px;
 }
+.emu-caption__name { color: var(--text); font-weight: 600; }
+.emu-caption__spec { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+
+/* Finish row under the caption: one 22 px swatch per finish (front colour, the
+   side or strap colour on its right half) in a 24 px button, then the name. */
+.emu-finish {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: -8px;
+  font-size: 13px;
+}
+.emu-finish__swatches { display: flex; gap: 6px; }
+.emu-finish__swatch {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+.emu-finish__dot {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--front);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  transition: box-shadow var(--t-hover) var(--ease);
+}
+.emu-finish__dot::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 50%;
+  background: var(--side);
+}
+.emu-finish__swatch[aria-pressed="true"] .emu-finish__dot {
+  box-shadow: inset 0 0 0 1px var(--line-strong), 0 0 0 2px var(--surface-2), 0 0 0 3.5px var(--accent);
+}
+.emu-finish__name { min-width: 110px; color: var(--text); }
 
 .emu-time-badge {
   font-size: var(--type-caption);
@@ -638,144 +613,69 @@ body {
   white-space: nowrap;
 }
 
-.emu-actions {
+/* Toolbar: one surface with Tap, Shake, Timeline, Backlight, a divider, then
+   Relaunch (primary) and Stop. Each group wraps as a unit; the divider is a
+   zero-layout ::before that EmulatorView shows only between groups sharing a
+   row (actionDividerFlags), so toggling it never changes wrapping. */
+.emu-toolbar {
   display: flex;
   align-items: center;
-  /* Center the groups so a wrapped line sits centered (not left-justified). */
   justify-content: center;
-  /* The 12px gap holds the inter-group divider (drawn in it via ::before). */
-  gap: 12px;
   flex-wrap: wrap;
+  column-gap: 9px;
+  row-gap: 4px;
+  padding: 4px;
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
 }
-
-/* Each logical group (Tap/Shake · Timeline/Backlight · Relaunch/Force-close)
-   stays on one line and wraps as a single unit (no internal wrap). */
 .emu-action-group {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
   position: relative; /* anchors the ::before divider */
 }
-
-/* Inter-group divider: a 1px line drawn in the gap to the group's LEFT. It is
-   absolutely positioned (zero layout footprint) so showing/hiding it never
-   changes wrapping. JS adds `has-divider` only to groups that share a row with
-   the previous group, so the divider disappears wherever the row wraps. */
 .emu-action-group.has-divider::before {
   content: "";
   position: absolute;
-  left: -6px; /* centered in the 12px inter-group gap */
-  top: 50%;
-  transform: translateY(-50%);
+  left: -5px; /* centred in the 9 px gap between groups */
+  top: 6px;
+  bottom: 6px;
   width: 1px;
-  height: 22px;
-  background: var(--border);
+  background: var(--line-strong);
 }
 
-/* Danger-tinted subtle button for Force-close */
-.emu-action--danger {
-  color: var(--danger);
-}
-.emu-action--danger:hover {
-  border-color: var(--danger);
-  color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, var(--control-hover));
-}
-
-/* Zoom row: sits below the actions row */
-.emu-zoom-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.emu-zoom-label {
-  font-size: var(--type-caption);
-  color: var(--text-tertiary);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-  white-space: nowrap;
-}
-
-/* Segmented control for zoom levels */
-.emu-zoom-segmented {
-  display: inline-flex;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  overflow: hidden;
-}
-
-.emu-zoom-opt {
-  background: var(--control);
-  color: var(--text-secondary);
-  border: none;
-  border-right: 1px solid var(--border);
-  padding: 5px 11px;
-  font: inherit;
-  font-size: var(--type-caption);
-  cursor: pointer;
-  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
-  line-height: 1;
-  white-space: nowrap;
-}
-.emu-zoom-opt:last-child { border-right: none; }
-.emu-zoom-opt:hover { background: var(--control-hover); color: var(--text); }
-.emu-zoom-opt:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
-.emu-zoom-opt--active {
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-weight: 600;
-}
-.emu-zoom-opt--active:hover { background: var(--accent-hover); }
-
-/* Material-ish buttons: filled accent (primary) + subtle (secondary). */
 .emu-action {
-  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 11px;
   border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  padding: 8px 20px;
-  font: inherit;
-  font-size: var(--type-body);
-  font-weight: 600;
-  cursor: pointer;
-  overflow: hidden;
-  transition: background-color var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease),
-    box-shadow var(--t-hover) var(--ease), transform var(--t-hover) var(--ease);
-}
-.emu-action--filled {
-  background: var(--accent);
-  color: var(--accent-fg);
-  box-shadow: var(--elev-1);
-}
-.emu-action--filled:hover { background: var(--accent-hover); }
-.emu-action--filled:active { background: var(--accent-press); transform: translateY(1px); box-shadow: none; }
-.emu-action--subtle {
-  background: var(--control);
+  border-radius: var(--r-md);
+  background: none;
   color: var(--text);
-  /* Fluent control stroke with a marginally darker bottom edge. */
-  border-color: var(--border);
-  border-bottom-color: var(--control-bottom);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--t-hover) var(--ease), border-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease), transform var(--t-press) var(--ease);
 }
-.emu-action--subtle:hover { background: var(--control-hover); border-color: var(--border-strong); }
-.emu-action--subtle:active { background: var(--control-press); transform: translateY(1px); }
-.emu-action:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
-.emu-action--on { background: color-mix(in srgb, var(--accent) 22%, var(--control)); border-color: var(--accent); color: var(--text); }
+.emu-action svg { width: 16px; height: 16px; flex: none; color: var(--text-secondary); transition: color var(--t-hover) var(--ease); }
+.emu-action:hover:not(:disabled) { background: var(--surface-2); }
+.emu-action:active:not(:disabled) { transform: scale(.97); }
+.emu-action:disabled { opacity: .45; cursor: default; }
+.emu-action[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.emu-action[aria-pressed="true"] svg { color: var(--accent-text); }
 
-/* E (v0.0.6): launch-failure highlight. A pulsing danger glow ring drawn on the
-   Launch/Relaunch button to draw the eye after a failed start. Added in
-   EmulatorView on boot() failure; cleared on the next attempt or on success. */
-.emu-action--attn {
-  border-color: var(--danger);
-  color: var(--danger);
-  animation: emu-attn-pulse 1.4s var(--ease) infinite;
-}
-@keyframes emu-attn-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 55%, transparent); }
-  50%      { box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 0%, transparent); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .emu-action--attn { animation: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 40%, transparent); }
+/* E (v0.0.6): launch failure. A steady danger ring on Launch until the next
+   attempt (no pulse: nothing moves on its own). */
+.emu-relaunch.emu-action--attn {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 55%, transparent);
 }
 
 /* J (v0.0.6, collapsible since v0.0.13): diagnostics panel — a small mono read-out

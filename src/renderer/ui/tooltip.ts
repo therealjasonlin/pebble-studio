@@ -13,9 +13,12 @@ function hideCurrent(): void {
   warmUntil = Date.now() + WARM_MS;
 }
 
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") hideCurrent();
-});
+// Guarded so DOM-free (node) tests can import modules that use tooltips.
+if (typeof document !== "undefined") {
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") hideCurrent();
+  });
+}
 
 export function attachTooltip(target: HTMLElement, text: string, shortcut?: string): () => void {
   const id = `ui-tip-${++nextId}`;

@@ -1,8 +1,13 @@
 import type { PlatformId, ButtonId } from "../../shared/types.js";
-import { frameModel, frameSvg, pusherRect, resolveFinish, type FrameModel } from "../chrome/frames.js";
+import { FINISHES, frameModel, frameSvg, pusherRect, resolveFinish, type FrameModel } from "../chrome/frames.js";
 import { loadFinish, saveFinish, migrateBezel } from "../chrome/finishStore.js";
 import { frameLayout, fitCaseScale } from "../chrome/frameLayout.js";
 import { reducedMotion } from "../ui/motion.js";
+import { icon, type IconName } from "../ui/icons.js";
+import { button, type UiButton } from "../ui/button.js";
+import { segmented, type Segmented } from "../ui/segmented.js";
+import { statusDot, type Status } from "../ui/statusDot.js";
+import { attachTooltip } from "../ui/tooltip.js";
 import { getPlatform } from "../../main/backend/emulatorRegistry.js"; // pure module, bundled by Vite
 import { connectVnc, type VncHandle } from "../vncClient.js";
 import { loadBindings, resolveAction, type Bindings } from "../keybindings.js";
@@ -211,6 +216,22 @@ export class EmulatorView {
   /** Badge surfacing a non-system time config (frozen/accelerated/non-host-tz/custom). */
   private readonly timeBadge: HTMLElement;
   private readonly caption: HTMLElement;
+  private readonly captionName: HTMLElement;
+  private readonly captionSpec: HTMLElement;
+  /** The caption's flat status dot plus word (Running, Starting, Stopped, Error). */
+  private readonly statusUi: { el: HTMLElement; set(s: Status): void };
+  /** Removes the caption tooltip that names the active backend. */
+  private backendTipDispose: (() => void) | null = null;
+  /** The last boot attempt failed (caption says Error until the next attempt). */
+  private launchFailed = false;
+  /** Finish row under the caption: one swatch per finish of the current model, then its name. */
+  private readonly finishSwatches: HTMLElement;
+  private readonly finishName: HTMLElement;
+  /** The platform the finish row's swatches were built for. */
+  private finishRowFor: PlatformId | null = null;
+  /** Zoom segmented control (top-right of the stage). Built once: it has no destroy(). */
+  private readonly zoomSeg: Segmented<ZoomLevel>;
+  private readonly relaunchUi: UiButton;
   private readonly relaunchBtn: HTMLButtonElement;
   private readonly forceCloseBtn: HTMLButtonElement;
   private readonly tapBtn: HTMLButtonElement;
@@ -384,38 +405,36 @@ export class EmulatorView {
     this.el = document.createElement("div");
     this.el.className = "emu-panel";
     this.el.innerHTML = `
-      <div class="emu-stage" id="emu-stage">
-        <div class="emu-viewport">
-          <div class="emu-frame-clip"></div>
-          <div class="emu-screen-host">
-            <div class="emu-screen" id="emu-screen"></div>
+      <div class="emu-stage-wrap">
+        <div class="emu-stage" id="emu-stage">
+          <div class="emu-viewport">
+            <div class="emu-frame-clip"></div>
+            <div class="emu-screen-host">
+              <div class="emu-screen" id="emu-screen"></div>
+            </div>
+            <div class="emu-hits"></div>
           </div>
-          <div class="emu-hits"></div>
         </div>
+        <div class="emu-zoom" id="emu-zoom"></div>
       </div>
-      <div class="emu-caption" id="emu-caption"></div>
-      <div class="emu-actions" id="emu-actions">
-        <div class="emu-action-group">
-          <button class="emu-action emu-action--subtle" id="emu-tap" type="button">Tap</button>
-          <button class="emu-action emu-action--subtle" id="emu-shake" type="button">Shake</button>
-        </div>
-        <div class="emu-action-group">
-          <button class="emu-action emu-action--subtle" id="emu-timeline" type="button" title="Toggle timeline quick view (peek)">Timeline</button>
-          <button class="emu-action emu-action--subtle" id="emu-backlight" type="button" title="Wake the backlight (method set on the Capture tab)">Backlight</button>
-        </div>
-        <div class="emu-action-group">
-          <button class="emu-action emu-action--subtle" id="emu-relaunch" type="button" title="Stop and reboot the current platform">Relaunch</button>
-          <button class="emu-action emu-action--subtle emu-action--danger" id="emu-force-close" type="button" title="Force-close the emulator">Force-close</button>
-        </div>
+      <div class="emu-caption" id="emu-caption">
+        <b class="emu-caption__name"></b>
+        <span class="emu-caption__spec"></span>
       </div>
-      <div class="emu-zoom-row">
-        <span class="emu-zoom-label">Zoom</span>
-        <div class="emu-zoom-segmented" id="emu-zoom-seg" role="group" aria-label="Display zoom">
-          <button class="emu-zoom-opt" data-zoom="1" type="button">1×</button>
-          <button class="emu-zoom-opt" data-zoom="1.5" type="button">1.5×</button>
-          <button class="emu-zoom-opt" data-zoom="2" type="button">2×</button>
-          <button class="emu-zoom-opt" data-zoom="3" type="button">3×</button>
-          <button class="emu-zoom-opt" data-zoom="fit" type="button">Fit</button>
+      <div class="emu-finish" id="emu-finish" role="group" aria-label="Finish">
+        <div class="emu-finish__swatches"></div>
+        <span class="emu-finish__name"></span>
+      </div>
+      <div class="emu-toolbar emu-actions" id="emu-actions" role="toolbar" aria-label="Emulator">
+        <div class="emu-action-group">
+          <button class="emu-action" id="emu-tap" type="button">Tap</button>
+          <button class="emu-action" id="emu-shake" type="button">Shake</button>
+          <button class="emu-action" id="emu-timeline" type="button" aria-pressed="false">Timeline</button>
+          <button class="emu-action" id="emu-backlight" type="button">Backlight</button>
+        </div>
+        <div class="emu-action-group">
+          <span class="emu-relaunch-slot"></span>
+          <button class="emu-action" id="emu-force-close" type="button">Stop</button>
         </div>
       </div>
       <div class="emu-status-row">
@@ -459,8 +478,35 @@ export class EmulatorView {
     this.timeBadge = badge;
     this.status.insertAdjacentElement("afterend", badge);
     this.caption = this.el.querySelector<HTMLElement>("#emu-caption")!;
-    this.relaunchBtn = this.el.querySelector<HTMLButtonElement>("#emu-relaunch")!;
+    this.captionName = this.caption.querySelector<HTMLElement>(".emu-caption__name")!;
+    this.captionSpec = this.caption.querySelector<HTMLElement>(".emu-caption__spec")!;
+    this.statusUi = statusDot("stopped");
+    this.captionName.insertAdjacentElement("afterend", this.statusUi.el);
+    this.finishSwatches = this.el.querySelector<HTMLElement>(".emu-finish__swatches")!;
+    this.finishName = this.el.querySelector<HTMLElement>(".emu-finish__name")!;
+    window.addEventListener(FINISH_EVENT, (e) => {
+      const d = (e as CustomEvent<{ platform: PlatformId; key: string }>).detail;
+      if (d && d.platform === this.finishRowFor) this.syncFinishRow(d.key);
+    });
+
+    // Toolbar: an icon on each action; Relaunch is the primary ui button.
+    const toolIcons: [string, IconName][] = [
+      ["#emu-tap", "tap"], ["#emu-shake", "shake"], ["#emu-timeline", "timeline"],
+      ["#emu-backlight", "light"], ["#emu-force-close", "stop"],
+    ];
+    for (const [sel, name] of toolIcons) {
+      this.el.querySelector<HTMLButtonElement>(sel)!.prepend(icon(name, { size: 16 }));
+    }
+    this.relaunchUi = button({ label: "Launch", variant: "primary", icon: "play" });
+    this.relaunchBtn = this.relaunchUi.el;
+    this.relaunchBtn.id = "emu-relaunch";
+    this.relaunchBtn.classList.add("emu-relaunch");
+    this.el.querySelector(".emu-relaunch-slot")!.replaceWith(this.relaunchBtn);
     this.forceCloseBtn = this.el.querySelector<HTMLButtonElement>("#emu-force-close")!;
+    attachTooltip(this.el.querySelector<HTMLElement>("#emu-timeline")!, "Timeline quick view");
+    attachTooltip(this.el.querySelector<HTMLElement>("#emu-backlight")!, "Wake the backlight");
+    attachTooltip(this.relaunchBtn, "Stop and boot the watch again");
+    attachTooltip(this.forceCloseBtn, "Stop the emulator");
     this.stage = this.el.querySelector<HTMLElement>("#emu-stage")!;
     this.viewport = this.el.querySelector<HTMLElement>(".emu-viewport")!;
     this.frameClip = this.el.querySelector<HTMLElement>(".emu-frame-clip")!;
@@ -529,7 +575,7 @@ export class EmulatorView {
       const next = !this.timelinePeek;
       // Optimistic toggle for instant feedback; confirm or revert on the result.
       this.timelinePeek = next;
-      this.timelineBtn.classList.toggle("emu-action--on", next);
+      this.timelineBtn.setAttribute("aria-pressed", String(next));
       window.studio.timelineQuickView(next)
         .then(() => {
           // Guard the async status write: a Relaunch/Force-close between the click
@@ -541,7 +587,7 @@ export class EmulatorView {
           // Roll back the optimistic toggle and surface why — but only while still
           // live, so a lifecycle status (Stopping…/Stopped) isn't overwritten.
           this.timelinePeek = !next;
-          this.timelineBtn.classList.toggle("emu-action--on", !next);
+          this.timelineBtn.setAttribute("aria-pressed", String(!next));
           if (this.state !== "live") return;
           this.status.textContent = `Timeline peek failed: ${e instanceof Error ? e.message : String(e)}`;
         });
@@ -577,14 +623,17 @@ export class EmulatorView {
     });
     this.forceCloseBtn.addEventListener("click", () => void this.forceClose());
 
-    // Zoom segmented control
-    const zoomSeg = this.el.querySelector<HTMLElement>("#emu-zoom-seg")!;
-    zoomSeg.addEventListener("click", (e) => {
-      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(".emu-zoom-opt");
-      if (!btn) return;
-      const z = btn.dataset.zoom as ZoomLevel | undefined;
-      if (z) this.applyZoom(z);
+    // Zoom: one segmented control in the stage's top-right, built once.
+    this.zoomSeg = segmented<ZoomLevel>({
+      label: "Zoom",
+      options: [
+        { value: "1", label: "1×" }, { value: "1.5", label: "1.5×" }, { value: "2", label: "2×" },
+        { value: "3", label: "3×" }, { value: "fit", label: "Fit" },
+      ],
+      value: this.normalizeZoom(localStorage.getItem(ZOOM_KEY)),
+      onChange: (z) => this.applyZoom(z),
     });
+    this.el.querySelector("#emu-zoom")!.append(this.zoomSeg.el);
 
     // Re-lay the frame out whenever the stage resizes (centring at every zoom, and
     // re-fitting under Fit).
@@ -771,12 +820,8 @@ export class EmulatorView {
   /** Apply a zoom level to the frame and persist the choice. */
   private applyZoom(z: ZoomLevel): void {
     this.zoom = z;
-    // Update active state + persist the selection (incl. "fit").
-    const seg = this.el.querySelector<HTMLElement>("#emu-zoom-seg")!;
-    seg.querySelectorAll<HTMLButtonElement>(".emu-zoom-opt").forEach((btn) => {
-      btn.classList.toggle("emu-zoom-opt--active", btn.dataset.zoom === z);
-      btn.setAttribute("aria-pressed", String(btn.dataset.zoom === z));
-    });
+    // Reflect + persist the selection (incl. "fit").
+    if (this.zoomSeg.value !== z) this.zoomSeg.set(z);
     localStorage.setItem(ZOOM_KEY, z);
     this.layoutFrame();
   }
@@ -998,7 +1043,15 @@ export class EmulatorView {
   private updateLifecycleButtons(): void {
     const s = this.state;
     // "Relaunch" label for live or unresponsive; "Launch" otherwise.
-    this.relaunchBtn.textContent = (s === "live" || s === "unresponsive") ? "Relaunch" : "Launch";
+    const label = (s === "live" || s === "unresponsive") ? "Relaunch" : "Launch";
+    if (this.relaunchBtn.textContent !== label) this.relaunchUi.setState("rest", label);
+    // Caption status: a flat dot plus a word.
+    this.statusUi.set(
+      s === "live" ? "running"
+        : s === "booting" ? "starting"
+          : s === "unresponsive" || (s === "stopped" && this.launchFailed) ? "error"
+            : "stopped",
+    );
     this.relaunchBtn.disabled = !((s === "stopped" && this.currentPlatform) || s === "live" || s === "unresponsive");
     // Force-close enabled while booting, live, or unresponsive (something to kill).
     this.forceCloseBtn.disabled = !(s === "booting" || s === "live" || s === "unresponsive");
@@ -1025,13 +1078,14 @@ export class EmulatorView {
 
   /** E: remove the launch-failure highlight ring from the Launch button. */
   private clearLaunchAttn(): void {
+    this.launchFailed = false;
     this.relaunchBtn.classList.remove("emu-action--attn");
   }
 
   /** Reset the timeline quick-view toggle to off (called on any teardown from live). */
   private resetTimelinePeek(): void {
     this.timelinePeek = false;
-    this.timelineBtn.classList.remove("emu-action--on");
+    this.timelineBtn.setAttribute("aria-pressed", "false");
   }
 
   /**
@@ -1050,7 +1104,7 @@ export class EmulatorView {
     // the requirement holds even if some other path were to perturb it. Only the
     // separate badge element should reflect time config — never `this.status`.
     if (this.state === "live") {
-      this.status.textContent = "● Live";
+      this.status.textContent = ""; // the caption dot says Running
       this.status.classList.remove("emu-status--dead");
       this.status.classList.add("emu-status--live");
     }
@@ -1412,9 +1466,10 @@ export class EmulatorView {
     this.currentPlatform = platformId;
     this.disconnectVnc();
     this.beginSwitch();
+    this.clearLaunchAttn(); // a different watch starts with no failure shown
     this.applyGeometry(platformId);
     this.state = "stopped";
-    this.status.textContent = "Ready";
+    this.status.textContent = "";
     this.status.classList.remove("emu-status--live");
     this.status.classList.remove("emu-status--dead");
     this.updateLifecycleButtons();
@@ -1459,7 +1514,8 @@ export class EmulatorView {
       this.status.textContent = `Failed to start ${info.label}`;
       this.status.classList.remove("emu-status--live");
       this.status.classList.remove("emu-status--dead");
-      // E: draw the eye to the Launch button with an accent/danger glow ring.
+      // E: draw the eye to the Launch button; the caption reads Error.
+      this.launchFailed = true;
       this.relaunchBtn.classList.add("emu-action--attn");
       console.error("[emu] start failed", err);
       this.logEvent("error", `✖ Failed to start ${info.label}: ${errText(err)}`);
@@ -1473,7 +1529,7 @@ export class EmulatorView {
 
     this.state = "live";
     this.clearLaunchAttn(); // E: success clears the failure highlight
-    this.status.textContent = "● Live";
+    this.status.textContent = ""; // the caption dot says Running
     this.status.classList.remove("emu-status--dead");
     this.status.classList.add("emu-status--live");
     this.lastEp = ep as { host: string; port: number; wsPath: string };
@@ -1659,7 +1715,7 @@ export class EmulatorView {
     }
     this.disconnectVnc();
     this.state = "stopped";
-    this.status.textContent = "Stopped";
+    this.status.textContent = "";
     this.status.classList.remove("emu-status--live");
     this.status.classList.remove("emu-status--dead");
     this.updateLifecycleButtons();
@@ -1682,15 +1738,66 @@ export class EmulatorView {
    * anyway) and the caption, so old pixels never show inside the new frame.
    */
   private beginSwitch(): void {
-    this.caption.textContent = "";
+    this.captionName.textContent = "";
+    this.captionSpec.textContent = "";
     this.screenHost.innerHTML = "";
   }
 
-  /** Show the new watch's frame (crossfade, see showFrame) and caption. */
+  /** Show the new watch's frame (crossfade, see showFrame), caption and finish row. */
   private applyGeometry(platformId: PlatformId): void {
-    const info = getPlatform(platformId);
-    this.caption.textContent = `${info.label} · ${info.width}×${info.height}`;
+    const m = frameModel(platformId);
+    this.captionName.textContent = m.name;
+    this.captionSpec.textContent = m.spec;
     this.showFrame(platformId);
+    this.buildFinishRow(platformId);
+  }
+
+  /** One 22 px swatch per finish of `p` (front colour, the side or strap colour on its
+   *  right half), each labelled with the finish name; a click sets that finish. */
+  private buildFinishRow(p: PlatformId): void {
+    if (this.finishRowFor === p) return;
+    this.finishRowFor = p;
+    const swatches = FINISHES[p].map((f) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "emu-finish__swatch";
+      b.dataset.finish = f.key;
+      b.setAttribute("aria-label", f.label);
+      const dot = document.createElement("span");
+      dot.className = "emu-finish__dot";
+      dot.setAttribute("aria-hidden", "true");
+      dot.style.setProperty("--front", f.front);
+      dot.style.setProperty("--side", f.side === f.front ? f.strap : f.side);
+      b.append(dot);
+      b.addEventListener("click", () => this.setFinish(f.key));
+      attachTooltip(b, f.label);
+      return b;
+    });
+    this.finishSwatches.replaceChildren(...swatches);
+    this.syncFinishRow(loadFinish(p));
+  }
+
+  /** Mark `key` pressed in the finish row and show its name. */
+  private syncFinishRow(key: string): void {
+    const p = this.finishRowFor;
+    if (!p) return;
+    const f = resolveFinish(p, key);
+    for (const b of this.finishSwatches.querySelectorAll<HTMLButtonElement>("button")) {
+      b.setAttribute("aria-pressed", String(b.dataset.finish === f.key));
+    }
+    this.finishName.textContent = f.label;
+  }
+
+  /**
+   * Name the active backend in the stage caption's tooltip (it was the command
+   * bar's backend pill). `null` means the backend failed to start.
+   */
+  setBackend(kind: string | null): void {
+    this.backendTipDispose?.();
+    this.backendTipDispose = attachTooltip(
+      this.caption,
+      kind === null ? "The emulator backend failed to start" : `Backend: ${kind}`,
+    );
   }
 
   /**
@@ -1764,7 +1871,7 @@ export class EmulatorView {
     const info = getPlatform(platformId);
     this.disconnectVnc();
     this.state = "live";
-    this.status.textContent = "● Live";
+    this.status.textContent = ""; // the caption dot says Running
     this.status.classList.remove("emu-status--dead");
     this.status.classList.add("emu-status--live");
     // The IPC handler already rebooted — re-use the endpoint from the last boot's

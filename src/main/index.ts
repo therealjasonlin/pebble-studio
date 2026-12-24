@@ -145,15 +145,15 @@ function createWindow(): void {
         void (async () => {
           try {
             // Optionally switch platform (e.g. to a round device) before capture
-            // by selecting the matching combobox option, then wait for it to boot.
+            // by selecting the matching model-menu item, then wait for it to boot.
             const wantPlatform = process.env.PEBBLE_UISHOT_PLATFORM;
             if (wantPlatform) {
               await win.webContents.executeJavaScript(
                 `(() => {
-                  const btn = document.querySelector('.version-combo .version-combo-btn');
+                  const btn = document.querySelector('.picker .picker-btn');
                   if (btn) btn.click();
                   const id = ${JSON.stringify(wantPlatform)};
-                  const opt = document.querySelector('.version-combo-option[data-id="' + CSS.escape(id) + '"]');
+                  const opt = document.querySelector('.ui-menu__item[data-id="' + CSS.escape(id) + '"]');
                   if (opt) opt.click();
                 })()`,
               );
@@ -174,9 +174,9 @@ function createWindow(): void {
               })()`,
             );
             await new Promise((r) => setTimeout(r, 600));
-            // Open the custom model dropdown so its legibility is captured.
+            // Open the model menu so its legibility is captured.
             await win.webContents.executeJavaScript(
-              "document.querySelector('.version-combo .version-combo-btn')?.click()",
+              "document.querySelector('.picker .picker-btn')?.click()",
             );
             await new Promise((r) => setTimeout(r, 400));
             const img = await win.webContents.capturePage();

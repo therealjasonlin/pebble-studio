@@ -1,23 +1,28 @@
+import { icon, type IconName } from "../ui/icons.js";
+
 /**
- * Left navigation rail (Windows 11 Fluent style). Renders a vertical list of
- * nav items; the selected item shows a small accent-colored pill on its left
- * edge. Selecting an item invokes `onSelect` with the item's id so the shell can
- * swap the right inspector pane.
+ * Left navigation rail. A vertical list of nav items (SVG icon over a label);
+ * one 3 px accent indicator slides (transform, --t-enter) to the selected item.
+ * Selecting an item invokes `onSelect` with the item's id so the shell can swap
+ * the right inspector pane. No badges. Settings is pinned to the bottom (CSS).
  *
- * Pure presentation + selection state — owns no app data. The shell (main.ts)
+ * Pure presentation + selection state; owns no app data. The shell (main.ts)
  * wires the panes.
  */
 export interface NavItem {
   id: string;
   /** Short visible label, e.g. "Apps". */
   label: string;
-  /** Decorative glyph (emoji / unicode) shown above the label. */
-  glyph: string;
+  icon: IconName;
 }
+
+/** Indicator height (px); matches `.nav-indicator` in app.css. */
+const INDICATOR_H = 24;
 
 export class NavRail {
   readonly el: HTMLElement;
   private readonly buttons = new Map<string, HTMLButtonElement>();
+  private readonly indicator: HTMLElement;
   private selectedId: string;
 
   constructor(
@@ -32,33 +37,33 @@ export class NavRail {
     this.el.setAttribute("role", "tablist");
     this.el.setAttribute("aria-label", "Inspector sections");
 
+    this.indicator = document.createElement("span");
+    this.indicator.className = "nav-indicator";
+    this.indicator.setAttribute("aria-hidden", "true");
+    this.el.appendChild(this.indicator);
+
     for (const item of items) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "nav-rail-item";
       btn.dataset.nav = item.id;
       btn.setAttribute("role", "tab");
-      btn.title = item.label;
-      // Build the three spans via textContent (not innerHTML) so item labels /
-      // glyphs can never be interpreted as markup — this is the only innerHTML
-      // sink the renderer would otherwise have.
-      const pill = document.createElement("span");
-      pill.className = "nav-rail-pill";
-      pill.setAttribute("aria-hidden", "true");
-      const glyph = document.createElement("span");
-      glyph.className = "nav-rail-glyph";
-      glyph.setAttribute("aria-hidden", "true");
-      glyph.textContent = item.glyph;
+      // Labels go in via textContent (never markup).
       const label = document.createElement("span");
       label.className = "nav-rail-label";
       label.textContent = item.label;
-      btn.append(pill, glyph, label);
+      btn.append(icon(item.icon, { size: 22 }), label);
       btn.addEventListener("click", () => this.select(item.id));
       this.buttons.set(item.id, btn);
       this.el.appendChild(btn);
     }
 
     this.syncState();
+    // Offsets are 0 while detached; re-place the indicator once laid out and
+    // whenever the rail resizes (the pinned Settings item moves with its height).
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => this.placeIndicator()).observe(this.el);
+    }
   }
 
   /** Currently selected nav item id. */
@@ -81,5 +86,13 @@ export class NavRail {
       btn.classList.toggle("nav-rail-item--active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
     }
+    this.placeIndicator();
+  }
+
+  private placeIndicator(): void {
+    const btn = this.buttons.get(this.selectedId);
+    if (!btn) return;
+    const y = btn.offsetTop + (btn.offsetHeight - INDICATOR_H) / 2;
+    this.indicator.style.transform = `translateY(${Math.round(y * 100) / 100}px)`;
   }
 }
