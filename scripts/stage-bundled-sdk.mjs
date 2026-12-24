@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { releaseAssetNames, fwRevTag } from "./stageSdkPlan.mjs";
+import { releaseAssetNames, fwRevTag, verifyDigest, PINNED_SHA256, SDK_CORE_ARCHIVE } from "./stageSdkPlan.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SDK_VERSION = "4.44";
@@ -116,6 +116,7 @@ async function main() {
     const dlDir = newTemp("pbsdk-dl"); tmps.push(dlDir);
     console.log(`downloading ${SDK_URL}`);
     const archive = await downloadSdk(dlDir);
+    verifyDigest(SDK_CORE_ARCHIVE, sha256(archive), PINNED_SHA256[SDK_CORE_ARCHIVE]);
     const exDir = newTemp("pbsdk-ex"); tmps.push(exDir);
     const out = py(EXTRACT_PY, archive, exDir);
     if (!out.includes(EXTRACT_OK)) throw new Error("extraction did not report success");
@@ -133,13 +134,14 @@ async function main() {
       for (const name of [names.micro, names.spi]) {
         gh(["release", "download", FW_TAG, "-R", FW_REPO, "-p", name, "-D", fwDir]);
         const got = sha256(join(fwDir, name));
-        const want = digests.get(name);
-        if (want == null) {
-          console.warn(`WARNING: no published digest for ${name}; sha256 ${got} unverified`);
-        } else if (want !== `sha256:${got}`) {
-          throw new Error(`digest mismatch for ${name}: got sha256:${got}, expected ${want}`);
+        verifyDigest(name, got, PINNED_SHA256[name]);
+        const published = digests.get(name);
+        if (published == null) {
+          console.warn(`note: GitHub published no digest for ${name}; relying on the pinned sha256`);
+        } else if (published !== `sha256:${got}`) {
+          throw new Error(`published digest disagrees for ${name}: got sha256:${got}, GitHub ${published}`);
         }
-        summary.push({ name, sha256: got, published: want });
+        summary.push({ name, sha256: got, published });
       }
     }
 
@@ -169,17 +171,19 @@ async function main() {
     // 7. fw-rev.
     writeFileSync(join(partialCore, ".fw-rev"), fwRevTag());
 
+    // Pre-flight the retire target BEFORE any swap, so a refusal can't leave a half-staged state.
+    const old = join(SDKS_DIR, LEGACY_SRC_VERSION);
+    const retireTarget = join(RETIRED_DIR, LEGACY_SRC_VERSION);
+    if (existsSync(old) && existsSync(retireTarget)) {
+      throw new Error(`${retireTarget} already exists; refusing to overwrite`);
+    }
+
     // Swap into place; 4.9.169 (and any forced old 4.44) is moved aside, never deleted.
     mkdirSync(RETIRED_DIR, { recursive: true });
     if (existsSync(dest)) renameSync(dest, join(RETIRED_DIR, `${SDK_VERSION}.${Date.now()}`));
     renameSync(partial, dest);
     // 8. Retire 4.9.169.
-    const old = join(SDKS_DIR, LEGACY_SRC_VERSION);
-    if (existsSync(old)) {
-      const target = join(RETIRED_DIR, LEGACY_SRC_VERSION);
-      if (existsSync(target)) throw new Error(`${target} already exists; refusing to overwrite`);
-      renameSync(old, target);
-    }
+    if (existsSync(old)) renameSync(old, retireTarget);
 
     // 9. Summary.
     for (const b of [...MODERN, ...LEGACY]) {
