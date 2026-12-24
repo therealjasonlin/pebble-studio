@@ -1883,6 +1883,7 @@ body {
 .ui-hold__label svg { width: 14px; height: 14px; }
 .ui-hold.is-armed { color: var(--text); }
 .ui-hold.is-done { border-color: var(--on); color: var(--on); }
+.ui-hold.is-error { border-color: var(--danger); color: var(--danger-text); }
 
 /* progress button */
 .ui-prog { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 6px; }

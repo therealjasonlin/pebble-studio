@@ -33,7 +33,9 @@ export function progressButton(opts: { label: string; doneLabel: string }): Prog
   let locked = false;
   let pct = 0;
 
+  let shown: [string, boolean] = [opts.label, false];
   const setLabel = (text: string, withCheck = false): void => {
+    shown = [text, withCheck];
     lab.textContent = "";
     if (withCheck) lab.append(icon("check", { size: 16 }));
     const t = document.createElement("span");
@@ -51,12 +53,13 @@ export function progressButton(opts: { label: string; doneLabel: string }): Prog
   const lock = (): boolean => {
     if (locked) return true;
     if (!el.isConnected) return false;
+    const [keepText, keepCheck] = shown;
     let widest = 0;
     for (const [text, check] of [[opts.label, false], ["Installing 100%", false], [opts.doneLabel, true]] as const) {
       setLabel(text, check);
       widest = Math.max(widest, face.getBoundingClientRect().width);
     }
-    setLabel(opts.label);
+    setLabel(keepText, keepCheck);
     if (widest > 0) { face.style.minWidth = `${Math.ceil(widest)}px`; locked = true; }
     return locked;
   };

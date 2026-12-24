@@ -34,7 +34,7 @@ describe("progressButton", () => {
 
 describe("progressButton width lock", () => {
   it("locks to the widest state after being attached post-creation", () => {
-    const widths: Record<string, number> = { Install: 60, "Installing 100%": 110, Installed: 90 };
+    const widths: Record<string, number> = { Install: 60, "Installing 100%": 110, Installed: 100 };
     const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       const w = this.classList.contains("ui-prog__face")
         ? (widths[this.textContent ?? ""] ?? 0) + (this.querySelector("svg") ? 20 : 0)
@@ -46,8 +46,24 @@ describe("progressButton width lock", () => {
     expect(face.style.minWidth).toBe("");
     document.body.append(p.el);
     vi.advanceTimersByTime(50);
-    expect(face.style.minWidth).toBe("110px");
+    expect(face.style.minWidth).toBe("120px"); // done label (100) + check icon (20) is widest
     expect(p.el.textContent).toContain("Install");
+    spy.mockRestore();
+  });
+
+  it.each(["progress", "done"])("a late lock does not clobber the %s state", (kind) => {
+    const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({ width: 80 }) as DOMRect);
+    const p = progressButton({ label: "Install", doneLabel: "Installed" });
+    if (kind === "progress") p.setProgress(40, "Uploading"); else p.done();
+    document.body.append(p.el);
+    vi.advanceTimersByTime(50);
+    if (kind === "progress") {
+      expect(p.el.textContent).toContain("Installing 40%");
+      expect(p.el.textContent).toContain("Uploading");
+    } else {
+      expect(p.el.textContent).toContain("Installed");
+      expect(p.el.querySelector("svg")).not.toBeNull();
+    }
     spy.mockRestore();
   });
 });
