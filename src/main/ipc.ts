@@ -34,6 +34,7 @@ import type { PlatformId, ButtonId, ButtonAction } from "../shared/types.js";
 import type { SimEnvConfig } from "../shared/simEnv.js";
 import { isButtonId, isButtonAction, normalizeSimEnv } from "../shared/validate.js";
 import { LibraryStore } from "./library.js";
+import { assertPbwExists } from "./pbwExists.js";
 
 let driver: BackendDriver | null = null;
 
@@ -796,6 +797,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   ipcMain.handle("emu:install", async (e, pbwPath: string) => {
     assertMainSender(e);
+    await assertPbwExists(pbwPath);
     // After a pypkjs/WebSocket timeout the bridge is wedged and plain retries keep
     // failing: stop + reboot the emulator ONCE, then retry the install (see
     // installRetry.ts). Only wired when a platform is selected; otherwise the
