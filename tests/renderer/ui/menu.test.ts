@@ -109,4 +109,43 @@ describe("openMenu", () => {
     const p = openMenu({ anchor: { x: 10, y: 20 }, label: "C", items: [{ id: "x", label: "X", onSelect: vi.fn() }] });
     expect(p.el.style.left).toBe("10px"); expect(p.el.style.top).toBe("26px");
   });
+
+  it("replacement menu keeps focus; closing it returns focus to the original trigger", () => {
+    const { trigger, m: a } = mk();
+    const t2 = document.createElement("button"); document.body.append(t2);
+    const b = openMenu({ anchor: t2, label: "B", items: [{ id: "x", label: "X", onSelect: vi.fn() }] });
+    vi.advanceTimersByTime(140);
+    expect(b.el.contains(document.activeElement)).toBe(true);
+    expect(a.el.isConnected).toBe(false);
+    b.close(); vi.advanceTimersByTime(140);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("reduced motion: removes immediately and does not animate", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    const animate = vi.fn();
+    (HTMLElement.prototype as any).animate = animate;
+    try {
+      const { m, closed } = mk();
+      expect(animate).not.toHaveBeenCalled();
+      m.close();
+      expect(document.querySelector(".ui-menu")).toBeNull();
+      expect(closed).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (HTMLElement.prototype as any).animate;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("the trigger toggles the menu: pointerdown ignored, click closes and stays closed", () => {
+    const { trigger, m, closed } = mk();
+    const again = () => openMenu({ anchor: trigger, label: "Model", items: [{ id: "a", label: "A", onSelect: vi.fn() }] });
+    trigger.addEventListener("click", again);
+    trigger.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(m.el.isConnected).toBe(true);
+    trigger.click();
+    vi.advanceTimersByTime(140);
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".ui-menu")).toBeNull();
+  });
 });

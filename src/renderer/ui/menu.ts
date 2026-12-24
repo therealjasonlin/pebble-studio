@@ -38,7 +38,12 @@ export function placeMenu(
   return { x, y, originX, originY };
 }
 
-let openMenuHandle: { close(): void } | null = null;
+interface OpenHandle { el: HTMLElement; close(): void; returnFocus: HTMLElement | null; anchor: unknown }
+let openMenuHandle: OpenHandle | null = null;
+
+function reducedMotion(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 export function openMenu(opts: {
   anchor: HTMLElement | { x: number; y: number };
@@ -46,9 +51,17 @@ export function openMenu(opts: {
   label: string;
   onClose?(): void;
 }): { el: HTMLElement; close(): void } {
-  openMenuHandle?.close();
+  const prev = openMenuHandle;
+  if (prev && opts.anchor instanceof HTMLElement && prev.anchor === opts.anchor) {
+    prev.close();
+    return { el: prev.el, close: prev.close };
+  }
+  const inherited = prev ? prev.returnFocus : undefined;
+  prev?.close();
 
-  const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const returnFocus = inherited !== undefined
+    ? inherited
+    : document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const el = document.createElement("div");
   el.className = "ui-menu";
   el.setAttribute("role", "menu");
@@ -106,7 +119,8 @@ export function openMenu(opts: {
   el.style.transformOrigin = `${pos.originX} ${pos.originY}`;
   if (isEl) (opts.anchor as HTMLElement).setAttribute("aria-expanded", "true");
 
-  if (typeof el.animate === "function") {
+  const animate = typeof el.animate === "function" && !reducedMotion();
+  if (animate) {
     el.animate(
       [{ opacity: 0, transform: "scale(0.96)" }, { opacity: 1, transform: "scale(1)" }],
       { duration: ENTER_MS, easing: "cubic-bezier(0.23, 1, 0.32, 1)" },
@@ -129,19 +143,25 @@ export function openMenu(opts: {
     document.removeEventListener("pointerdown", onPointerDown, true);
     window.removeEventListener("scroll", onScroll, true);
     if (isEl) (opts.anchor as HTMLElement).setAttribute("aria-expanded", "false");
-    if (typeof el.animate === "function") {
+    const finish = (): void => {
+      const a = document.activeElement;
+      const restore = !a || a === document.body || el.contains(a);
+      el.remove();
+      opts.onClose?.();
+      if (restore && returnFocus && returnFocus.isConnected) returnFocus.focus();
+    };
+    if (!reducedMotion() && typeof el.animate === "function") {
       el.style.pointerEvents = "none";
       el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: EXIT_MS, easing: "cubic-bezier(0.23, 1, 0.32, 1)", fill: "forwards" });
     }
-    setTimeout(() => {
-      el.remove();
-      opts.onClose?.();
-      if (returnFocus && returnFocus.isConnected) returnFocus.focus();
-    }, EXIT_MS);
+    if (reducedMotion()) finish();
+    else setTimeout(finish, EXIT_MS);
   }
 
   function onPointerDown(e: Event): void {
-    if (!el.contains(e.target as Node)) close();
+    const t = e.target as Node;
+    if (el.contains(t) || (opts.anchor instanceof HTMLElement && opts.anchor.contains(t))) return;
+    close();
   }
   function onScroll(): void {
     if (Date.now() - openedAt > SCROLL_GRACE_MS) close();
@@ -177,7 +197,7 @@ export function openMenu(opts: {
   document.addEventListener("pointerdown", onPointerDown, true);
   window.addEventListener("scroll", onScroll, true);
 
-  const handle = { el, close };
+  const handle: OpenHandle = { el, close, returnFocus, anchor: opts.anchor };
   openMenuHandle = handle;
   focusAt(0);
   return handle;
