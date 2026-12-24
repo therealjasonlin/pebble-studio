@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { resolveTheme, type ThemeMode } from "../../src/renderer/theme.js";
+import { resolveTheme, storedThemeChoice, type ThemeMode } from "../../src/renderer/theme.js";
 
 describe("resolveTheme", () => {
   it("returns dark tokens for dark mode", () => {
@@ -87,5 +87,14 @@ describe("resolveTheme", () => {
     expect(resolveTheme("light")["--success"]).not.toBe(resolveTheme("dark")["--success"]);
     expect(resolveTheme("light")["--danger"]).toBeTruthy();
     expect(resolveTheme("dark")["--danger"]).toBeTruthy();
+  });
+});
+
+describe("storedThemeChoice", () => {
+  const store = (v: string | null) => ({ getItem: () => v });
+  it("is light only when light was saved; dark otherwise", () => {
+    expect(storedThemeChoice(store("light"))).toBe("light");
+    expect(storedThemeChoice(store("dark"))).toBe("dark");
+    expect(storedThemeChoice(store(null))).toBe("dark");
   });
 });

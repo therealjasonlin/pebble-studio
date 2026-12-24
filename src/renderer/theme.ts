@@ -114,6 +114,14 @@ const LIGHT: ThemeTokens = {
   "--menu-border": "rgba(0,0,0,.14)",
 };
 
+/** Where the light/dark choice is saved. */
+export const THEME_STORAGE_KEY = "pebble-studio:theme";
+
+/** The saved light/dark choice; dark unless light was saved. */
+export function storedThemeChoice(storage: Pick<Storage, "getItem"> = localStorage): "light" | "dark" {
+  return storage.getItem(THEME_STORAGE_KEY) === "light" ? "light" : "dark";
+}
+
 export function resolveTheme(mode: ThemeMode, prefersDark = false): ThemeTokens {
   if (mode === "dark") return DARK;
   if (mode === "light") return LIGHT;

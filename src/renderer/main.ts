@@ -1,4 +1,4 @@
-import { resolveTheme, applyTheme } from "./theme.js";
+import { resolveTheme, applyTheme, storedThemeChoice } from "./theme.js";
 import { EmulatorView } from "./components/EmulatorView.js";
 import { VersionSwitcher } from "./components/VersionSwitcher.js";
 import { AppLibrary } from "./components/AppLibrary.js";
@@ -68,7 +68,8 @@ interface StudioApi {
   // v0.0.13: Clay / per-app config (Task B). clayOpenWindow resolves with the
   // RAW still-percent-encoded close fragment ("" = cancelled).
   clayPhonesimPort(): Promise<number | null>;
-  clayOpenWindow(url: string): Promise<string>;
+  // `theme` is the app's chosen theme, so the config window's scrollbars match it.
+  clayOpenWindow(url: string, theme?: "light" | "dark"): Promise<string>;
   // v3.0.3: Pebble SDK management. sdkInfo reports the active version + source;
   // sdkInstall opens a picker then installs ("Replace & persist", null = cancel);
   // sdkReset returns to the bundled SDK.
@@ -103,9 +104,7 @@ declare global {
   }
 }
 
-type ThemeChoice = "light" | "dark";
-const themeMode: ThemeChoice =
-  localStorage.getItem("pebble-studio:theme") === "light" ? "light" : "dark";
+const themeMode = storedThemeChoice();
 applyTheme(resolveTheme(themeMode));
 
 const app = document.getElementById("app")!;

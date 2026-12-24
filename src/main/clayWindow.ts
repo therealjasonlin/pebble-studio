@@ -163,10 +163,21 @@ export function rewriteClayConfigUrl(url: string): string {
  * self-hosts the clay.pebble.com bootstrap so Save lands on a top-frame
  * pebblejs://close navigation we can intercept (see that function).
  */
+/**
+ * Whether the config window's scrollbars use the dark tokens: the app's chosen
+ * theme as sent by the renderer, or the OS theme when none (or junk) was sent.
+ */
+export function clayThemeIsDark(theme: unknown, fallbackDark: boolean): boolean {
+  if (theme === "light") return false;
+  if (theme === "dark") return true;
+  return fallbackDark;
+}
+
 export function openClayWindow(
   url: string,
   onClosed: (rawFragment: string) => void,
   parent?: BrowserWindow,
+  dark?: boolean,
 ): BrowserWindow {
   // Lazy Electron load: a top-level `import { BrowserWindow } from "electron"`
   // would make the pure helpers above unimportable under vitest's node env
@@ -263,7 +274,7 @@ export function openClayWindow(
   // Re-inject on every load: insertCSS does not survive a navigation.
   win.webContents.on("did-finish-load", () => {
     void win.webContents
-      .insertCSS(clayScrollbarCss(electron.nativeTheme.shouldUseDarkColors))
+      .insertCSS(clayScrollbarCss(dark ?? electron.nativeTheme.shouldUseDarkColors))
       .catch(() => { /* window closed mid-load */ });
   });
 

@@ -4,6 +4,7 @@ import {
   extractCloseFragment,
   rewriteClayConfigUrl,
   clayScrollbarCss,
+  clayThemeIsDark,
 } from "../../src/main/clayWindow.js";
 
 describe("parsePhonesimPort", () => {
@@ -154,5 +155,16 @@ describe("clayScrollbarCss", () => {
     expect(dark).toContain("width: 8px");
     expect(dark).toContain("rgba(255,255,255,.13)");
     expect(clayScrollbarCss(false)).toContain("rgba(0,0,0,.14)");
+  });
+});
+
+describe("clayThemeIsDark", () => {
+  it("follows the app's chosen theme, not the OS theme", () => {
+    expect(clayThemeIsDark("light", true)).toBe(false);
+    expect(clayThemeIsDark("dark", false)).toBe(true);
+  });
+  it("falls back to the OS theme only when no valid theme is sent", () => {
+    expect(clayThemeIsDark(undefined, true)).toBe(true);
+    expect(clayThemeIsDark("purple", false)).toBe(false);
   });
 });

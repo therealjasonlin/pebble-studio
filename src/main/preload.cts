@@ -71,7 +71,8 @@ const studio = {
   // Clay / AppConfig (Task B2). clayOpenWindow resolves with the RAW
   // still-percent-encoded close fragment ("" = cancelled).
   clayPhonesimPort: (): Promise<number | null> => ipcRenderer.invoke("clay:phonesimPort"),
-  clayOpenWindow: (url: string): Promise<string> => ipcRenderer.invoke("clay:openWindow", url),
+  clayOpenWindow: (url: string, theme?: "light" | "dark"): Promise<string> =>
+    ipcRenderer.invoke("clay:openWindow", url, theme),
   // Background-throttling toggle (Task 7). Pass false to keep full-speed when
   // unfocused (the default); pass true to allow Electron's normal throttling.
   setBackgroundThrottling: (throttle: boolean): Promise<void> =>

@@ -1,4 +1,4 @@
-import { ipcMain, app, dialog, shell, BrowserWindow, type IpcMainInvokeEvent } from "electron";
+import { ipcMain, app, dialog, shell, BrowserWindow, nativeTheme, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { AppLogStream } from "./backend/appLogStream.js";
@@ -9,7 +9,7 @@ import { WarmStandby } from "./backend/warmStandby.js";
 import type { VncEndpoint } from "./backend/BackendDriver.js";
 import type { DriverKind } from "./backend/driverFactory.js";
 import { EMU_INFO_PATH } from "./backend/hostPaths.js";
-import { openClayWindow, parsePhonesimPort } from "./clayWindow.js";
+import { clayThemeIsDark, openClayWindow, parsePhonesimPort } from "./clayWindow.js";
 import { createBacklightController, parseMonitorPort, preserveAlways } from "./backend/backlight.js";
 import { makeTimeController, isNonSystemTime, detectHostTimezone, type TimeConfig } from "./backend/timeController.js";
 import { installWithBridgeRetry } from "./backend/installRetry.js";
@@ -955,7 +955,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     if (code !== 0 || !stdout.trim()) return null;
     return parsePhonesimPort(stdout, currentPlatform);
   });
-  ipcMain.handle("clay:openWindow", async (e, url: string): Promise<string> => {
+  ipcMain.handle("clay:openWindow", async (e, url: string, theme?: unknown): Promise<string> => {
     // Defense against arbitrary URL loads: only config-page-shaped URLs.
     if (
       typeof url !== "string" ||
@@ -967,7 +967,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // It must stay encoded: the renderer forwards it verbatim to pypkjs, and the
     // watchapp's JS decodeURIComponent()s it itself (see clayWindow.ts).
     const rawFragment = await new Promise<string>((resolve) => {
-      openClayWindow(url, resolve, BrowserWindow.fromWebContents(e.sender) ?? undefined);
+      openClayWindow(
+        url,
+        resolve,
+        BrowserWindow.fromWebContents(e.sender) ?? undefined,
+        clayThemeIsDark(theme, nativeTheme.shouldUseDarkColors),
+      );
     });
     // The config round-trip's websocket connects can clobber a timezone/custom
     // offset (post_connect re-syncs host time); re-assert it after a real save.

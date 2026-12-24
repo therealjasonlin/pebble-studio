@@ -10,6 +10,7 @@ import { segmented, type Segmented } from "../ui/segmented.js";
 import { showToast } from "../ui/toast.js";
 import { reducedMotion } from "../ui/motion.js";
 import { holdButton } from "../ui/holdButton.js";
+import { storedThemeChoice } from "../theme.js";
 import {
   FILTER_KEY,
   basename,
@@ -619,7 +620,7 @@ export class AppLibrary {
       const url = await fetchConfigUrlResilient(port);
       // RAW still-percent-encoded fragment ("" = cancelled) — passed back
       // undecoded; the app's JS decodes it itself.
-      const rawFragment = await window.studio.clayOpenWindow(url);
+      const rawFragment = await window.studio.clayOpenWindow(url, storedThemeChoice());
       await sendConfigResult(port, rawFragment);
     } catch (err) {
       console.error("[lib] clay config failed", pbwPath, err);
