@@ -10,6 +10,9 @@ export const THUMB_MAX_BYTES = 512 * 1024;
  * strictly validated uuid, never from any other renderer-supplied value.
  */
 export class ThumbStore {
+  /** data URLs keyed by file, valid while mtime and size match, so listing doesn't re-read and re-encode every thumbnail. */
+  private cache = new Map<string, { mtimeMs: number; size: number; url: string }>();
+
   constructor(private readonly dir: string) {}
 
   private fileFor(uuid: unknown): string | null {
@@ -30,6 +33,7 @@ export class ThumbStore {
     try {
       await fs.promises.writeFile(tmp, png);
       await fs.promises.rename(tmp, file);
+      this.cache.delete(file);
     } catch (err) {
       await fs.promises.rm(tmp, { force: true }).catch(() => {});
       throw err;
@@ -40,8 +44,13 @@ export class ThumbStore {
     const file = this.fileFor(uuid);
     if (!file) return undefined;
     try {
+      const st = await fs.promises.stat(file);
+      const hit = this.cache.get(file);
+      if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.url;
       const buf = await fs.promises.readFile(file);
-      return `data:image/png;base64,${buf.toString("base64")}`;
+      const url = `data:image/png;base64,${buf.toString("base64")}`;
+      this.cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, url });
+      return url;
     } catch {
       return undefined;
     }

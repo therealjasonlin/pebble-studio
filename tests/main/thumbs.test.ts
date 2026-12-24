@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import * as fs from "node:fs";
 import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -45,5 +46,33 @@ describe("ThumbStore", () => {
 
   it("dataUrl is undefined when nothing saved", async () => {
     expect(await t.dataUrl(UUID)).toBeUndefined();
+  });
+
+  it("serves repeat dataUrl calls from cache without re-reading the file", async () => {
+    await t.save(UUID, PNG);
+    const spy = vi.spyOn(fs.promises, "readFile");
+    const a = await t.dataUrl(UUID);
+    const b = await t.dataUrl(UUID);
+    expect(b).toBe(a);
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(1);
+    spy.mockRestore();
+  });
+
+  it("save refreshes the cached data URL", async () => {
+    await t.save(UUID, PNG);
+    const first = await t.dataUrl(UUID);
+    await t.save(UUID, new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9, 9, 9]));
+    const second = await t.dataUrl(UUID);
+    expect(second).not.toBe(first);
+  });
+
+  it("picks up an on-disk change via mtime", async () => {
+    await t.save(UUID, PNG);
+    await t.dataUrl(UUID);
+    const file = path.join(dir, `${UUID.toLowerCase()}.png`);
+    fs.writeFileSync(file, new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]));
+    const future = new Date(Date.now() + 5000);
+    fs.utimesSync(file, future, future);
+    expect(await t.dataUrl(UUID)).toContain(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]).toString("base64"));
   });
 });

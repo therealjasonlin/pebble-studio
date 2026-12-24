@@ -466,12 +466,14 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     return library.list();
   });
   ipcMain.handle("lib:list", async () => libraryEntries());
-  ipcMain.handle("lib:move", async (_e, p: unknown, toIndex: unknown) => {
+  ipcMain.handle("lib:move", async (e, p: unknown, toIndex: unknown) => {
+    assertMainSender(e);
     if (typeof p !== "string" || typeof toIndex !== "number") throw new Error("invalid lib:move arguments");
     library.move(p, toIndex); // unknown path / non-integer index are no-ops; index is clamped
     return libraryEntries();
   });
-  ipcMain.handle("thumb:save", async (_e, uuid: unknown, png: unknown) => {
+  ipcMain.handle("thumb:save", async (e, uuid: unknown, png: unknown) => {
+    assertMainSender(e);
     // ThumbStore validates the uuid (the only input to the file name), PNG magic and size.
     await thumbStore.save(uuid as string, png as Uint8Array);
   });
