@@ -10,6 +10,7 @@ import {
   displayName,
   isRoundOnly,
   loadFilter,
+  firstLine,
 } from "../../src/renderer/components/libraryModel.js";
 
 const E = (path: string, kind?: "face" | "app", extra: Partial<PbwInfo> = {}): LibraryEntry =>
@@ -90,5 +91,13 @@ describe("libraryModel", () => {
     expect(loadFilter(s)).toBe("face");
     m.set(FILTER_KEY, "bogus");
     expect(loadFilter(s)).toBe("all");
+  });
+});
+
+describe("firstLine", () => {
+  it("keeps only the trimmed first line of an Error or a value", () => {
+    expect(firstLine(new Error("  boom \nstack"))).toBe("boom");
+    expect(firstLine("plain")).toBe("plain");
+    expect(firstLine(new Error(""))).toBe("");
   });
 });

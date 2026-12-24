@@ -5,7 +5,6 @@ import {
   BridgeUnreachableError,
 } from "../clayClient.js";
 import type { LibraryEntry, PlatformId } from "../../shared/types.js";
-import { iconButton } from "../ui/iconButton.js";
 import { icon } from "../ui/icons.js";
 import { segmented, type Segmented } from "../ui/segmented.js";
 import { showToast } from "../ui/toast.js";
@@ -14,74 +13,16 @@ import {
   FILTER_KEY,
   basename,
   displayName,
+  firstLine,
   groupEntries,
-  isRoundOnly,
   loadFilter,
-  rowMeta,
-  showsGear,
   type LibFilter,
 } from "./libraryModel.js";
+import { EASE, buildRow, collapse, spinner } from "./libraryRow.js";
 
-const EASE = "cubic-bezier(0.23, 1, 0.32, 1)";
-const COLLAPSE_MS = 280;
 const FLASH_MS = 700;
 const REINSTALLED_MS = 1800;
-const SVG_NS = "http://www.w3.org/2000/svg";
 
-// 12 x 12 pixel glyphs for a row with neither a thumbnail nor an icon: a watch for
-// faces, a generic app shape for apps. No letters, no colours (currentColor only).
-const GLYPHS: Record<"face" | "app", readonly string[]> = {
-  face: [
-    "....XXXX....",
-    "....XXXX....",
-    "...XXXXXX...",
-    "..XXXXXXXX..",
-    "..X......X..",
-    "..X......XX.",
-    "..X......X..",
-    "..X......X..",
-    "..XXXXXXXX..",
-    "...XXXXXX...",
-    "....XXXX....",
-    "....XXXX....",
-  ],
-  app: [
-    "............",
-    ".XXXX..XXXX.",
-    ".XXXX..XXXX.",
-    ".XXXX..XXXX.",
-    ".XXXX..XXXX.",
-    "............",
-    "............",
-    ".XXXX..XXXX.",
-    ".XXXX..XXXX.",
-    ".XXXX..XXXX.",
-    ".XXXX..XXXX.",
-    "............",
-  ],
-};
-
-function glyph(kind: "face" | "app"): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 12 12");
-  svg.setAttribute("width", "24");
-  svg.setAttribute("height", "24");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("shape-rendering", "crispEdges");
-  GLYPHS[kind].forEach((row, y) => {
-    for (let x = 0; x < row.length; x++) {
-      if (row[x] !== "X") continue;
-      const r = document.createElementNS(SVG_NS, "rect");
-      r.setAttribute("x", String(x));
-      r.setAttribute("y", String(y));
-      r.setAttribute("width", "1");
-      r.setAttribute("height", "1");
-      r.setAttribute("fill", "currentColor");
-      svg.appendChild(r);
-    }
-  });
-  return svg;
-}
 
 /**
  * AppLibrary panel: drop zone for .pbw files plus the persistent library, grouped into
@@ -320,7 +261,7 @@ export class AppLibrary {
     } catch (err) {
       console.error("[lib] install failed", filePath, err);
       this.errorMsg.classList.remove("lib-error--info");
-      const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].trim();
+      const reason = firstLine(err);
       this.errorMsg.textContent = reason
         ? `Install failed: ${name} — ${reason}`
         : `Install failed: ${name}`;
@@ -423,7 +364,7 @@ export class AppLibrary {
       await window.studio.libMove(path, oldIndex);
     } catch (err) {
       console.error("[lib] undo remove failed", path, err);
-      const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].trim();
+      const reason = firstLine(err);
       this.errorMsg.textContent = reason
         ? `Couldn't restore ${basename(path)} — ${reason}`
         : `Couldn't restore ${basename(path)}`;
@@ -438,7 +379,7 @@ export class AppLibrary {
       this.setRunning(path);
     } catch (err) {
       console.error("[lib] reinstall after undo failed", path, err);
-      const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].trim();
+      const reason = firstLine(err);
       this.errorMsg.textContent = reason
         ? `Install failed: ${basename(path)} — ${reason}`
         : `Install failed: ${basename(path)}`;
@@ -508,7 +449,7 @@ export class AppLibrary {
         this.errorMsg.textContent =
           "No config page (app may not support Clay — make sure it's running)";
       } else {
-        const reason = (err instanceof Error ? err.message : String(err)).split("\n")[0].trim();
+        const reason = firstLine(err);
         this.errorMsg.textContent = reason || "App config failed";
       }
     } finally {
@@ -586,128 +527,23 @@ export class AppLibrary {
   }
 
   private buildRow(e: LibraryEntry): HTMLLIElement {
-    const name = displayName(e);
-    const live = this.live();
-
-    const li = document.createElement("li");
-    li.className = "lib-item";
-    li.dataset.path = e.path;
-
-    li.appendChild(buildThumb(e));
-
-    const body = document.createElement("div");
-    body.className = "lib-body";
-    const nameEl = document.createElement("span");
-    nameEl.className = "lib-name";
-    nameEl.textContent = name;
-    const metaEl = document.createElement("div");
-    metaEl.className = "lib-meta";
-    if (this.reinstalledPath === e.path) {
-      metaEl.classList.add("lib-meta--done");
-      const done = document.createElement("span");
-      done.className = "lib-meta__item";
-      done.textContent = "Reinstalled";
-      metaEl.append(icon("check", { size: 14 }), done);
-    } else {
-      const items = rowMeta(e, {
-        live,
+    return buildRow(
+      e,
+      {
+        live: this.live(),
         runningPath: this.running,
         loaded: this.loaded,
         platform: this.getPlatformId() as PlatformId,
-      });
-      for (const m of items) {
-        const s = document.createElement("span");
-        s.className = m.tone === "warn" ? "lib-meta__item lib-meta__item--warn" : "lib-meta__item";
-        s.textContent = m.text;
-        metaEl.appendChild(s);
-      }
-    }
-    body.append(nameEl, metaEl);
-    li.appendChild(body);
-
-    const actions = document.createElement("div");
-    actions.className = "lib-actions";
-    const reveal = document.createElement("div");
-    reveal.className = "lib-actions__reveal";
-
-    // Per-app config (Clay). The bridge configures whichever app is in the
-    // foreground on the watch, so the gear only shows while live.
-    if (showsGear(e, live)) {
-      const gearBtn = iconButton({
-        icon: "gear",
-        label: `Settings for ${name}`,
-        onClick: () => void this.handleClayConfig(e.path),
-      });
-      gearBtn.classList.add("lib-gear");
-      gearBtn.disabled = this.clayInFlight;
-      reveal.appendChild(gearBtn);
-    }
-
-    // Reinstall (#17): re-install from the stored path so a fresh build is
-    // picked up. It stays enabled while not live — installPath then queues it
-    // for the next Launch, same as a drop.
-    const reinstallBtn = iconButton({ icon: "reinstall", label: `Reinstall ${name} from disk` });
-    reinstallBtn.classList.add("lib-reinstall");
-    reinstallBtn.disabled = this.reinstallInFlight;
-    if (this.reinstallingPath === e.path) {
-      reinstallBtn.replaceChildren(spinner());
-      reinstallBtn.setAttribute("aria-busy", "true");
-    }
-    reinstallBtn.addEventListener("click", () => void this.handleReinstall(e.path, reinstallBtn));
-    reveal.appendChild(reinstallBtn);
-
-    const removeBtn = iconButton({
-      icon: "trash",
-      label: `Remove ${name}`,
-      tone: "danger",
-      onClick: () => void this.handleRemove(e, li),
-    });
-    removeBtn.classList.add("lib-remove");
-
-    actions.append(reveal, removeBtn);
-    li.appendChild(actions);
-    return li;
+        reinstalledPath: this.reinstalledPath,
+        reinstallingPath: this.reinstallingPath,
+        clayInFlight: this.clayInFlight,
+        reinstallInFlight: this.reinstallInFlight,
+      },
+      {
+        settings: (path) => void this.handleClayConfig(path),
+        reinstall: (path, btn) => void this.handleReinstall(path, btn),
+        remove: (entry, row) => void this.handleRemove(entry, row),
+      },
+    );
   }
-}
-
-function spinner(): HTMLElement {
-  const s = document.createElement("span");
-  s.className = "ui-btn__spinner";
-  s.setAttribute("aria-hidden", "true");
-  return s;
-}
-
-/** 40 px tile: the saved thumbnail, else the app icon on the dark tile, else a glyph. */
-function buildThumb(e: LibraryEntry): HTMLElement {
-  const tile = document.createElement("div");
-  tile.className = "lib-thumb";
-  if (isRoundOnly(e)) tile.classList.add("lib-thumb--round");
-  const src = e.thumb ?? e.info?.icon;
-  if (src) {
-    if (!e.thumb) tile.classList.add("lib-thumb--icon");
-    const img = document.createElement("img");
-    img.alt = "";
-    img.src = src;
-    img.draggable = false;
-    tile.appendChild(img);
-  } else {
-    tile.classList.add("lib-thumb--glyph");
-    tile.appendChild(glyph(e.info?.kind === "face" ? "face" : "app"));
-  }
-  return tile;
-}
-
-/** Fold a row's height to 0 over 280 ms (instant under reduced motion). */
-async function collapse(row: HTMLElement): Promise<void> {
-  if (reducedMotion() || typeof row.animate !== "function") return;
-  const h = row.offsetHeight;
-  row.style.overflow = "hidden";
-  const anim = row.animate(
-    [
-      { height: `${h}px`, opacity: 1 },
-      { height: "0px", opacity: 0, paddingTop: "0px", paddingBottom: "0px" },
-    ],
-    { duration: COLLAPSE_MS, easing: EASE, fill: "forwards" },
-  );
-  await anim.finished.catch(() => undefined);
 }

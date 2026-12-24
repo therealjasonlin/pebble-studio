@@ -492,6 +492,9 @@ const MODELS: Record<PlatformId, ModelDef> = {
 
 /* ── Public API ───────────────────────────────────────────────────────────────────────────── */
 
+/** Every platform with a frame model, in registry order. */
+export const FRAME_PLATFORMS: readonly PlatformId[] = Object.keys(MODELS) as PlatformId[];
+
 export function frameModel(p: PlatformId): FrameModel {
   const { name, spec, round, screen, vb, caseBox, buttons } = MODELS[p];
   return {
