@@ -23,7 +23,12 @@ export function frameLayout(m: FrameModel, scale: number, stage: Size): { layer:
   };
 }
 
-/** The scale at which the case fits the stage with `margin` px on every side. */
+/** Strap stub Fit shows above and below the case, as a share of the case height. */
+const STRAP_STUB = 0.25;
+
+/** The Fit scale: the case plus a strap stub of 25% of its height above and below
+ *  (never more than the full frame) fits the stage with `margin` px on every side. */
 export function fitCaseScale(m: FrameModel, stage: Size, margin = EDGE): number {
-  return fitScale(stage.w - 2 * margin, stage.h - 2 * margin, m.caseBox.w, m.caseBox.h);
+  const h = Math.min(m.caseBox.h * (1 + 2 * STRAP_STUB), m.vb.h);
+  return fitScale(stage.w - 2 * margin, stage.h - 2 * margin, m.caseBox.w, h);
 }

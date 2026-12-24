@@ -834,7 +834,8 @@ export class EmulatorView {
   /**
    * Size and place the mounted frame layer, the screen host and the hit buttons
    * for the current zoom and stage size (spec §4). 1×–3× put that many CSS px on
-   * each emulator px; Fit fits the case (not the straps) with a 24 px margin and
+   * each emulator px; Fit fits the case plus a 25% strap stub above and below
+   * (fitCaseScale) with a 24 px margin and
    * keeps the last scale when the stage can't be measured yet. The screen host is
    * exactly screen × scale, so noVNC's scaleViewport + per-axis pointer mapping
    * see a container of the logical screen size times the scale.

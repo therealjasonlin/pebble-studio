@@ -68,6 +68,26 @@
 }
 
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Scrollbars, app-wide (every scrolling element: the stage at 2x/3x, the
+   inspector, the library, settings, logs, menus): 8 px, a transparent track and
+   corner, no arrow buttons, and a rounded thumb from the line/text tokens that
+   brightens (dark) or darkens (light) on hover and while dragged. Do not set
+   scrollbar-width / scrollbar-color anywhere: Chromium then ignores these. */
+::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-thumb {
+  min-width: 24px;
+  min-height: 24px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background-color: var(--line-strong);
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background-color: var(--text-tertiary); }
+::-webkit-scrollbar-thumb:active { background-color: var(--text-secondary); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
 }
@@ -383,7 +403,7 @@ body {
    stage scrolls at 2x/3x only when the case itself doesn't fit). The frame clip
    holds only the frame layer (SVG) and carries the strap-fade mask: one stage
    tall, placed at the scroll offset (--fade-h / --fade-y), so the straps fade
-   over the last 48 px of the visible stage. The screen host (noVNC) and the hit
+   over the last 20 px of the visible stage. The screen host (noVNC) and the hit
    buttons sit outside the clip and never fade. The SVG draws its own shadow, so
    nothing here adds a box-shadow. */
 .emu-stage-wrap {
@@ -416,8 +436,8 @@ body {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 20px, #000 calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 20px, #000 calc(100% - 20px), transparent 100%);
   -webkit-mask-size: 100% var(--fade-h, 100%);
   mask-size: 100% var(--fade-h, 100%);
   -webkit-mask-position: 0 var(--fade-y, 0px);
@@ -1349,19 +1369,6 @@ body {
 @media (max-width: 980px) {
   .workspace { grid-template-columns: auto 1fr 300px; }
 }
-
-/* Scrollbar polish (Fluent thin) */
-.stage-col::-webkit-scrollbar,
-.inspector::-webkit-scrollbar { width: 10px; height: 10px; }
-.stage-col::-webkit-scrollbar-thumb,
-.inspector::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
-  border-radius: 999px;
-  border: 3px solid transparent;
-  background-clip: padding-box;
-}
-.stage-col::-webkit-scrollbar-thumb:hover,
-.inspector::-webkit-scrollbar-thumb:hover { background: var(--text-tertiary); background-clip: padding-box; }
 
 /* Changelog / What's New modal (Help menu). */
 .cl-overlay {

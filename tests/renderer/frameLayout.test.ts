@@ -21,8 +21,22 @@ describe("frameLayout", () => {
     expect(L.layer.left + (m.caseBox.x - m.vb.x) * 3).toBeCloseTo(24, 5);
     expect(L.layer.top + (m.caseBox.y - m.vb.y) * 3).toBeCloseTo(24, 5);
   });
-  it("fit sizes the case with a 24 px margin", () => {
+  it("fit sizes the case plus a 25% strap stub above and below with a 24 px margin", () => {
     const m = frameModel("emery");
-    expect(fitCaseScale(m, { w: 600, h: 600 })).toBeCloseTo(Math.min(552 / m.caseBox.w, 552 / m.caseBox.h), 10);
+    const h = Math.min(m.caseBox.h * 1.5, m.vb.h);
+    expect(fitCaseScale(m, { w: 600, h: 600 })).toBeCloseTo(Math.min(552 / m.caseBox.w, 552 / h), 10);
+  });
+  it.each(["gabbro", "emery"] as const)("fit leaves room for strap stubs on a 600x500 stage (%s)", (p) => {
+    const m = frameModel(p);
+    const s = fitCaseScale(m, { w: 600, h: 500 });
+    expect(m.caseBox.h * s).toBeLessThanOrEqual((500 - 48) / 1.5 + 1e-9);
+    expect(m.caseBox.w * s).toBeLessThanOrEqual(600 - 48 + 1e-9);
+  });
+  it("fit is height-bound on a wide stage, clamped to the full frame", () => {
+    for (const p of ["aplite", "basalt", "chalk", "diorite", "emery", "flint", "gabbro"] as const) {
+      const m = frameModel(p);
+      const s = fitCaseScale(m, { w: 4000, h: 900 });
+      expect(Math.min(m.caseBox.h * 1.5, m.vb.h) * s).toBeCloseTo(900 - 48, 6);
+    }
   });
 });

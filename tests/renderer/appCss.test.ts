@@ -1,0 +1,39 @@
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+// Comments stripped, so only real selectors and declarations are matched.
+const css = readFileSync(fileURLToPath(new URL("../../src/renderer/styles/app.css", import.meta.url)), "utf8")
+  .replace(/\/\*[\s\S]*?\*\//g, "");
+/** Every rule whose selector list mentions a scrollbar pseudo-element. */
+const scrollbarSelectors = Array.from(css.matchAll(/([^{}]*::-webkit-scrollbar[^{]*)\{/g), (m) => m[1].trim());
+
+describe("app.css scrollbars", () => {
+  it("styles scrollbars once, globally: 8 px, no arrow buttons, transparent track and corner", () => {
+    expect(css).toMatch(/(^|\n)::-webkit-scrollbar \{[^}]*width: 8px;[^}]*height: 8px;/);
+    expect(css).toMatch(/(^|\n)::-webkit-scrollbar-button \{[^}]*display: none;/);
+    expect(css).toMatch(/::-webkit-scrollbar-track,\s*::-webkit-scrollbar-corner \{[^}]*background: transparent;/);
+    expect(css).toMatch(/(^|\n)::-webkit-scrollbar-thumb:hover \{/);
+    expect(css).toMatch(/(^|\n)::-webkit-scrollbar-thumb:active \{/);
+  });
+  it("has no per-element scrollbar rules and never sets scrollbar-color/width (Chromium would drop ours)", () => {
+    for (const sel of scrollbarSelectors) {
+      for (const part of sel.split(",")) expect(part.trim()).toMatch(/^::-webkit-scrollbar/);
+    }
+    expect(css).not.toMatch(/scrollbar-(color|width)\s*:/);
+  });
+  it("thumb colours come from theme tokens", () => {
+    const thumb = css.match(/(^|\n)::-webkit-scrollbar-thumb \{([^}]*)\}/)![2];
+    expect(thumb).toMatch(/background-color: var\(--[a-z-]+\);/);
+    expect(thumb).toMatch(/border-radius: 999px;/);
+  });
+});
+
+describe("app.css strap fade", () => {
+  it("fades the straps over a 20 px band at each stage edge", () => {
+    const clip = css.match(/\.emu-frame-clip \{([^}]*)\}/)![1];
+    expect(clip).toContain("linear-gradient(to bottom, transparent 0, #000 20px, #000 calc(100% - 20px), transparent 100%)");
+    expect(clip).toContain("var(--fade-h, 100%)");
+    expect(clip).toContain("var(--fade-y, 0px)");
+  });
+});
