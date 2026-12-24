@@ -249,6 +249,14 @@ export function pusherPose(p: PlatformId, clockDeg: number): { cx: number; cy: n
   return { cx: c + R * Math.cos(a), cy: c + R * Math.sin(a), rotDeg: clockDeg };
 }
 
+/** A round model's pusher for button `b`: its clock angle and its unrotated rect size and corner
+ *  radius (frame units). The rect's centre is the centre of `buttons[b]`. null on square models. */
+export function pusherRect(p: PlatformId, b: ButtonId): { clockDeg: number; w: number; h: number; rx: number } | null {
+  if (p !== "gabbro" && p !== "chalk") return null;
+  const { rect, rx, clock } = PUSHERS[p];
+  return { clockDeg: clock[b], w: rect.w, h: rect.h, rx };
+}
+
 /** Axis-aligned bounding box of the pusher rect after its translate + rotate. */
 function pusherBox(p: PlatformId, clockDeg: number): Box {
   const { rect } = pusherSpec(p);

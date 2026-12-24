@@ -1,4 +1,5 @@
 import { icon } from "./icons";
+import { reducedMotion } from "./motion";
 
 export interface MenuItem {
   id: string;
@@ -41,9 +42,6 @@ export function placeMenu(
 interface OpenHandle { el: HTMLElement; close(): void; returnFocus: HTMLElement | null; anchor: unknown }
 let openMenuHandle: OpenHandle | null = null;
 
-function reducedMotion(): boolean {
-  return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
 
 export function openMenu(opts: {
   anchor: HTMLElement | { x: number; y: number };

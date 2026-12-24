@@ -1,6 +1,8 @@
 import type { PlatformId, ButtonId } from "../../shared/types.js";
-import { getChrome } from "../chrome/chromeRegistry.js";
-import { fitScale } from "../chrome/fitScale.js";
+import { frameModel, frameSvg, pusherRect, resolveFinish, type FrameModel } from "../chrome/frames.js";
+import { loadFinish, saveFinish, migrateBezel } from "../chrome/finishStore.js";
+import { frameLayout, fitCaseScale } from "../chrome/frameLayout.js";
+import { reducedMotion } from "../ui/motion.js";
 import { getPlatform } from "../../main/backend/emulatorRegistry.js"; // pure module, bundled by Vite
 import { connectVnc, type VncHandle } from "../vncClient.js";
 import { loadBindings, resolveAction, type Bindings } from "../keybindings.js";
@@ -127,13 +129,6 @@ const AUTO_RELAUNCH_CAP = 2;
  */
 const AUTO_RELAUNCH_HEALTHY_MS = 45_000;
 
-/**
- * Width of the `.emu-frame` casing border (px). The frame is `box-sizing:
- * border-box` with a 1px border (app.css `.emu-frame { border: 1px ... }`), so a
- * model-switch's settled frame size is `bodyWidth + 2*frame-pad + 2*border`.
- */
-const FRAME_BORDER_PX = 1;
-
 export { fitScale } from "../chrome/fitScale.js";
 
 /**
@@ -153,15 +148,43 @@ function studioBootProgress(): BootProgressApi {
 type ZoomLevel = "1" | "1.5" | "2" | "3" | "fit";
 const ZOOM_KEY = "pebble-studio:emu-zoom";
 
-type BezelColor = "black" | "white";
-const SCREEN_BEZEL_KEY = "pebble-studio:screen-bezel";
-/** Concrete --screen-bezel-color values for the round-only black/white toggle. */
-const BEZEL_COLORS: Record<BezelColor, string> = { black: "#0a0a0a", white: "#f5f5f5" };
+const FINISH_EVENT = "pebble-studio:finish-changed";
+const HIT_IDS: readonly ButtonId[] = ["back", "up", "select", "down"];
+/** How far a pressed button moves into the case, toward the screen (px). */
+const PRESS_SHIFT_PX = 3;
+/** Model-switch crossfade (spec §4): out 140 ms to 0.97, in 260 ms from 0.97 after 60 ms. */
+const SWITCH_OUT_MS = 140;
+const SWITCH_IN_MS = 260;
+const SWITCH_IN_DELAY_MS = 60;
+const SWITCH_EASE = "cubic-bezier(0.23, 1, 0.32, 1)";
+
+/** Style px value rounded to 2 decimals (frame rects carry float noise like -52.00000000000001). */
+const px = (n: number): string => `${Math.round(n * 100) / 100}px`;
+
+/** Absolutely place `el` at a stage/layer-relative box. */
+function place(el: HTMLElement, b: { left: number; top: number; w: number; h: number }): void {
+  el.style.left = px(b.left);
+  el.style.top = px(b.top);
+  el.style.width = px(b.w);
+  el.style.height = px(b.h);
+}
+
+/** The 3 px a pressed button moves into the case, toward the screen: square right-side
+ *  buttons move left, Back moves right; round pushers move along their inward radial
+ *  (clock angle as in frames.ts, a = deg - 90). */
+function pressShift(p: PlatformId, m: FrameModel, id: ButtonId): [number, number] {
+  const pusher = m.round ? pusherRect(p, id) : null;
+  if (pusher) {
+    const a = (pusher.clockDeg - 90) * Math.PI / 180;
+    return [-Math.cos(a) * PRESS_SHIFT_PX, -Math.sin(a) * PRESS_SHIFT_PX];
+  }
+  return [id === "back" ? PRESS_SHIFT_PX : -PRESS_SHIFT_PX, 0];
+}
 
 /**
- * Emulator panel: a watch "stage" hosting the live noVNC display, an overlay of
- * the four physical buttons (mapped from chromeRegistry geometry), plus tap/shake
- * accelerometer action buttons.
+ * Emulator panel: a watch "stage" hosting the SVG watch frame (frames.ts) with the
+ * live noVNC display inside its glass, four hit buttons over the drawn buttons,
+ * plus tap/shake accelerometer action buttons.
  *
  * D1: Fully stops the current emulator before switching platforms.
  * D2: Relaunch + Force-close lifecycle buttons.
@@ -169,8 +192,10 @@ const BEZEL_COLORS: Record<BezelColor, string> = { black: "#0a0a0a", white: "#f5
  */
 export class EmulatorView {
   readonly el: HTMLElement;
+  /** The noVNC container (#emu-screen). Fills `screenFrame`; never re-created. */
   private readonly screenHost: HTMLElement;
-  private readonly buttonsOverlay: HTMLElement;
+  /** `.emu-screen-host`: sits exactly over the frame's glass, screen size × scale. */
+  private readonly screenFrame: HTMLElement;
   private readonly status: HTMLElement;
   /** Badge surfacing a non-system time config (frozen/accelerated/non-host-tz/custom). */
   private readonly timeBadge: HTMLElement;
@@ -182,29 +207,34 @@ export class EmulatorView {
   private readonly timelineBtn: HTMLButtonElement;
   private readonly backlightBtn: HTMLButtonElement;
   private timelinePeek = false;
-  private readonly frameWrapper: HTMLElement;
-  private readonly frame: HTMLElement;
+  /** `.emu-stage`: clips the frame (straps fade at its edges); scrolls when the case is too big. */
   private readonly stage: HTMLElement;
-  private readonly switchOverlay: HTMLElement;
-  private readonly bezelToggle: HTMLElement;
-  /** The four persistent button nubs, created once so model-switch morphs animate. */
+  /** `.emu-viewport`: the stage's scrollable content box; holds the layer + screen host. */
+  private readonly viewport: HTMLElement;
+  /** The four persistent hit buttons; moved into each new `.emu-layer`. */
   private readonly buttonEls: HTMLButtonElement[] = [];
-  /** Current zoom level; "fit" engages the ResizeObserver-driven auto-fit. */
+  /** Current zoom level; "fit" sizes the case to the stage (re-run on stage resize). */
   private zoom: ZoomLevel = "1";
-  /** Observer used only while zoom === "fit"; disconnected otherwise. */
-  private fitObserver: ResizeObserver | null = null;
-  /** The element the fit observer is currently watching (column once attached). */
-  private fitObserverTarget: Element | null = null;
+  /** The scale last applied (CSS px per emulator px). Kept when Fit can't measure. */
+  private scale = 1;
+  /** Always-on observer: re-lays the frame out (and re-fits under Fit) as the stage resizes. */
+  private stageObserver: ResizeObserver | null = null;
+  /** The `.emu-layer` currently mounted, and the model + platform it draws. */
+  private layer: HTMLElement | null = null;
+  private layerModel: FrameModel | null = null;
+  private layerPlatform: PlatformId | null = null;
+  /** The platform the frame should show (may run ahead of layerPlatform mid-switch). */
+  private framePlatform: PlatformId | null = null;
+  /** The finish key drawn on the mounted layer. */
+  private finishKey = "";
+  /** True while the old layer's fade-out runs; the latest framePlatform is built after it. */
+  private swapping = false;
   /** The action-button row; watched so group dividers update when buttons wrap. */
   private readonly actionsRow: HTMLElement;
   /** The logical button groups (Tap/Shake, Timeline/Backlight, Relaunch/Force-close). */
   private readonly actionGroups: HTMLElement[];
   /** Always-on observer: recomputes which groups draw a divider as the row wraps. */
   private actionsObserver: ResizeObserver | null = null;
-  /** Selected screen-bezel color (B5); persisted, applied to round models. */
-  private bezelColor: BezelColor = "black";
-  /** True while the current platform is round (gates the bezel toggle + bezel color). */
-  private isRound = false;
   private vnc: VncHandle | null = null;
   /** The platform currently running (or last attempted). null = nothing booted yet. */
   private currentPlatform: PlatformId | null = null;
@@ -229,11 +259,6 @@ export class EmulatorView {
    * documented history of port 6080 conflicts). null until the first boot.
    */
   private lastEp: { host: string; port: number; wsPath: string } | null = null;
-  /** One-shot guard for the first-load pop-out: the frame-wrapper starts scaled
-   * down + transparent so the watch isn't shown at a default size before its
-   * geometry is known; the first applyGeometry reveals it (scale→1, opacity→1).
-   * The pop is a transform (not a layout change), so it never perturbs fit zoom. */
-  private framePopped = false;
 
   /** Current keyboard bindings (I-runtime); re-read on the change event. */
   private bindings: Bindings = loadBindings();
@@ -342,13 +367,11 @@ export class EmulatorView {
     this.el = document.createElement("div");
     this.el.className = "emu-panel";
     this.el.innerHTML = `
-      <div class="emu-frame-wrapper">
-        <div class="emu-frame">
-          <div class="emu-buttons" id="emu-buttons"></div>
-          <div class="emu-stage" id="emu-stage">
+      <div class="emu-stage" id="emu-stage">
+        <div class="emu-viewport">
+          <div class="emu-screen-host">
             <div class="emu-screen" id="emu-screen"></div>
           </div>
-          <div class="emu-switch-overlay" id="emu-switch-overlay">Switching…</div>
         </div>
       </div>
       <div class="emu-caption" id="emu-caption"></div>
@@ -374,13 +397,6 @@ export class EmulatorView {
           <button class="emu-zoom-opt" data-zoom="2" type="button">2×</button>
           <button class="emu-zoom-opt" data-zoom="3" type="button">3×</button>
           <button class="emu-zoom-opt" data-zoom="fit" type="button">Fit</button>
-        </div>
-        <div class="emu-bezel-toggle" id="emu-bezel-toggle" hidden>
-          <span class="emu-bezel-label">Bezel</span>
-          <div class="emu-bezel-segmented" id="emu-bezel-seg" role="group" aria-label="Screen bezel color">
-            <button class="emu-bezel-opt" data-bezel="black" type="button">Black</button>
-            <button class="emu-bezel-opt" data-bezel="white" type="button">White</button>
-          </div>
         </div>
       </div>
       <div class="emu-status-row">
@@ -414,7 +430,7 @@ export class EmulatorView {
     `;
 
     this.screenHost = this.el.querySelector<HTMLElement>("#emu-screen")!;
-    this.buttonsOverlay = this.el.querySelector<HTMLElement>("#emu-buttons")!;
+    this.screenFrame = this.el.querySelector<HTMLElement>(".emu-screen-host")!;
     this.status = this.el.querySelector<HTMLElement>("#emu-status")!;
     // Non-system-time badge: lives right after the ● Live status in the zoom-row.
     // Styled by .emu-time-badge (added in a later task); functional/unstyled now.
@@ -426,20 +442,11 @@ export class EmulatorView {
     this.caption = this.el.querySelector<HTMLElement>("#emu-caption")!;
     this.relaunchBtn = this.el.querySelector<HTMLButtonElement>("#emu-relaunch")!;
     this.forceCloseBtn = this.el.querySelector<HTMLButtonElement>("#emu-force-close")!;
-    this.frameWrapper = this.el.querySelector<HTMLElement>(".emu-frame-wrapper")!;
-    this.frame = this.el.querySelector<HTMLElement>(".emu-frame")!;
     this.stage = this.el.querySelector<HTMLElement>("#emu-stage")!;
-    // First-load pop-out: start the whole device shrunk + hidden so the screen +
-    // button nubs don't flash at a default size before the first model's geometry
-    // is applied. The pop is a TRANSFORM on the frame-wrapper (not a layout-size
-    // change), so it never perturbs the fit-zoom measurement (which reads the
-    // frame's offsetWidth — unaffected by transforms). The first applyGeometry()
-    // reveals it (scale→1, opacity→1). transform-origin matches the zoom origin.
-    this.frameWrapper.style.transformOrigin = "center top";
-    this.frameWrapper.style.transform = "scale(0.25)";
-    this.frameWrapper.style.opacity = "0";
-    this.switchOverlay = this.el.querySelector<HTMLElement>("#emu-switch-overlay")!;
-    this.bezelToggle = this.el.querySelector<HTMLElement>("#emu-bezel-toggle")!;
+    this.viewport = this.el.querySelector<HTMLElement>(".emu-viewport")!;
+    // The old round-only black/white bezel choice becomes a finish, once, before any
+    // finish is loaded.
+    migrateBezel();
     this.diagEl = this.el.querySelector<HTMLElement>("#emu-diag")!;
     this.diagSummary = this.el.querySelector<HTMLElement>("#emu-diag-summary")!;
     this.diagBody = this.el.querySelector<HTMLElement>("#emu-diag-body")!;
@@ -475,9 +482,8 @@ export class EmulatorView {
     void window.studio.setLogCapture(this.emuLogsEnabled);
     this.syncEmuLogsPanel();
 
-    // Create the four physical button nubs ONCE. They persist across model
-    // switches; applyGeometry only toggles the square/round classes so CSS can
-    // animate their positions (morph). Order matters only for DOM stacking.
+    // Create the four hit buttons ONCE. They persist across model switches and
+    // move into each new frame layer.
     this.createButtons();
 
     // Tap / Shake — no-op unless the emulator is live (don't fire IPC at a dead one).
@@ -559,19 +565,10 @@ export class EmulatorView {
       if (z) this.applyZoom(z);
     });
 
-    // B5: screen-bezel color toggle (shown only for round models).
-    const bezelSeg = this.el.querySelector<HTMLElement>("#emu-bezel-seg")!;
-    bezelSeg.addEventListener("click", (e) => {
-      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(".emu-bezel-opt");
-      if (!btn) return;
-      const c = btn.dataset.bezel as BezelColor | undefined;
-      if (c) this.applyScreenBezelColor(c);
-    });
-
-    // Restore saved bezel color (default black) before applying any platform.
-    const savedBezel = localStorage.getItem(SCREEN_BEZEL_KEY);
-    this.bezelColor = savedBezel === "white" ? "white" : "black";
-    this.applyScreenBezelColor(this.bezelColor);
+    // Re-lay the frame out whenever the stage resizes (centring at every zoom, and
+    // re-fitting under Fit).
+    this.stageObserver = new ResizeObserver(() => this.layoutFrame());
+    this.stageObserver.observe(this.stage);
 
     // Restore saved zoom
     const savedZoom = this.normalizeZoom(localStorage.getItem(ZOOM_KEY));
@@ -705,22 +702,34 @@ export class EmulatorView {
     }
   }
 
-  /** Per-button flash timers, so a held key (keydown auto-repeat) keeps the nub
-   * lit instead of flickering — each repeat re-arms the same timer. */
+  /** Per-button flash timers, so a held key (keydown auto-repeat) keeps the
+   * button pressed instead of flickering — each repeat re-arms the same timer. */
   private readonly flashTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  /** 4c: briefly light the on-screen watch button for a keyboard-driven press,
-   * since key presses (unlike mouse clicks) never trigger the :active style. */
+  /** Press feedback for a keyboard-driven press: the same shift + glow a pointer
+   * press gets. Auto-repeat keeps it held without restarting the glow. */
   private flashButton(id: ButtonId): void {
     const el = this.buttonEls.find((b) => b.dataset.button === id);
     if (!el) return;
-    el.classList.add("emu-hit--pressed");
     const prev = this.flashTimers.get(id);
     if (prev) clearTimeout(prev);
+    else this.pressFeedback(el, true);
     this.flashTimers.set(id, setTimeout(() => {
-      el.classList.remove("emu-hit--pressed");
+      this.pressFeedback(el, false);
       this.flashTimers.delete(id);
     }, 140));
+  }
+
+  /** Press (down) or release (up) feedback on a hit button: `is-pressed` shifts it
+   * 3 px toward the screen (CSS); on press the accent glow flashes 0.85 → 0 over
+   * 420 ms (WAAPI; skipped under reduced motion, where CSS holds the glow instead). */
+  private pressFeedback(el: HTMLButtonElement, down: boolean): void {
+    el.classList.toggle("is-pressed", down);
+    if (!down) return;
+    const glow = el.querySelector<HTMLElement>(".emu-hit__glow");
+    if (glow && typeof glow.animate === "function" && !reducedMotion()) {
+      glow.animate([{ opacity: 0.85 }, { opacity: 0 }], { duration: 420, easing: "ease-out" });
+    }
   }
 
   /** Coerce a stored zoom string to a valid ZoomLevel, defaulting to "1". */
@@ -728,7 +737,7 @@ export class EmulatorView {
     return raw === "1.5" || raw === "2" || raw === "3" || raw === "fit" ? raw : "1";
   }
 
-  /** Apply zoom level to the frame wrapper and persist choice. */
+  /** Apply a zoom level to the frame and persist the choice. */
   private applyZoom(z: ZoomLevel): void {
     this.zoom = z;
     // Update active state + persist the selection (incl. "fit").
@@ -738,125 +747,161 @@ export class EmulatorView {
       btn.setAttribute("aria-pressed", String(btn.dataset.zoom === z));
     });
     localStorage.setItem(ZOOM_KEY, z);
-
-    if (z === "fit") {
-      // C3: re-fit on container resize; compute once now (guards zero-size).
-      this.ensureFitObserver();
-      this.applyFitScale();
-    } else {
-      this.disconnectFitObserver();
-      this.setScale(parseFloat(z));
-    }
+    this.layoutFrame();
   }
 
-  /** Apply a concrete numeric scale to the frame + reserve wrapper height. */
-  private setScale(scale: number): void {
-    this.frame.style.transform = scale === 1 ? "" : `scale(${scale})`;
-    this.frame.style.transformOrigin = "center top";
-    // Reserve layout space so scaled frame doesn't bleed over other panels.
-    this.frameWrapper.style.setProperty("--zoom-scale", String(scale));
+  /** The stage's inner size (the box the case is centred and fitted in). */
+  private stageSize(): { w: number; h: number } {
+    return { w: this.stage.clientWidth, h: this.stage.clientHeight };
   }
 
   /**
-   * A (v0.0.6 — Fit actually adapts to window size): scale the watch to fill the
-   * available STAGE COLUMN, not the panel. The panel (`this.el`) is centered in
-   * `.stage-col` with `place-items:center`, so it shrinks to its content — a
-   * panel-relative measurement gives avail ≈ natural → scale stuck ≈ 1.5. Instead
-   * we measure the panel's PARENT (`.stage-col`, the real available box), then:
-   *   availW = stage-col width  − panel horizontal padding
-   *   availH = stage-col height − (non-frame rows: caption + actions + zoom +
-   *            diag) − panel vertical padding − the inter-row gaps
-   * and fit the NATURAL (unscaled) frame into that box. This grows the watch in a
-   * large window and shrinks it (keeping the rows on-screen) in a small one. The
-   * row heights are included in the budget so the zoom row is never cut off.
+   * Size and place the mounted frame layer, the screen host and the hit buttons
+   * for the current zoom and stage size (spec §4). 1×–3× put that many CSS px on
+   * each emulator px; Fit fits the case (not the straps) with a 24 px margin and
+   * keeps the last scale when the stage can't be measured yet. The screen host is
+   * exactly screen × scale, so noVNC's scaleViewport + per-axis pointer mapping
+   * see a container of the logical screen size times the scale.
    */
-  private applyFitScale(naturalOverride?: { w: number; h: number }): void {
-    const col = this.el.parentElement; // .stage-col (place-items:center container)
-    if (!col) return;
-    // If the observer was created before the panel was attached, it may be
-    // watching the panel as a fallback — retarget it to the column now.
-    if (this.fitObserver && this.fitObserverTarget !== col) {
-      this.fitObserver.disconnect();
-      this.fitObserver.observe(col);
-      this.fitObserverTarget = col;
-    }
-    const colW = col.clientWidth;
-    const colH = col.clientHeight;
-    if (colW <= 0 || colH <= 0) return; // not laid out yet — observer will retry
-
-    // Subtract the panel's own padding (horizontal from width, vertical from
-    // height) so the watch + its rows fit inside the panel box.
-    const panelCs = getComputedStyle(this.el);
-    const padX = parseFloat(panelCs.paddingLeft) + parseFloat(panelCs.paddingRight);
-    const padY = parseFloat(panelCs.paddingTop) + parseFloat(panelCs.paddingBottom);
-    const gap = parseFloat(panelCs.rowGap || panelCs.gap) || 0;
-
-    // Height needed by every non-frame row (caption, actions, zoom, diag) plus
-    // the flex gaps between all rows — reserve it so those rows stay visible.
-    let rowsH = 0;
-    const children = Array.from(this.el.children) as HTMLElement[];
-    for (const child of children) {
-      if (child === this.frameWrapper) continue;
-      if (child.offsetParent === null && child.hidden) continue; // skip hidden rows
-      rowsH += child.offsetHeight;
-    }
-    // One gap between each adjacent pair of (visible) children.
-    const visibleCount = children.filter(
-      (c) => !(c.offsetParent === null && c.hidden),
-    ).length;
-    const gapsH = gap * Math.max(0, visibleCount - 1);
-
-    const availW = colW - padX;
-    const availH = colH - padY - rowsH - gapsH;
-    if (availW <= 0 || availH <= 0) return;
-
-    // Natural (unscaled) frame size. Two sources:
-    //  - naturalOverride: the SETTLED target size, computed from known chrome
-    //    values by applyGeometry. Used on a model switch because the stage/frame
-    //    are mid-morph (a 420ms CSS width/height/padding transition), so reading
-    //    offset* here would return the OLD model's transient size and over-scale
-    //    (worst on aplite→gabbro). Passing the target removes the timing race.
-    //  - otherwise (window-resize via the ResizeObserver, or numeric→Fit): the
-    //    geometry is already settled, so measure the live frame. Clear the
-    //    transform first so offset* reflects the unscaled size, not the prior scale.
-    let naturalW: number;
-    let naturalH: number;
-    if (naturalOverride) {
-      naturalW = naturalOverride.w;
-      naturalH = naturalOverride.h;
+  private layoutFrame(): void {
+    const m = this.layerModel, layer = this.layer;
+    if (!m || !layer) return;
+    const stage = this.stageSize();
+    if (this.zoom === "fit") {
+      const s = fitCaseScale(m, stage);
+      if (s > 0) this.scale = s;
     } else {
-      const prev = this.frame.style.transform;
-      this.frame.style.transform = "";
-      naturalW = this.frame.offsetWidth;
-      naturalH = this.frame.offsetHeight;
-      this.frame.style.transform = prev;
+      this.scale = parseFloat(this.zoom);
     }
-    const scale = fitScale(availW, availH, naturalW, naturalH);
-    if (scale <= 0) return; // not measurable yet
-    this.setScale(scale);
+    const scale = this.scale;
+    const L = frameLayout(m, scale, stage);
+    place(layer, L.layer);
+    place(this.screenFrame, L.screen);
+    this.screenFrame.style.borderRadius = m.round ? "50%" : "";
+    // The model-switch crossfade scales both about the case centre.
+    const cx = (m.caseBox.x - m.vb.x + m.caseBox.w / 2) * scale;
+    const cy = (m.caseBox.y - m.vb.y + m.caseBox.h / 2) * scale;
+    layer.style.transformOrigin = `${px(cx)} ${px(cy)}`;
+    this.screenFrame.style.transformOrigin = `${px(L.layer.left + cx - L.screen.left)} ${px(L.layer.top + cy - L.screen.top)}`;
+
+    for (const el of this.buttonEls) {
+      const id = el.dataset.button as ButtonId;
+      const b = m.buttons[id];
+      place(el, { left: (b.x - m.vb.x) * scale, top: (b.y - m.vb.y) * scale, w: b.w * scale, h: b.h * scale });
+      const glow = el.querySelector<HTMLElement>(".emu-hit__glow")!;
+      const pusher = this.layerPlatform ? pusherRect(this.layerPlatform, id) : null;
+      if (pusher) {
+        // Round pushers are rotated rects: the glow is the rect itself, centred in
+        // its bounding box and turned to the pusher's clock angle.
+        Object.assign(glow.style, {
+          inset: "auto", left: "50%", top: "50%",
+          width: px(pusher.w * scale), height: px(pusher.h * scale),
+          borderRadius: px(pusher.rx * scale),
+          transform: `translate(-50%, -50%) rotate(${pusher.clockDeg}deg)`,
+        });
+      } else {
+        Object.assign(glow.style, { inset: "", left: "", top: "", width: "", height: "", transform: "", borderRadius: px(3 * scale) });
+      }
+    }
+
+    // Scroll extent: the case plus its 24 px margin (the straps beyond it are
+    // clipped by the viewport, so they never extend the scroll range).
+    const EDGE = 24;
+    const caseRight = L.layer.left + (m.caseBox.x - m.vb.x + m.caseBox.w) * scale + EDGE;
+    const caseBottom = L.layer.top + (m.caseBox.y - m.vb.y + m.caseBox.h) * scale + EDGE;
+    this.viewport.style.width = px(Math.max(stage.w, caseRight));
+    this.viewport.style.height = px(Math.max(stage.h, caseBottom));
+    const fits = m.caseBox.w * scale + 2 * EDGE <= stage.w && m.caseBox.h * scale + 2 * EDGE <= stage.h;
+    this.stage.classList.toggle("emu-stage--scroll", this.zoom !== "fit" && !fits);
   }
 
-  /** Lazily create the fit ResizeObserver (only used while zoom === "fit"). */
-  private ensureFitObserver(): void {
-    if (this.fitObserver) return;
-    this.fitObserver = new ResizeObserver(() => {
-      if (this.zoom === "fit") this.applyFitScale();
-    });
-    // Observe the STAGE COLUMN (the panel's parent), not the inner wrapper or the
-    // panel itself — that's the box that grows/shrinks with the window, so Fit
-    // re-fits live after the window is resized.
-    const target = this.el.parentElement ?? this.el;
-    this.fitObserver.observe(target);
-    this.fitObserverTarget = target;
+  /**
+   * Show `p`'s frame. The first mount (and every swap under reduced motion) is
+   * instant. Otherwise the old layer fades + shrinks to 0.97 over 140 ms, then the
+   * new one is built and fades in from 0.97 over 260 ms after a 60 ms delay, about
+   * the case centre. Purely visual: VNC teardown and boot never wait on it. A
+   * switch that arrives mid-fade-out just retargets the layer built after it.
+   */
+  private showFrame(p: PlatformId): void {
+    // Relaunching the same watch keeps its frame (no crossfade for a non-switch).
+    if (p === this.framePlatform && p === this.layerPlatform && !this.swapping) return;
+    this.framePlatform = p;
+    const old = this.layer;
+    if (!old || reducedMotion() || typeof old.animate !== "function") {
+      this.mountLayer(p);
+      return;
+    }
+    if (this.swapping) return;
+    this.swapping = true;
+    const out: Keyframe[] = [{ opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(0.97)" }];
+    const opts: KeyframeAnimationOptions = { duration: SWITCH_OUT_MS, easing: SWITCH_EASE, fill: "forwards" };
+    const anims = [old.animate(out, opts), this.screenFrame.animate(out, opts)];
+    const next = (): void => {
+      for (const a of anims) a.cancel();
+      this.swapping = false;
+      const target = this.framePlatform;
+      if (!target) return;
+      this.mountLayer(target);
+      const inn: Keyframe[] = [{ opacity: 0, transform: "scale(0.97)" }, { opacity: 1, transform: "scale(1)" }];
+      const inOpts: KeyframeAnimationOptions = { duration: SWITCH_IN_MS, delay: SWITCH_IN_DELAY_MS, easing: SWITCH_EASE, fill: "backwards" };
+      this.layer?.animate(inn, inOpts);
+      this.screenFrame.animate(inn, inOpts);
+    };
+    void anims[0].finished.then(next, next);
   }
 
-  /** Disconnect/ignore the fit observer when a non-fit zoom is selected. */
-  private disconnectFitObserver(): void {
-    if (this.fitObserver) {
-      this.fitObserver.disconnect();
-      this.fitObserver = null;
-      this.fitObserverTarget = null;
+  /** Replace the mounted layer with a fresh one for `p` (its saved finish), move the
+   * hit buttons into it and lay it out. The screen host is only repositioned. */
+  private mountLayer(p: PlatformId): void {
+    const m = frameModel(p);
+    const layer = document.createElement("div");
+    layer.className = "emu-layer";
+    const svgHost = document.createElement("div");
+    svgHost.className = "emu-layer__svg";
+    layer.appendChild(svgHost);
+    for (const el of this.buttonEls) {
+      const id = el.dataset.button as ButtonId;
+      const [dx, dy] = pressShift(p, m, id);
+      el.style.setProperty("--press-x", px(dx));
+      el.style.setProperty("--press-y", px(dy));
+      layer.appendChild(el);
     }
+    this.layer?.remove();
+    this.viewport.insertBefore(layer, this.screenFrame);
+    this.layer = layer;
+    this.layerModel = m;
+    this.layerPlatform = p;
+    this.finishKey = loadFinish(p);
+    this.renderFinish();
+    this.layoutFrame();
+  }
+
+  /** Draw the mounted layer's SVG with the current finish. frameSvg output is
+   * trusted static markup built only from constants (no user input). */
+  private renderFinish(): void {
+    if (!this.layer || !this.layerPlatform) return;
+    const svgHost = this.layer.querySelector<HTMLElement>(".emu-layer__svg")!;
+    svgHost.innerHTML = frameSvg(this.layerPlatform, this.finishKey, { idPrefix: "emu-frame" });
+  }
+
+  /** The finish key drawn on the current watch frame ("" before the first model). */
+  get finish(): string {
+    return this.finishKey;
+  }
+
+  /**
+   * Switch the current watch's finish: re-render the frame SVG only (the screen
+   * host and VNC are untouched), persist it per platform, and announce it with
+   * `pebble-studio:finish-changed` ({ platform, key }) on window.
+   */
+  setFinish(key: string): void {
+    const p = this.layerPlatform;
+    if (!p) return;
+    const f = resolveFinish(p, key);
+    this.finishKey = f.key;
+    this.renderFinish();
+    saveFinish(p, f.key);
+    window.dispatchEvent(new CustomEvent(FINISH_EVENT, { detail: { platform: p, key: f.key } }));
   }
 
   /**
@@ -869,23 +914,6 @@ export class EmulatorView {
   private syncActionDividers(): void {
     const flags = actionDividerFlags(this.actionGroups.map((g) => g.offsetTop));
     this.actionGroups.forEach((g, i) => g.classList.toggle("has-divider", flags[i]));
-  }
-
-  /**
-   * B5 (v0.0.5): apply the SCREEN-bezel color (the dark area inside the stage,
-   * between the live screen and the stage edge) by setting `--screen-bezel-color`
-   * on `.emu-stage`. Persisted so it survives relaunch and re-applies when
-   * switching back to a round model. Only exposed/meaningful for round frames.
-   */
-  private applyScreenBezelColor(c: BezelColor): void {
-    this.bezelColor = c;
-    this.stage.style.setProperty("--screen-bezel-color", BEZEL_COLORS[c]);
-    const seg = this.el.querySelector<HTMLElement>("#emu-bezel-seg")!;
-    seg.querySelectorAll<HTMLButtonElement>(".emu-bezel-opt").forEach((btn) => {
-      btn.classList.toggle("emu-bezel-opt--active", btn.dataset.bezel === c);
-      btn.setAttribute("aria-pressed", String(btn.dataset.bezel === c));
-    });
-    localStorage.setItem(SCREEN_BEZEL_KEY, c);
   }
 
   /**
@@ -1014,11 +1042,7 @@ export class EmulatorView {
     const caret = this.diagToggle.querySelector(".emu-diag-caret");
     if (caret) caret.textContent = expanded ? "▾" : "▸";
     if (expanded) this.renderDiag();
-    // Toggling the diag body resizes a sibling inside `.stage-col`, not the
-    // column's own box, so the fit ResizeObserver doesn't fire. Recompute "fit"
-    // here so collapsing restores the full fit scale (was stuck small until a
-    // window resize).
-    if (this.zoom === "fit") this.applyFitScale();
+    // Toggling the diag body changes the stage's height; the stage observer re-fits.
   }
 
   /**
@@ -1110,7 +1134,6 @@ export class EmulatorView {
       });
     }
     this.renderEmuLogSummary();
-    if (this.zoom === "fit") this.applyFitScale();
   }
 
   /** Refresh the collapsed emu-logs line-count summary at most ~every 250ms. */
@@ -1131,7 +1154,6 @@ export class EmulatorView {
     const caret = toggle.querySelector(".emu-diag-caret");
     if (caret) caret.textContent = expanded ? "▾" : "▸";
     if (expanded) this.renderEmuLog();
-    if (this.zoom === "fit") this.applyFitScale(); // sibling resize; observer won't fire
   }
 
   private renderEmuLogSummary(): void {
@@ -1240,7 +1262,7 @@ export class EmulatorView {
    * on AND the emulator is live (mirrors syncFpsSampler — zero cost otherwise).
    * The overlay canvas re-draws the noVNC canvas through applySunlightLut every
    * frame, so it is pixel-identical to the screenshot/GIF correction. It lives
-   * inside #emu-screen (the scaled .emu-frame), so it inherits the zoom transform.
+   * inside #emu-screen, which is sized screen × scale, so it covers the screen at every zoom.
    */
   private syncSunlightOverlay(): void {
     const run = shouldRunLiveSunlight(this.state, this.liveSunlight);
@@ -1309,7 +1331,7 @@ export class EmulatorView {
   };
 
   /**
-   * Morph to a new platform's chrome WITHOUT booting. Used by manual mode (both
+   * Switch to a new platform's frame WITHOUT booting. Used by manual mode (both
    * startup and model switches): apply the new geometry, leave the emulator
    * stopped, and show "Launch". Any live VNC is torn down first.
    */
@@ -1386,14 +1408,6 @@ export class EmulatorView {
     this.lastEp = ep as { host: string; port: number; wsPath: string };
     this.vnc = connectVnc(this.screenHost, this.lastEp, info.touch);
     this.updateLifecycleButtons();
-    // Fit was computed during applyGeometry() while the boot-time rows (status
-    // "Booting…", etc.) were transient, which over-subtracted their height and
-    // over-scaled the watch — and the column ResizeObserver won't fire for row
-    // changes. Re-fit now that we're "● Live" and the rows have settled. No-op
-    // unless Fit is the active zoom.
-    if (this.zoom === "fit") {
-      requestAnimationFrame(() => { if (this.zoom === "fit") this.applyFitScale(); });
-    }
     // If this boot followed an auto-relaunch, give it a chance to prove healthy:
     // staying live past AUTO_RELAUNCH_HEALTHY_MS resets the consecutive-crash
     // budget (a crash before then keeps counting, capping a thrash loop).
@@ -1593,164 +1607,19 @@ export class EmulatorView {
   }
 
   /**
-   * v0.0.5 morph — Enter the "switching" state WITHOUT collapsing to a neutral
-   * box: the old frame/stage/buttons stay in place and CSS transitions animate
-   * them to the new geometry once applyGeometry() runs. We only blank the live
-   * screen (it's torn down / re-booting anyway) so old + new pixels never overlap;
-   * the shape/size/button morph itself is the transition. The four button nubs
-   * are persistent (never rebuilt), so toggling their classes in applyGeometry
-   * slides them to their new positions.
+   * Enter a model switch: blank the live screen (it's torn down / re-booting
+   * anyway) and the caption, so old pixels never show inside the new frame.
    */
   private beginSwitch(): void {
-    this.frame.classList.add("emu-frame--switching");
     this.caption.textContent = "";
     this.screenHost.innerHTML = "";
   }
 
-  /**
-   * A4 — Apply the NEW watch's geometry as a single grouped mutation, then reveal
-   * the frame + buttons + screen together by leaving the switching state.
-   */
+  /** Show the new watch's frame (crossfade, see showFrame) and caption. */
   private applyGeometry(platformId: PlatformId): void {
     const info = getPlatform(platformId);
-    const chrome = getChrome(platformId);
-
-    this.isRound = info.round;
     this.caption.textContent = `${info.label} · ${info.width}×${info.height}`;
-    this.frame.classList.toggle("emu-frame--round", info.round);
-
-    // Size the stage to the chrome body so the button overlay aligns.
-    this.stage.style.width = `${chrome.bodyWidth}px`;
-    this.stage.style.height = `${chrome.bodyHeight}px`;
-
-    // Reserve layout space in the wrapper for the scaled frame.
-    this.frameWrapper.style.setProperty("--stage-height", `${chrome.bodyHeight + 2 * 16}px`);
-
-    // Position the screen host within the stage. For round devices the screen is
-    // centered in the (square) stage; for square devices the registry offset is used.
-    if (info.round) {
-      Object.assign(this.screenHost.style, {
-        left: "50%",
-        top: "50%",
-        transform: "translate(-50%, -50%)",
-        width: `${chrome.screen.width}px`,
-        height: `${chrome.screen.height}px`,
-      });
-    } else {
-      Object.assign(this.screenHost.style, {
-        left: `${chrome.screen.x}px`,
-        top: `${chrome.screen.y}px`,
-        transform: "none",
-        width: `${chrome.screen.width}px`,
-        height: `${chrome.screen.height}px`,
-      });
-    }
-    this.screenHost.classList.toggle("emu-screen--round", info.round);
-
-    // Morph: toggle the round class on the PERSISTENT button overlay so the four
-    // nubs animate (via CSS transitions) from their old positions to the new ones
-    // rather than being rebuilt. (renderButtons is not called per-switch anymore.)
-    this.buttonsOverlay.classList.toggle("emu-buttons--round", info.round);
-
-    // C (v0.0.6): place round Up/Down ON the case circle with their LONG (tall)
-    // edge TANGENT to the rim. The CSS .emu-buttons--round rules put them in the
-    // empty corner outside the case; we override with a JS-computed inline
-    // transform here (and CLEAR it for square so the CSS classes take over).
-    this.applyRoundUpDownPlacement(info.round, chrome.bodyWidth);
-
-    // B (v0.0.6): square models are black-only. Force the SCREEN bezel to black
-    // regardless of the persisted (round-scoped) preference so a white bezel from
-    // a round watch doesn't leak onto a square one. For round, apply the persisted
-    // color. The white preference stays round-scoped and is restored on return.
-    this.bezelToggle.hidden = !info.round;
-    if (info.round) {
-      this.applyScreenBezelColor(this.bezelColor);
-    } else {
-      this.stage.style.setProperty("--screen-bezel-color", BEZEL_COLORS.black);
-    }
-
-    // Reveal new frame + buttons + screen together.
-    this.frame.classList.remove("emu-frame--switching");
-
-    // C3: the natural frame size just changed; re-fit if Fit is the active zoom.
-    // The stage/frame are mid-morph here (CSS animates width/height/padding over
-    // 420ms — see .emu-stage / .emu-frame transitions in app.css), so reading the
-    // frame's live offsetWidth/Height would return the OLD model's transient size
-    // and over-scale (worst aplite→gabbro). Instead pass the SETTLED target size,
-    // computed from the known chrome body + the frame's box-model chrome:
-    //   border-box frame = stage body (bodyWidth/Height) + 2×frame-pad + 2×border
-    // frame-pad is 16px square / 18px round (app.css .emu-frame{--frame-pad}); the
-    // frame has a 1px border. This makes Fit timing-independent on model switches.
-    if (this.zoom === "fit") {
-      const framePad = info.round ? 18 : 16;
-      const chromePx = 2 * framePad + 2 * FRAME_BORDER_PX;
-      this.applyFitScale({
-        w: chrome.bodyWidth + chromePx,
-        h: chrome.bodyHeight + chromePx,
-      });
-    }
-
-    // First-load pop-out reveal: the constructor shrank + hid the frame-wrapper
-    // (transform scale + opacity 0). Now that the real geometry is set, scale it up
-    // and fade it in on the next paint so the watch pops out instead of appearing
-    // at a default size and then morphing. The transform never touched layout, so
-    // the fit-zoom math above measured the true frame size. One-shot: subsequent
-    // model switches keep the existing size→size morph.
-    if (!this.framePopped) {
-      this.framePopped = true;
-      requestAnimationFrame(() => {
-        this.frameWrapper.style.transform = "scale(1)";
-        this.frameWrapper.style.opacity = "1";
-      });
-    }
-  }
-
-  /**
-   * C (v0.0.6): position the round Up/Down nubs ON the outer case circle so each
-   * sits with its LONG (tall) edge TANGENT to the rim — riding the arc like the
-   * Back/Select nubs do at 9- and 3-o'clock.
-   *
-   * Circle-placement pattern: the overlay (`.emu-buttons`) is `inset:0` over the
-   * frame, so its center is the watch center. We center the nub there and push it
-   * out along a rotated radius:
-   *   left:50%; top:50%; transform: translate(-50%,-50%) rotate(θ) translateX(R)
-   * At θ=0 a tall rectangle is tangent at 3-o'clock (exactly like Select);
-   * rotating by θ rides it around the arc keeping the long edge tangent.
-   *
-   *   R ≈ bodyWidth/2 + framePad(18 for round) + ~2px   (the outer rim radius)
-   *   θ = -38° for Up (up the right arc), +38° for Down (negative = upward).
-   *
-   * R is derived from the REAL chrome.bodyWidth so chalk (208) AND gabbro (288)
-   * both land on their own rim. For square we clear the inline transform so the
-   * CSS .emu-hit--up/--down rules take over. θ/R eye-tuned against screenshots.
-   */
-  private applyRoundUpDownPlacement(round: boolean, bodyWidth: number): void {
-    const up = this.buttonEls.find((b) => b.dataset.button === "up");
-    const down = this.buttonEls.find((b) => b.dataset.button === "down");
-    if (!up || !down) return;
-
-    if (!round) {
-      // Clear inline left/top/transform so the square CSS classes position them.
-      for (const el of [up, down]) {
-        el.style.left = "";
-        el.style.top = "";
-        el.style.transform = "";
-      }
-      return;
-    }
-
-    // Outer rim radius: half the body + the round frame padding (18px, matches
-    // .emu-frame--round { --frame-pad:18px }) + a ~2px nudge so the nub root tucks
-    // just under the rim edge rather than floating clear of it.
-    const ROUND_FRAME_PAD = 18;
-    const R = bodyWidth / 2 + ROUND_FRAME_PAD + 2;
-    const placeAt = (el: HTMLElement, thetaDeg: number): void => {
-      el.style.left = "50%";
-      el.style.top = "50%";
-      el.style.transform = `translate(-50%, -50%) rotate(${thetaDeg}deg) translateX(${R}px)`;
-    };
-    placeAt(up, -38); // up the right arc (~1-2 o'clock)
-    placeAt(down, 38); // down the right arc (~4-5 o'clock)
+    this.showFrame(platformId);
   }
 
   /**
@@ -1835,37 +1704,40 @@ export class EmulatorView {
   }
 
   /**
-   * Create the four physical buttons ONCE (constructor). Placement is driven by
-   * CSS classes keyed on side + shape (not registry pixel coords): the buttons
-   * hug the (square or round) frame edge and — on round devices — angle radially
-   * toward the center. Keeping them persistent (vs. rebuilding innerHTML on every
-   * model switch) lets CSS transitions animate them into place during a morph.
-   * applyGeometry toggles `.emu-buttons--round` on the overlay to switch shape.
+   * Create the four hit buttons ONCE (constructor). They are transparent hit
+   * areas over the frame's drawn buttons, moved into each new `.emu-layer` and
+   * placed by layoutFrame from the model's button rects. A pointer press sends
+   * hold, and release (pointer up, cancel, or leaving the button) sends release.
    */
   private createButtons(): void {
-    this.buttonsOverlay.innerHTML = "";
     this.buttonEls.length = 0;
-    const ids: ButtonId[] = ["back", "up", "select", "down"];
-    for (const id of ids) {
+    for (const id of HIT_IDS) {
       const el = document.createElement("button");
       el.type = "button";
       el.className = `emu-hit emu-hit--${id}`;
       el.dataset.button = id;
       el.title = id;
+      const glow = document.createElement("span");
+      glow.className = "emu-hit__glow";
+      glow.setAttribute("aria-hidden", "true");
+      el.appendChild(glow);
       let pressed = false;
-      el.addEventListener("mousedown", (e) => {
-        e.preventDefault(); // don't leave the nub focused (avoids a stray focus ring)
+      el.addEventListener("pointerdown", (e) => {
+        e.preventDefault(); // don't leave the button focused (avoids a stray focus ring)
+        if (el.disabled) return; // Chromium fires pointer events on disabled buttons
         pressed = true;
+        this.pressFeedback(el, true);
         void window.studio.button(id, "hold");
       });
       const release = (): void => {
         if (!pressed) return;
         pressed = false;
+        this.pressFeedback(el, false);
         void window.studio.button(id, "release");
       };
-      el.addEventListener("mouseup", release);
-      el.addEventListener("mouseleave", release); // dragging off the nub releases
-      this.buttonsOverlay.appendChild(el);
+      el.addEventListener("pointerup", release);
+      el.addEventListener("pointercancel", release);
+      el.addEventListener("pointerleave", release); // dragging off the button releases
       this.buttonEls.push(el);
     }
   }

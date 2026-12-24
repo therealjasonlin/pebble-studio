@@ -444,6 +444,11 @@ body {
   align-items: center;
   gap: 16px;
   padding: 24px;
+  /* Fill the stage column so the watch stage (flex: 1) gets the free height. */
+  align-self: stretch;
+  justify-self: stretch;
+  min-width: 0;
+  min-height: 0;
 }
 
 /* A (v0.0.6): at small viewport heights, tighten the panel padding + gap so the
@@ -456,83 +461,47 @@ body {
   .emu-panel { gap: 6px; padding: 8px; }
 }
 
-/* Tasteful device frame around the live stage. The frame is the positioning
-   context for both the live stage and the physical-button overlay; buttons are
-   tucked against the frame edge and partly hidden under a rim pseudo-element so
-   they read as nubs built into the casing. */
-.emu-frame {
-  /* B3 (v0.0.5): the CASE rim is restored to its original (pre-v0.0.4) thickness
-     so the casing reads as a full bezel again — the v0.0.4 6/7px reduction was a
-     mistake. The thin-bezel work now happens on the SCREEN bezel (chromeRegistry
-     margins), not the case. The rim ::after keys off --frame-pad automatically. */
-  --frame-pad: 16px;
-  /* Casing color is fixed black/charcoal — the black/white toggle now drives the
-     SCREEN bezel (--screen-bezel-color on .emu-stage), not the casing. */
-  --case-color: #1a1c1f;
-  --case-hi: rgba(255, 255, 255, 0.06);
-  position: relative;
-  padding: var(--frame-pad);
-  border-radius: 22px;
-  background: linear-gradient(155deg, color-mix(in srgb, var(--case-color) 100%, white 6%), var(--case-color));
-  border: 1px solid var(--border);
-  box-shadow: var(--device-shadow), inset 0 1px 0 var(--case-hi);
-  /* Morph: animate the casing shape (square ↔ circle) when switching models. */
-  transition: border-radius 420ms var(--ease), padding 420ms var(--ease);
-}
-.emu-frame--round { --frame-pad: 18px; border-radius: 50%; }
-
-/* Frame rim: a copy of the casing edge drawn ABOVE the buttons so each nub's
-   inner half is concealed under the casing (tucked-in illusion). It's a thick
-   transparent-centered ring matching the frame's rounded/round shape. */
-.emu-frame::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  z-index: 3;
-  /* Re-assert the casing color as a border so the nub roots hide behind it. */
-  border: var(--frame-pad) solid transparent;
-  box-shadow:
-    inset 0 0 0 1px var(--border),
-    inset 0 1px 0 var(--case-hi);
-  background:
-    linear-gradient(155deg, color-mix(in srgb, var(--case-color) 100%, white 6%), var(--case-color)) border-box;
-  -webkit-mask:
-    linear-gradient(#000 0 0) padding-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask:
-    linear-gradient(#000 0 0) padding-box,
-    linear-gradient(#000 0 0);
-  mask-composite: exclude;
-}
-
+/* ── Watch frame (spec §4) ───────────────────────────────────────────────────
+   The stage fills the panel's free height and clips the SVG watch frame, so the
+   straps run off its top and bottom edges and fade out over the last 48 px. The
+   viewport is the stage's content box (sized by EmulatorView.layoutFrame to the
+   case plus a 24 px margin, so the stage scrolls at 2x/3x only when the case
+   itself doesn't fit). The layer holds the frame SVG and the four hit buttons;
+   the screen host sits exactly over the drawn glass and holds the noVNC
+   container. The SVG draws its own shadow, so nothing here adds a box-shadow. */
 .emu-stage {
   position: relative;
-  z-index: 1;
-  /* B5 (v0.0.5): the SCREEN bezel color (the dark area between the live screen
-     and the stage edge). Driven by the round-only black/white toggle; default
-     black. JS sets --screen-bezel-color on this element. */
-  --screen-bezel-color: #0a0a0a;
-  background: var(--screen-bezel-color);
-  border-radius: 8px;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.6);
-  /* Morph: animate size + shape when switching watch models. */
-  transition:
-    width 420ms var(--ease),
-    height 420ms var(--ease),
-    border-radius 420ms var(--ease),
-    background-color var(--t-hover) var(--ease);
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-height: 240px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
 }
-.emu-frame--round .emu-stage { border-radius: 50%; }
+.emu-stage--scroll { overflow: auto; }
 
-.emu-screen {
+.emu-viewport {
+  position: relative;
+  overflow: hidden;
+}
+
+.emu-layer { position: absolute; }
+.emu-layer__svg { position: absolute; inset: 0; }
+.emu-layer__svg > svg { display: block; width: 100%; height: 100%; }
+
+.emu-screen-host {
   position: absolute;
+  z-index: 1;
   overflow: hidden;
   background: #000;
 }
-.emu-screen--round { border-radius: 50%; }
+
+.emu-screen {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #000;
+}
 
 /* Cursor over emulator (v0.0.5): noVNC hides the local pointer over its canvas;
    force a visible cursor back on the screen host + injected canvas. */
@@ -540,28 +509,6 @@ body {
 .emu-screen canvas {
   cursor: default !important;
 }
-
-/* A4: neutral "Switching…" placeholder shown over the stage while the old watch
-   tears down and before the new geometry is applied, so old + new never overlap.
-   The frame is collapsed to a neutral pill during the switch (see .emu-frame--switching). */
-.emu-switch-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 4;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: inherit;
-  background: var(--surface);
-  color: var(--text-secondary);
-  font-size: var(--type-body);
-  font-weight: 600;
-  letter-spacing: 0.2px;
-}
-/* v0.0.5 morph: keep the button overlay VISIBLE during a switch so the four
-   persistent nubs animate to their new positions instead of disappearing. The
-   "Switching…" overlay is also no longer shown — the square↔circle frame morph
-   and stage resize ARE the transition (the blank screen reads fine). */
 
 /* noVNC injects a canvas; let it fill the host and stay crisp when zoomed. */
 .emu-screen canvas {
@@ -583,142 +530,34 @@ body {
   image-rendering: pixelated;
 }
 
-/* Button overlay covers the whole frame; only the nubs capture clicks. It sits
-   below the frame rim (z 3) but above the casing background so the outer half of
-   each nub peeks out beyond the rim. */
-.emu-buttons {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  pointer-events: none;
-}
-/* Physical watch buttons: subtle dark nubs tucked into the device frame edge. */
+/* Hit buttons: transparent areas over the frame's drawn buttons (placed from the
+   model's button rects). On press (pointer or keyboard, `is-pressed`) a button
+   moves 3 px into the case toward the screen (--press-x/--press-y, set per model)
+   and its accent glow flashes 0.85 -> 0 over 420 ms (WAAPI on the glow span). */
 .emu-hit {
   position: absolute;
-  pointer-events: auto;
-  background: linear-gradient(180deg, #5a5f66 0%, #3c4046 100%);
-  border: 1px solid rgba(0, 0, 0, 0.45);
-  border-radius: 3px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.45);
-  cursor: pointer;
+  margin: 0;
   padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
   font-size: 0;
-  /* Morph: when a model switch toggles the square/round classes, the position
-     props (left/right/top/bottom) + transform + height animate to the new spot
-     so the four persistent nubs slide into place instead of snapping. */
-  transition:
-    filter var(--t-hover) var(--ease),
-    transform 420ms var(--ease),
-    left 420ms var(--ease),
-    right 420ms var(--ease),
-    top 420ms var(--ease),
-    bottom 420ms var(--ease),
-    height 420ms var(--ease),
-    border-radius 420ms var(--ease);
+  transition: transform var(--t-press) var(--ease);
 }
-.emu-hit:hover { filter: brightness(1.18); }
-.emu-hit:active { filter: brightness(0.85); }
-/* No focus ring on the watch nubs: they're driven by the global arrow-key handler,
-   not by tab-focusing them, so the default (thick) outline that lingered after a
-   mouse click — then showed when you pressed an arrow key — was just noise. Every
-   other button suppresses its default outline too. (We also blur on click in
-   EmulatorView so a clicked nub doesn't hold focus at all.) */
-.emu-hit:focus,
-.emu-hit:focus-visible { outline: none; }
-/* Keyboard-press feedback: mouse presses get :active for free, but key presses
-   drive the buttons programmatically (EmulatorView.handleKeyDown), so they never
-   trigger :active. EmulatorView briefly toggles this class on every mapped key
-   press (and holds it while the key repeats) to confirm the press registered.
-   brightness + accent border are clip-proof (the buttons overlay may clip an
-   outside ring). */
-.emu-hit--pressed { filter: brightness(1.55); border-color: var(--accent); }
-
-/* ── Square-device button placement ──────────────────────────────────────────
-   Nubs hug the left/right outer edge of the casing. The inner ~1/3 is concealed
-   by the frame rim; the majority peeks out. Back (left) height == Up height. */
-.emu-hit--back,
-.emu-hit--up,
-.emu-hit--select,
-.emu-hit--down {
-  width: 16px;
-  border-radius: 3px;
+.emu-hit:disabled { cursor: default; }
+.emu-hit:focus { outline: none; }
+.emu-hit:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.emu-hit.is-pressed { transform: translate(var(--press-x, 0px), var(--press-y, 0px)); }
+.emu-hit__glow {
+  position: absolute;
+  inset: 0;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
 }
-/* Left side: most of the nub sits just left of (outside) the casing edge.
-   B1: Back aligns vertically with Up (top: 24%, no centering); height 34px. */
-.emu-hit--back {
-  left: -13px;
-  top: 24%;
-  height: 34px;
-  border-radius: 3px 0 0 3px;
-}
-/* Right side: most of the nub sits just right of (outside) the casing edge. */
-.emu-hit--up {
-  right: -13px;
-  top: 24%;
-  height: 34px;
-  border-radius: 0 3px 3px 0;
-}
-/* B1: all four square buttons unified to 34px (Select was 40px). */
-.emu-hit--select {
-  right: -13px;
-  top: 50%;
-  height: 34px;
-  transform: translateY(-50%);
-  border-radius: 0 3px 3px 0;
-}
-.emu-hit--down {
-  right: -13px;
-  bottom: 24%;
-  height: 34px;
-  border-radius: 0 3px 3px 0;
-}
-
-/* ── Round-device button placement ───────────────────────────────────────────
-   Nubs sit on the circle edge and angle radially toward the center: Up tilts
-   down-toward-center, Down tilts up-toward-center, Select stays horizontal, and
-   Back sits on the left edge pointing toward center. Back height == Select. */
-.emu-buttons--round .emu-hit--back {
-  left: -13px;
-  top: 50%;
-  height: 40px;
-  transform: translateY(-50%);
-  border-radius: 3px 0 0 3px;
-}
-.emu-buttons--round .emu-hit--select {
-  right: -13px;
-  top: 50%;
-  height: 40px;
-  transform: translateY(-50%);
-  border-radius: 0 3px 3px 0;
-}
-/* Up/Down on the upper/lower-right arc. C (v0.0.6): positioning is now done in JS
-   (applyRoundUpDownPlacement) — each nub is centered at the watch center and
-   pushed out along a rotated radius so its LONG (tall) edge stays TANGENT to the
-   outer case circle (rides the ~1-2 / 4-5 o'clock arc). The JS sets inline
-   left/top/transform for round and CLEARS them for square (so the square
-   .emu-hit--up/--down rules take over). Here we only carry the shared look. */
-.emu-buttons--round .emu-hit--up,
-.emu-buttons--round .emu-hit--down {
-  height: 40px;
-  border-radius: 3px;
-}
-
-/* ── Zoom wrapper: reserves layout space so scaled frame doesn't overlap ─── */
-.emu-frame-wrapper {
-  /* Natural height = stage height + frame padding (set via --stage-height). */
-  /* When zoom > 1 the frame overflows; we expand the wrapper via height so
-     the elements below don't slide under the scaled frame. */
-  --zoom-scale: 1;
-  --stage-height: 200px;   /* updated dynamically from JS */
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  /* Reserve space = natural height × zoom so content below stays clear. */
-  height: calc(var(--stage-height) * var(--zoom-scale));
-  /* transform + opacity animate the one-shot first-load pop-out (see EmulatorView
-     applyGeometry). transform is on the WRAPPER, not the frame, so it composes
-     with the frame's zoom transform and never affects the fit-zoom measurement. */
-  transition: height 180ms var(--ease), transform 320ms var(--ease), opacity 320ms var(--ease);
+/* Reduced motion: no flash animation; the glow simply shows while pressed. */
+@media (prefers-reduced-motion: reduce) {
+  .emu-hit.is-pressed .emu-hit__glow { opacity: 0.85; }
 }
 
 /* F (v0.0.6): the "● Live" status reads as a clearly green pill — the dot + text
@@ -853,52 +692,6 @@ body {
   font-weight: 600;
 }
 .emu-zoom-opt--active:hover { background: var(--accent-hover); }
-
-/* B5 (v0.0.5): SCREEN-bezel black/white toggle (controls --screen-bezel-color on
-   the stage, NOT the casing). Reuses the segmented-control look; shown only for
-   round models (toggled via hidden attribute from EmulatorView). */
-.emu-bezel-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-.emu-bezel-toggle[hidden] { display: none; }
-.emu-bezel-label {
-  font-size: var(--type-caption);
-  color: var(--text-tertiary);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-  white-space: nowrap;
-}
-.emu-bezel-segmented {
-  display: inline-flex;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  overflow: hidden;
-}
-.emu-bezel-opt {
-  background: var(--control);
-  color: var(--text-secondary);
-  border: none;
-  border-right: 1px solid var(--border);
-  padding: 5px 11px;
-  font: inherit;
-  font-size: var(--type-caption);
-  cursor: pointer;
-  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
-  line-height: 1;
-  white-space: nowrap;
-}
-.emu-bezel-opt:last-child { border-right: none; }
-.emu-bezel-opt:hover { background: var(--control-hover); color: var(--text); }
-.emu-bezel-opt:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
-.emu-bezel-opt--active {
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-weight: 600;
-}
-.emu-bezel-opt--active:hover { background: var(--accent-hover); }
 
 /* Material-ish buttons: filled accent (primary) + subtle (secondary). */
 .emu-action {
