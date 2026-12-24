@@ -35,6 +35,7 @@ import type { SimEnvConfig } from "../shared/simEnv.js";
 import { isButtonId, isButtonAction, normalizeSimEnv } from "../shared/validate.js";
 import { LibraryStore } from "./library.js";
 import { assertPbwExists } from "./pbwExists.js";
+import { installLibrary } from "./libraryInstall.js";
 
 let driver: BackendDriver | null = null;
 
@@ -451,7 +452,13 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     pickPblFile,
   });
 
-  ipcMain.handle("lib:add", async (_e, pbwPath: string) => { library.add(pbwPath); return library.list(); });
+  ipcMain.handle("lib:add", async (_e, pbwPath: string) => {
+    // Reject a moved/deleted .pbw up front, so a queued (not-live) add or ⟳ shows
+    // "file not found" instead of promising an install that can't happen.
+    await assertPbwExists(pbwPath);
+    library.add(pbwPath);
+    return library.list();
+  });
   ipcMain.handle("lib:list", async () => library.list());
   ipcMain.handle("lib:remove", async (_e, p: string) => {
     library.remove(p);
@@ -465,10 +472,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   ipcMain.handle("lib:installAll", async () => {
     await withAppLogPaused(async () => {
-      for (const p of library.list()) {
-        await installWithBridgeRetry(() => driver!.install(p));
-        loaded.add(p);
-      }
+      const { installed } = await installLibrary(library.list(), (p) => installWithBridgeRetry(() => driver!.install(p)));
+      for (const p of installed) loaded.add(p);
     });
     // Each `pebble install` re-syncs host time on connect (post_connect),
     // clobbering any custom/timezone offset. installAll runs AFTER emu:start's
@@ -779,7 +784,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
         },
         reinstall: async () => {
           await withAppLogPaused(async () => {
-            for (const p of library.list()) { await installWithBridgeRetry(() => driver!.install(p)); loaded.add(p); }
+            const { installed } = await installLibrary(library.list(), (p) => installWithBridgeRetry(() => driver!.install(p)));
+            for (const p of installed) loaded.add(p);
           });
           // Re-assert the chosen battery level so a weather change doesn't revert it
           // to the firmware default. Before reassertTime() because emu-battery's

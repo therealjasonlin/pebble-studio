@@ -375,7 +375,7 @@ export class EmulatorView {
         </div>
         <div class="emu-action-group">
           <button class="emu-action emu-action--subtle" id="emu-timeline" type="button" title="Toggle timeline quick view (peek)">Timeline</button>
-          <button class="emu-action emu-action--subtle" id="emu-backlight" type="button" title="Wake the backlight (method set in Settings)">Backlight</button>
+          <button class="emu-action emu-action--subtle" id="emu-backlight" type="button" title="Wake the backlight (method set on the Capture tab)">Backlight</button>
         </div>
         <div class="emu-action-group">
           <button class="emu-action emu-action--subtle" id="emu-relaunch" type="button" title="Stop and reboot the current platform">Relaunch</button>
