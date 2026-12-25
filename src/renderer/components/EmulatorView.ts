@@ -207,6 +207,9 @@ export class EmulatorView {
   private backendTipDispose: (() => void) | null = null;
   /** The last boot attempt failed (caption says Error until the next attempt). */
   private launchFailed = false;
+  /** The last boot was cancelled by the main process (BootAborted, e.g. an SDK
+   * switch), not a failure: relaunchAfterSdkChange() boots it again. */
+  private bootAborted = false;
   /** Boot stepper overlay (inside the glass): the four step rows, the bar and their bookkeeping. */
   private readonly bootEl: HTMLElement;
   private readonly bootRows: HTMLElement[] = [];
@@ -1612,6 +1615,7 @@ export class EmulatorView {
     const gen = ++this.bootGen;
 
     this.state = "booting";
+    this.bootAborted = false;
     this.emuLogLines.length = 0;
     this.emuLogsBackfilled = false; // fresh boot → allow a re-backfill if re-shown
     if (this.emuLogsEnabled && this.emuLogsExpanded) this.renderEmuLog();
@@ -1646,6 +1650,17 @@ export class EmulatorView {
       // boot; otherwise a force-close/newer boot owns the state now.
       if (gen !== this.bootGen) return;
       this.state = "stopped";
+      if (/BootAborted/.test(errText(err))) {
+        // The main process cancelled this boot on purpose (an SDK switch or a
+        // firmware change tore it down); the caller boots again on the new SDK.
+        this.bootAborted = true;
+        this.status.textContent = "";
+        this.status.classList.remove("emu-status--live");
+        this.status.classList.remove("emu-status--dead");
+        this.logEvent("info", `Boot of ${info.label} cancelled`);
+        this.updateLifecycleButtons();
+        return;
+      }
       this.status.textContent = `Failed to start ${info.label}`;
       this.status.classList.remove("emu-status--live");
       this.status.classList.remove("emu-status--dead");
@@ -1790,6 +1805,29 @@ export class EmulatorView {
    * AppLibrary so it can queue installs instead of hitting a dead emulator. */
   isLive(): boolean {
     return this.state === "live";
+  }
+
+  /** Live, booting or unresponsive: an SDK change tears this down, so it must
+   * be booted again afterwards (see relaunchAfterSdkChange). */
+  isActive(): boolean {
+    return this.state === "live" || this.state === "booting" || this.state === "unresponsive";
+  }
+
+  /**
+   * After an SDK change the main process tore the emulator down (cancelling an
+   * in-flight boot with BootAborted). Boot the same board again on the new SDK:
+   * relaunch a live/unresponsive one, supersede a boot still settling, or reboot
+   * one whose boot was cancelled. A plainly stopped emulator is left alone.
+   */
+  async relaunchAfterSdkChange(): Promise<void> {
+    if (!this.currentPlatform) return;
+    if (this.state === "live" || this.state === "unresponsive") return this.relaunch();
+    if (this.state === "booting") {
+      this.bootGen++; // the cancelled boot's late rejection now bails silently
+    } else if (!(this.state === "stopped" && this.bootAborted)) {
+      return;
+    }
+    await this.boot(this.currentPlatform);
   }
 
   /**

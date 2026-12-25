@@ -240,7 +240,10 @@ const settings = new SettingsPane(themeMode, initialPlatform, (id: PlatformId) =
   // SDK upload/reset swaps the active SDK; if the emulator is live the backend
   // tears it down, so relaunch it here to pick up the new SDK automatically.
   isEmuLive: () => view.isLive(),
-  onSdkRelaunch: () => view.relaunch(),
+  // A boot in flight counts too: sdk:use cancels it, and relaunchAfterSdkChange
+  // boots the board again on the new SDK instead of leaving a BootAborted error.
+  isEmuActive: () => view.isActive(),
+  onSdkRelaunch: () => view.relaunchAfterSdkChange(),
   // Task 11: the Language section scopes pack calls to the live board.
   getBoard: () => switcher.value,
 });

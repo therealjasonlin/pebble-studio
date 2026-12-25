@@ -106,6 +106,9 @@ interface SettingsOptions {
    * whether to auto-relaunch after swapping the SDK (so the change takes effect
    * without the user manually relaunching). */
   isEmuLive?: () => boolean;
+  /** Live OR still booting. The SDK list relaunches after a switch when this is
+   * true, because sdk:use cancels an in-flight boot too. Falls back to isEmuLive. */
+  isEmuActive?: () => boolean;
   /** Relaunch the live emulator (used after an SDK upload/reset so the new SDK is
    * picked up). The backend tears the emulator down during the swap; this brings
    * it back on the newly-active SDK. */
@@ -322,6 +325,7 @@ export class SettingsPane {
   private readonly onDiagnosticsChange: (on: boolean) => void;
   private readonly onWeatherRefreshReconnect?: () => void | Promise<void>;
   private readonly isEmuLive?: () => boolean;
+  private readonly isEmuActive?: () => boolean;
   private readonly onSdkRelaunch?: () => void | Promise<void>;
   private readonly onWeatherRefreshBegin?: () => void;
   private readonly onWeatherRefreshEnd?: () => void;
@@ -380,6 +384,7 @@ export class SettingsPane {
     this.onDiagnosticsChange = options.onDiagnosticsChange;
     this.onWeatherRefreshReconnect = options.onWeatherRefreshReconnect;
     this.isEmuLive = options.isEmuLive;
+    this.isEmuActive = options.isEmuActive;
     this.onSdkRelaunch = options.onSdkRelaunch;
     this.onWeatherRefreshBegin = options.onWeatherRefreshBegin;
     this.onWeatherRefreshEnd = options.onWeatherRefreshEnd;
@@ -1137,7 +1142,7 @@ export class SettingsPane {
     // component; the Full-featured preview/apply/revert flow stays here.
     this.sdkList = createSdkList(window.studio, {
       onRelaunch: () => this.onSdkRelaunch?.(),
-      isLive: () => this.isEmuLive?.() ?? false,
+      isLive: () => (this.isEmuActive ?? this.isEmuLive)?.() ?? false,
       onToggleFull: async (on) => {
         await this.refreshSdkInfo(); // pick up the active SDK's current state
         if (this.sdkFull === on) return;
