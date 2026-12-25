@@ -241,7 +241,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     paintJson(true);
   }
   async function save(rt: FormRuntime, force: boolean, reset = false): Promise<void> {
-    if (!rt.built) return;
+    if (!rt.built || rt.def.readOnly?.()) return;
     const draft = reset ? null : rt.built.read();
     let res: FixturesSaveResult;
     try { res = await api.fixturesSaveForm(rt.def.id, draft as never, rt.loadedRev, force ? true : undefined); }
@@ -360,6 +360,8 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
   };
   const musicForm: FormDef = {
     id: "music", title: "Music",
+    // The fields show the PC's track while PC music is on; saving would store it as a draft.
+    readOnly: () => music.enabled,
     build(body, ctx) {
       const d = draftOf("music") ?? musicDefaults(st.fixtures);
       const sw = switchControl({ label: "Use music playing on this PC", checked: music.enabled, onChange: (on) => {
@@ -379,6 +381,8 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
         sw.set(on);
         for (const i of [title.input, artist.input, album.input, playing.input]) i.disabled = on;
         nothing.hidden = !(on && !music.track);
+        const rt = runtimes.get("music");
+        if (rt) { rt.saveBtn.el.hidden = on; rt.resetBtn.el.hidden = on; }
         if (on) {
           const t = music.track ?? { title: "", artist: "", album: "", playing: false };
           title.input.value = t.title; artist.input.value = t.artist; album.input.value = t.album; playing.input.checked = t.playing;

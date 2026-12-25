@@ -108,6 +108,21 @@ describe("PhoneDataView", () => {
     expect(form("music").textContent).toContain("Nothing playing");
   });
 
+  it("music form is read-only while PC music is on: Save and Reset are hidden and nothing is saved", async () => {
+    await mount(state(), { enabled: true, running: true, track: { title: "Live", artist: "Band", album: "LP", playing: true } });
+    expect(btn(form("music"), "Save").hidden).toBe(true);
+    expect(btn(form("music"), "Reset to defaults").hidden).toBe(true);
+    musicCb({ enabled: false, running: false, track: null });
+    await settle();
+    expect(btn(form("music"), "Save").hidden).toBe(false);
+    musicCb({ enabled: true, running: true, track: null });
+    await settle();
+    expect(btn(form("music"), "Save").hidden).toBe(true);
+    btn(form("music"), "Save").click();
+    await settle();
+    expect(api.fixturesSaveForm).not.toHaveBeenCalled();
+  });
+
   it("music switch calls musicSetEnabled", async () => {
     await mount();
     form("music").querySelector<HTMLElement>(".ui-switch__btn")!.click();
