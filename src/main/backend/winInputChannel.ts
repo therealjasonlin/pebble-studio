@@ -243,6 +243,13 @@ export class WinInputChannel {
     return this.awaitAck(`pin ${id} ${Math.trunc(unixTime)} ${title}`, timeoutMs);
   }
 
+  /** Push SetUTC of the (faked) current time to the watch through the live
+   * helper. Fire-and-forget (no ack slot, so it never collides with a screenshot
+   * or pin). False when the channel is unavailable (not booted / broken pipe). */
+  syncClock(): boolean {
+    return this.writeCommand("clock");
+  }
+
   /** Delete the timeline pin with the given id (same id constraint as insertPin). */
   deletePin(id: string, timeoutMs = WinInputChannel.ACK_TIMEOUT_MS): Promise<boolean> {
     if (!PIN_ID_RE.test(id)) return Promise.resolve(false);

@@ -295,11 +295,15 @@ export class WindowsNativeDriver implements BackendDriver {
   }
 
   /** Push SetUTC(fake-or-real now) so a live time change reaches the watch (see
-   * deps.clockSync). Best-effort and bounded; never throws. */
-  private async syncClock(): Promise<void> {
-    const h = this.deps.clockSync;
+   * deps.clockSync), and for timeController's CLOCK_KEEPALIVE. Uses the
+   * persistent input channel when it is live (a stdin write), else the one-shot
+   * helper. Best-effort and bounded; never throws. */
+  async syncClock(): Promise<void> {
     const board = this.running;
-    if (!h || board === null) return; // nothing running → nothing to sync, no log noise
+    if (board === null) return; // nothing running → nothing to sync, no log noise
+    if (this.deps.inputChannel?.syncClock()) return;
+    const h = this.deps.clockSync;
+    if (!h) return;
     const port = h.readPort ? h.readPort(board) : readPypkjsPort(winHostPaths().emuInfo, undefined, board);
     if (port === null) return; // bridge not up yet; the next boot's post_connect sets the clock
     try {

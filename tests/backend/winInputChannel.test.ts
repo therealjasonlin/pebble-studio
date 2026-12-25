@@ -297,6 +297,21 @@ describe("WinInputChannel.insertPin / deletePin", () => {
   });
 });
 
+describe("WinInputChannel.syncClock (fire-and-forget SetUTC keepalive)", () => {
+  it("writes 'clock' to the live helper and reports true", () => {
+    const fake = makeShotChild();
+    const ch = new WinInputChannel({ helper: HELPER, readPort: () => 5555, spawnChild: () => fake.child });
+    expect(ch.syncClock()).toBe(true);
+    expect(fake.writes).toEqual(["clock\n"]);
+  });
+  it("reports false when the emulator isn't booted (no port)", () => {
+    const fake = makeShotChild();
+    const ch = new WinInputChannel({ helper: HELPER, readPort: () => null, spawnChild: () => fake.child });
+    expect(ch.syncClock()).toBe(false);
+    expect(fake.writes).toEqual([]);
+  });
+});
+
 describe("readPypkjsPort", () => {
   const STATE = JSON.stringify({
     emery: { "4.9.169": { qemu: { pid: 1, port: 2 }, pypkjs: { pid: 3, port: 57749 }, websockify: { pid: 4 } } },

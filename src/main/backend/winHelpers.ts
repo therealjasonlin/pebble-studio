@@ -33,8 +33,19 @@ import { join } from "node:path";
  * watch to confirm. Every failure mode prints `ERR ...`; the renderer falls back
  * to the existing VNC-canvas + backlight screenshot, so a failure here is benign.
  */
-export const INPUT_HELPER_PY = `import sys, time, threading, json, uuid
+/**
+ * Python line computing `off`: the host's CURRENT real UTC offset in minutes.
+ * sitecustomize fakes time.time()/localtime(), so localtime(<faked ts>) would
+ * pick the faked DATE's DST regime (a July custom date in a December session
+ * adds the PDT hour). Studio bakes the custom target with the offset at the
+ * current instant (timeController.fakeTargetUnix), so the push must carry that
+ * same offset; the C datetime clock is not faked.
+ */
+export const CLOCK_OFFSET_PY = "off = int(datetime.datetime.now().astimezone().utcoffset().total_seconds()) // 60";
+
+export const INPUT_HELPER_PY = `import sys, time, threading, json, uuid, datetime
 from libpebble2.communication.transports.websocket import WebsocketTransport, MessageTargetPhone
+from libpebble2.protocol.system import TimeMessage, SetUTC
 from libpebble2.communication.transports.websocket.protocol import WebSocketRelayQemu, WebSocketTimelinePin, InsertPin, DeletePin
 from libpebble2.communication.transports.qemu.protocol import QemuPacket, QemuButton, QemuTap
 
@@ -334,6 +345,13 @@ def main():
             elif cmd == 'unpin':
                 send_unpin(parts[1])
                 _emit('OK unpin')
+            elif cmd == 'clock':
+                # Fire-and-forget (no ack): SetUTC of time.time(), which
+                # sitecustomize fakes to the custom clock (see CLOCK_SYNC_HELPER_PY).
+                ts = time.time()
+                ${CLOCK_OFFSET_PY}
+                # The raw transport relays bytes to the watch (PebbleConnection would serialise for us).
+                transport.send_packet(TimeMessage(message=SetUTC(unix_time=int(ts), utc_offset=off, tz_name='UTC%+d' % int(off / 60))).serialise_packet())
             elif cmd == 'logs':
                 # Fire-and-forget (no ack): start streaming app logs as
                 # 'LOG ...' lines. Idempotent — repeat sends are no-ops.
@@ -535,7 +553,7 @@ main()
  * argv[1] is the pypkjs port of the board that is running — the driver resolves
  * it (readPypkjsPort with the platform), so a stale state-file entry can't win.
  */
-export const CLOCK_SYNC_HELPER_PY = `import sys, os, time, threading
+export const CLOCK_SYNC_HELPER_PY = `import sys, os, time, threading, datetime
 threading.Timer(6.0, lambda: os._exit(2)).start()
 from libpebble2.communication import PebbleConnection
 from libpebble2.communication.transports.websocket import WebsocketTransport
@@ -545,8 +563,8 @@ c = PebbleConnection(WebsocketTransport('ws://localhost:%d/' % port))
 c.connect()
 c.run_async()
 ts = time.time()
-off = (-time.altzone if time.localtime(ts).tm_isdst and time.daylight else -time.timezone) // 60
-c.send_packet(TimeMessage(message=SetUTC(unix_time=int(ts), utc_offset=off, tz_name='UTC%+d' % (off // 60))))
+${CLOCK_OFFSET_PY}
+c.send_packet(TimeMessage(message=SetUTC(unix_time=int(ts), utc_offset=off, tz_name='UTC%+d' % int(off / 60))))
 time.sleep(0.4)
 print('clock-sync: unix=%d offset=%d' % (int(ts), off))
 sys.stdout.flush()

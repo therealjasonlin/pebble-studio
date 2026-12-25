@@ -67,6 +67,34 @@ describe("WindowsNativeDriver", () => {
       expect(warn).not.toHaveBeenCalled();
       warn.mockRestore();
     });
+    it("syncClock prefers the persistent input channel (no python spawn) when it is live", async () => {
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const channel = { syncClock: vi.fn(() => true), warm: vi.fn(), stop: vi.fn() } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel, clockSync: { ...base, readPort: () => 50001 } });
+      await d.start("emery");
+      run.mockClear();
+      await d.syncClock();
+      expect(channel.syncClock).toHaveBeenCalledOnce();
+      expect(run).not.toHaveBeenCalled();
+    });
+    it("syncClock falls back to the one-shot helper when the channel can't take it", async () => {
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const channel = { syncClock: vi.fn(() => false), warm: vi.fn(), stop: vi.fn() } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel, clockSync: { ...base, readPort: () => 50001 } });
+      await d.start("emery");
+      run.mockClear();
+      await d.syncClock();
+      expect(run).toHaveBeenCalledOnce();
+      expect(run.mock.calls[0][1]).toEqual([base.helperPath, "50001"]);
+    });
+    it("syncClock is a silent no-op when no emulator is running", async () => {
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const channel = { syncClock: vi.fn(() => true), warm: vi.fn(), stop: vi.fn() } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel, clockSync: { ...base, readPort: () => 50001 } });
+      await d.syncClock();
+      expect(channel.syncClock).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+    });
     it("running but no pypkjs port for the board: skips the helper silently", async () => {
       const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
