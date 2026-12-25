@@ -20,6 +20,7 @@ import {
   useSdk,
   reapplyOverlayIfStale,
   removeSdk,
+  restorePendingSdks,
   currentSdkInfo,
   revertFullLauncherOnActiveSdk,
   STOCK_FW_STASH,
@@ -765,6 +766,30 @@ describe("listLocalSdks / useSdk / removeSdk", () => {
       await removeSdk(t.ctx, "4.17");
       expect(existsSync(join(t.persist, "SDKs", "4.17"))).toBe(false);
       expect(existsSync(join(t.persist, "SDKs", "4.30", "sdk-core", "manifest.json"))).toBe(true);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("removeSdk also drops a kept previous copy of that version, so init can't bring it back", async () => {
+    const t = await setup();
+    try {
+      await t.addSdk("4.17");
+      await t.addSdk("4.30");
+      const restoreRoot = join(t.persist, ".sdk-restore");
+      const mine = join(restoreRoot, "4.17-0a1b2c3d4e5f");
+      await mkdir(join(mine, "sdk-core"), { recursive: true });
+      await writeFile(join(mine, "sdk-core", ".complete"), "4.17");
+      await writeFile(join(mine, ".full-launcher"), "1");
+      const other = join(restoreRoot, "4.30-0a1b2c3d4e5f");
+      await mkdir(join(other, "sdk-core"), { recursive: true });
+      await writeFile(join(other, ".landed"), "4.30");
+      const lookalike = join(restoreRoot, "4.17.1-0a1b2c3d4e5f");
+      await mkdir(lookalike, { recursive: true });
+      await removeSdk(t.ctx, "4.17");
+      expect(existsSync(mine)).toBe(false);
+      expect(existsSync(other)).toBe(true);
+      expect(existsSync(lookalike)).toBe(true);
+      await restorePendingSdks(t.persist);
+      expect(existsSync(join(t.persist, "SDKs", "4.17"))).toBe(false);
     } finally { await rm(t.root, { recursive: true, force: true }); }
   });
 

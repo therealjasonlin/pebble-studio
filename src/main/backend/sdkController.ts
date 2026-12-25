@@ -1070,6 +1070,13 @@ export async function removeSdk(ctx: WinRuntimeCtx, version: string): Promise<vo
   if (version === (await readActiveSdkOverride(realProvisionFs(), persistSdkRoot))) {
     throw new Error("The active SDK can't be removed. Switch to another SDK first.");
   }
+  // A previous copy an unfinished import kept aside would otherwise be put
+  // back by the next init, resurrecting the SDK the user just removed.
+  const restoreRoot = winPath.join(persistSdkRoot, SDK_RESTORE_DIR);
+  for (const name of await readdir(restoreRoot).catch(() => [] as string[])) {
+    if (!name.startsWith(`${version}-`) || !/^[0-9a-f]+$/.test(name.slice(version.length + 1))) continue;
+    await rm(winPath.join(restoreRoot, name), { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  }
   const sdksRoot = winPath.join(persistSdkRoot, "SDKs");
   const tree = winPath.join(sdksRoot, version);
   if (!(await exists(tree))) return;
