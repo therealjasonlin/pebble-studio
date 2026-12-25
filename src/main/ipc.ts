@@ -949,6 +949,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     },
     install: (p) => withAppLogPaused(() => installWithBridgeRetry(() => requireDriver().install(p))),
     library: pluginLibrary,
+    appPaths: () => library.list(),
     readInfo: (p) => pbwCache.get(p, currentPlatform ?? undefined),
     isRunning: () => emuLive && currentPlatform !== null,
     appNames: () => {

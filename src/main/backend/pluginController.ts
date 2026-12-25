@@ -5,6 +5,7 @@ import type { PluginLibrary } from "../pluginLibrary.js";
 import { pluginsListCmd, pluginsRemoveCmd } from "./pebbleCli.js";
 
 export const NOT_A_PLUGIN = "This .pbw doesn't contain a plugin. Add watchfaces and apps in Apps.";
+export const WATCHAPP_WITH_PLUGIN = "This .pbw is a watchapp with a plugin. Add it in Apps; its plugin shows up here.";
 export const NEED_EMULATOR = "Start the emulator to install a plugin.";
 export const APP_PLUGIN_HINT = "Remove the app in Apps to remove its plugin";
 
@@ -72,6 +73,8 @@ export interface PluginControllerDeps {
   readInfo: (pbw: string) => Promise<PbwInfo>;
   isRunning: () => boolean;
   appNames: () => Map<string, string>;
+  /** Apps-library pbw paths, read for permissions/configurable of kind "app" rows. */
+  appPaths?: () => string[];
 }
 
 const firstLine = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0].trim();
@@ -97,6 +100,15 @@ export class PluginController {
     const names = this.deps.appNames();
     // The CLI list carries no permissions/settings flag: fill them from the library pbws.
     const libInfo = new Map<string, PbwInfo>();
+    const appInfo = new Map<string, PbwInfo>();
+    for (const p of this.deps.appPaths?.() ?? []) {
+      try {
+        const info = await this.deps.readInfo(p);
+        if (info.uuid) appInfo.set(info.uuid, info);
+      } catch {
+        /* stale Apps entry: no extra detail */
+      }
+    }
     for (const p of this.deps.library.list()) {
       try {
         const info = await this.deps.readInfo(p);
@@ -106,7 +118,7 @@ export class PluginController {
       }
     }
     const rows = parsed.map((r): PluginRow => {
-      const info = libInfo.get(r.uuid)?.plugin;
+      const info = (r.kind === "app" ? appInfo : libInfo).get(r.uuid)?.plugin;
       const row: PluginRow = {
         ...r,
         permissions: r.permissions.length ? r.permissions : info?.permissions ?? [],
@@ -130,17 +142,15 @@ export class PluginController {
       return { ok: false, error: firstLine(e) };
     }
     if (!info.plugin) return { ok: false, error: NOT_A_PLUGIN };
+    if (!info.pluginOnly) return { ok: false, error: WATCHAPP_WITH_PLUGIN };
     if (!this.deps.isRunning()) return { ok: false, error: NEED_EMULATOR };
     try {
       await this.deps.install(pbwPath);
     } catch (e) {
       return { ok: false, error: firstLine(e) };
     }
-    // Only plugin-only pbws are Studio's to reinstall; a watchapp's plugin comes back with the app.
-    if (info.pluginOnly) {
-      this.deps.library.add(pbwPath);
-      this.deps.library.noteUuid(pbwPath, info.uuid);
-    }
+    this.deps.library.add(pbwPath);
+    this.deps.library.noteUuid(pbwPath, info.uuid);
     return { ok: true, name: info.name };
   }
 

@@ -54,6 +54,22 @@ describe("PluginController", () => {
     expect(add).not.toHaveBeenCalled();
     expect(install).not.toHaveBeenCalled();
   });
+  it("watchapp with plugin is refused on Plugins", async () => {
+    const readInfo = vi.fn(async () => ({ uuid: "w", name: "W", pluginOnly: false, plugin: PLUG.plugin }) as any);
+    const { c, lib, add, install } = mk({ readInfo });
+    expect(await c.install("w.pbw")).toEqual({ ok: false, error: "This .pbw is a watchapp with a plugin. Add it in Apps; its plugin shows up here." });
+    expect(install).not.toHaveBeenCalled();
+    expect(add).not.toHaveBeenCalled();
+    expect(lib.list()).toEqual([]);
+  });
+  it("app rows take permissions/configurable from the Apps pbw", async () => {
+    const readInfo = vi.fn(async () => ({ uuid: "app1", name: "A", plugin: { sources: [], actions: [], permissions: ["Write"], configurable: true } }) as any);
+    const { c } = mk({
+      readInfo, appPaths: () => ["a.pbw"],
+      runPebble: vi.fn(async () => ({ code: 0, stderr: "", stdout: JSON.stringify([{ uuid: "app1", name: "A", kind: "app", sources: [], actions: [] }]) })),
+    });
+    expect((await c.list()).rows[0]).toMatchObject({ permissions: ["Write"], configurable: true, inLibrary: false });
+  });
   it("refuses with no emulator", async () => {
     const { c, lib, install } = mk({ isRunning: () => false });
     expect(await c.install("p.pbw")).toEqual({ ok: false, error: "Start the emulator to install a plugin." });
