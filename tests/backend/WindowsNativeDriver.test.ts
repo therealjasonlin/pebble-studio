@@ -16,36 +16,67 @@ const healthHelper = { pythonExe: "C:\\py\\python.exe", helperPath: join(tmpdir(
 
 describe("WindowsNativeDriver", () => {
   describe("timeFormat clock re-sync (pebble-tool 5.5.1 post_connect pushes SetUTC only when it spawned the emulator)", () => {
-    const clockSync = { pythonExe: "C:\\py\\python.exe", helperPath: "C:\\helpers\\pb-sync-clock.py" };
-    it("runs emu-time-format, then the clock-sync helper with the native state file", async () => {
+    const base = { pythonExe: "C:\\py\\python.exe", helperPath: "C:\\helpers\\pb-sync-clock.py" };
+    it("after start, runs emu-time-format, then the helper with the RUNNING board's pypkjs port", async () => {
       const calls: { cmd: string; args: string[] }[] = [];
       const run = vi.fn(async (cmd: string, args: string[]) => { calls.push({ cmd, args }); return { code: 0, stdout: "", stderr: "" }; });
-      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync });
-      d.setPlatform("emery");
+      const readPort = vi.fn((p: string) => (p === "emery" ? 50001 : 59999));
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync: { ...base, readPort } });
+      await d.start("emery");
+      calls.length = 0;
       await d.timeFormat(true);
       expect(calls).toHaveLength(2);
       expect(calls[0].args).toContain("emu-time-format");
-      expect(calls[1].cmd).toBe(clockSync.pythonExe);
-      expect(calls[1].args[0]).toBe(clockSync.helperPath);
-      expect(calls[1].args[1]).toMatch(/pb-emulator\.json$/);
+      expect(calls[1].cmd).toBe(base.pythonExe);
+      expect(calls[1].args).toEqual([base.helperPath, "50001"]);
+      expect(readPort).toHaveBeenCalledWith("emery");
     });
     it("still re-syncs the clock when emu-time-format fails, and never throws for the sync", async () => {
       const run = vi.fn(async (cmd: string) => {
         if (cmd === "pebble") throw new Error("bridge busy");
         return { code: 1, stdout: "", stderr: "refused" };
       });
-      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync });
-      d.setPlatform("emery");
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync: { ...base, readPort: () => 50001 } });
+      await d.start("emery");
+      run.mockClear();
       await expect(d.timeFormat(false)).rejects.toThrow("bridge busy");
       expect(run).toHaveBeenCalledTimes(2);
-      expect(run.mock.calls[1][0]).toBe(clockSync.pythonExe);
+      expect(run.mock.calls[1][0]).toBe(base.pythonExe);
     });
     it("without a clockSync helper, only emu-time-format runs", async () => {
       const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
       const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {} });
-      d.setPlatform("emery");
+      await d.start("emery");
+      run.mockClear();
       await d.timeFormat(true);
       expect(run).toHaveBeenCalledTimes(1);
+    });
+    it("no emulator running (never started, or stopped): skips the helper silently", async () => {
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const readPort = vi.fn(() => 50001);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync: { ...base, readPort } });
+      d.setPlatform("emery");
+      await d.timeFormat(true);                 // never started
+      await d.start("emery");
+      await d.stop();
+      run.mockClear();
+      await d.timeFormat(true);                 // stopped
+      expect(run).toHaveBeenCalledTimes(1);     // emu-time-format only
+      expect(run.mock.calls[0][0]).toBe("pebble");
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+    it("running but no pypkjs port for the board: skips the helper silently", async () => {
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync: { ...base, readPort: () => null } });
+      await d.start("emery");
+      run.mockClear();
+      await d.timeFormat(true);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
     });
   });
 

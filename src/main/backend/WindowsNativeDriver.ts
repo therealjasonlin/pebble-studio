@@ -8,7 +8,7 @@ import { winPath } from "./winPath.js";
 import { winHostPaths } from "./hostPaths.js";
 import { winSetTzOffsetArgv } from "./pebbleCli.js";
 import * as cli from "./pebbleCli.js";
-import type { WinInputChannel } from "./winInputChannel.js";
+import { readPypkjsPort, type WinInputChannel } from "./winInputChannel.js";
 import { writeWinFakeTime } from "./winTimeShim.js";
 import { spawnLineStream } from "./lineStream.js";
 
@@ -53,8 +53,11 @@ export interface WindowsNativeDriverDeps {
    * timeFormat follows `emu-time-format` with one SetUTC push of the (faked) clock:
    * pebble-tool 5.5.1's post_connect no longer sends it on every command, which is
    * what used to carry a live custom/system time change onto the running watch.
-   * Absent → timeFormat only sets the 12/24h style. */
-  clockSync?: WinTimeHelper;
+   * Absent → timeFormat only sets the 12/24h style. Skipped silently when no
+   * emulator is running or the running board has no pypkjs port yet. readPort
+   * (injectable for tests) defaults to the native state file, filtered to the
+   * running board. */
+  clockSync?: WinTimeHelper & { readPort?: (platform: PlatformId) => number | null };
   /** Persistent input channel. When set, button/accelTap go through the long-lived
    * helper (a stdin write, ~0ms) instead of a per-press `pebble emu-button` spawn.
    * Falls back to the inner CLI path when the channel is unavailable (not booted,
@@ -141,6 +144,9 @@ export function healthRetryDecision(
 export class WindowsNativeDriver implements BackendDriver {
   private readonly inner: NativeDriver;
 
+  /** The board start() brought up, until stop()/stopFast(). Null when no emulator runs. */
+  private running: PlatformId | null = null;
+
   constructor(private readonly deps: WindowsNativeDriverDeps) {
     // The inner NativeDriver builds VNC-agnostic `pebble` commands (cmd "pebble").
     // We wrap its runner so every such command is rewritten to the bundled
@@ -160,6 +166,7 @@ export class WindowsNativeDriver implements BackendDriver {
   setPlatform(id: PlatformId): void { this.inner.setPlatform(id); }
 
   async start(id: PlatformId, token?: BootToken, onStep?: OnStep): Promise<VncEndpoint> {
+    this.running = null; // until this boot is live
     const ts = this.deps.timeShim;
     if (ts) {
       // Reset the fake-clock control file to real time BEFORE qemu spawns/realizes.
@@ -185,12 +192,14 @@ export class WindowsNativeDriver implements BackendDriver {
     // swallows those early presses ("takes a few presses to get going"). Best-
     // effort + non-blocking: never delays returning the endpoint.
     this.deps.inputChannel?.warm();
+    this.running = id;
     return { ...endpoint, host: "localhost" };
   }
 
   async stop(): Promise<void> {
     // Terminate the persistent input helper alongside the emulator so it doesn't
     // linger holding a dead pypkjs connection (the next boot respawns it).
+    this.running = null;
     this.deps.inputChannel?.stop();
     return this.inner.stop();
   }
@@ -202,6 +211,7 @@ export class WindowsNativeDriver implements BackendDriver {
    * scenario). Skip the niceties and reap directly: kill sweep first, port
    * settle after. Falls back to stop() when no reaper is wired. */
   async stopFast(): Promise<void> {
+    this.running = null;
     this.deps.inputChannel?.stop();
     if (this.deps.reap) await this.deps.reap();
     else await this.inner.stop();
@@ -279,9 +289,12 @@ export class WindowsNativeDriver implements BackendDriver {
    * deps.clockSync). Best-effort and bounded; never throws. */
   private async syncClock(): Promise<void> {
     const h = this.deps.clockSync;
-    if (!h) return;
+    const board = this.running;
+    if (!h || board === null) return; // nothing running → nothing to sync, no log noise
+    const port = h.readPort ? h.readPort(board) : readPypkjsPort(winHostPaths().emuInfo, undefined, board);
+    if (port === null) return; // bridge not up yet; the next boot's post_connect sets the clock
     try {
-      const r = await (this.deps.run as TimedRunner)(h.pythonExe, [h.helperPath, winHostPaths().emuInfo], undefined, TZ_PUSH_TIMEOUT_MS);
+      const r = await (this.deps.run as TimedRunner)(h.pythonExe, [h.helperPath, String(port)], undefined, TZ_PUSH_TIMEOUT_MS);
       if (r.code !== 0) console.warn(`[time] clock sync exit ${r.code}: ${(r.stderr || r.stdout).trim()}`);
     } catch (e) {
       console.warn(`[time] clock sync failed to spawn: ${String(e)}`);

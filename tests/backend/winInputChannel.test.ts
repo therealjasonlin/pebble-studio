@@ -318,6 +318,20 @@ describe("readPypkjsPort", () => {
     const noPort = JSON.stringify({ emery: { "4.9.169": { qemu: { pid: 1 } } } });
     expect(readPypkjsPort("x", () => noPort)).toBeNull();
   });
+
+  describe("with a platform (prefer the board actually running, not a stale entry)", () => {
+    const TWO = JSON.stringify({
+      emery: { "4.44": { qemu: { pid: 1, port: 2 }, pypkjs: { pid: 3, port: 50001 } } },
+      flint: { "4.44": { qemu: { pid: 5, port: 6 }, pypkjs: { pid: 7, port: 50002 } } },
+    });
+    it("returns the named platform's port even when it is not the first entry", () => {
+      expect(readPypkjsPort("x", () => TWO, "flint")).toBe(50002);
+      expect(readPypkjsPort("x", () => TWO, "emery")).toBe(50001);
+    });
+    it("returns null when the named platform has no entry (never another board's port)", () => {
+      expect(readPypkjsPort("x", () => TWO, "basalt")).toBeNull();
+    });
+  });
 });
 
 describe("WinInputChannel.streamAppLogs (#6 app-log stream)", () => {

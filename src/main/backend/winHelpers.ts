@@ -532,19 +532,15 @@ main()
  * helper restores that one push explicitly. It inherits PEBBLE_FAKETIME_FILE
  * from the app's env, so time.time() is the fake clock in custom mode and real
  * time in system mode. A watchdog hard-exits so a dead bridge can't hang it.
+ * argv[1] is the pypkjs port of the board that is running — the driver resolves
+ * it (readPypkjsPort with the platform), so a stale state-file entry can't win.
  */
-export const CLOCK_SYNC_HELPER_PY = `import sys, os, json, time, threading
+export const CLOCK_SYNC_HELPER_PY = `import sys, os, time, threading
 threading.Timer(6.0, lambda: os._exit(2)).start()
 from libpebble2.communication import PebbleConnection
 from libpebble2.communication.transports.websocket import WebsocketTransport
 from libpebble2.protocol.system import TimeMessage, SetUTC
-info = json.load(open(sys.argv[1]))
-port = None
-for _plat, vers in info.items():
-    for _ver, d in vers.items():
-        port = (d.get('pypkjs') or {}).get('port') or port
-if port is None:
-    print('clock-sync: no pypkjs port in %s' % sys.argv[1]); sys.stdout.flush(); os._exit(1)
+port = int(sys.argv[1])
 c = PebbleConnection(WebsocketTransport('ws://localhost:%d/' % port))
 c.connect()
 c.run_async()

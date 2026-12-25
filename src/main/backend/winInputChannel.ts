@@ -279,11 +279,15 @@ export class WinInputChannel {
 export function readPypkjsPort(
   emuInfoPath: string,
   readFile: (p: string) => string = (p) => readFileSync(p, "utf8"),
+  platform?: string,
 ): number | null {
   try {
     const raw = readFile(emuInfoPath);
     const o = JSON.parse(raw) as Record<string, Record<string, { pypkjs?: { port?: number } }>>;
-    for (const vers of Object.values(o)) {
+    // With a platform, only that board's entries count: the file can still hold a
+    // stale entry from a board that ran earlier, whose port is dead.
+    const boards = platform === undefined ? Object.values(o) : [o[platform]];
+    for (const vers of boards) {
       if (!vers || typeof vers !== "object") continue;
       for (const v of Object.values(vers)) {
         const p = v?.pypkjs?.port;

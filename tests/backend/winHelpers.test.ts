@@ -97,9 +97,11 @@ describe("CLOCK_SYNC_HELPER_PY (pebble-tool 5.5.1 no longer re-syncs the clock o
     expect(CLOCK_SYNC_HELPER_PY).toContain("-time.altzone if time.localtime(ts).tm_isdst and time.daylight else -time.timezone");
     expect(CLOCK_SYNC_HELPER_PY).toContain("SetUTC(unix_time=int(ts), utc_offset=");
   });
-  it("finds the pypkjs port in the state file passed as argv[1]", () => {
-    expect(CLOCK_SYNC_HELPER_PY).toContain("json.load(open(sys.argv[1]))");
+  it("connects to the pypkjs port passed as argv[1] (the driver picks the running board's port)", () => {
+    expect(CLOCK_SYNC_HELPER_PY).toContain("port = int(sys.argv[1])");
     expect(CLOCK_SYNC_HELPER_PY).toContain("ws://localhost:%d/");
+    // no state-file scan in the helper: a stale entry from a prior board must not win
+    expect(CLOCK_SYNC_HELPER_PY).not.toContain("json.load(");
   });
   it("is bounded by a watchdog so a dead bridge can't hang it", () => {
     expect(CLOCK_SYNC_HELPER_PY).toContain("os._exit(");
