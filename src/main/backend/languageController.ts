@@ -24,8 +24,8 @@
  */
 
 import { win32 as winPath } from "node:path";
-import { createHash } from "node:crypto";
-import { readFile, writeFile, copyFile, mkdir, stat, rename } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { readFile, writeFile, copyFile, mkdir, stat, rename, rm } from "node:fs/promises";
 import type { RunResult } from "./BackendDriver.js";
 import { spawnRunner } from "./spawnRunner.js";
 import { isPathInside } from "./sdkController.js";
@@ -53,6 +53,12 @@ export const CORE_ALLOWED_HOSTS = ["github.com", "objects.githubusercontent.com"
 export const CORE_CHECKSUM_ERROR = "The downloaded pack didn't match its checksum. Nothing was installed.";
 const CORE_NOT_ALLOWED = "Language packs can only be downloaded from the official catalog.";
 const CORE_MAX_REDIRECTS = 5;
+/** Hard caps on what a core download may buffer. */
+const CORE_PACK_MAX_BYTES = 4 * 1024 * 1024;
+const CORE_MANIFEST_MAX_BYTES = 1024 * 1024;
+/** Whole-download bound (redirects + body) for a core fetch. */
+const CORE_DOWNLOAD_TIMEOUT_MS = 30_000;
+const CORE_TOO_LARGE = "The downloaded language pack was larger than expected. Nothing was installed.";
 
 /** Cache time-to-live: serve a cache younger than this without hitting the network. */
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -148,6 +154,8 @@ export interface LangFs {
   exists(p: string): Promise<boolean>;
   /** Atomic move (replace an existing destination) — temp-file commit step. */
   rename(src: string, dst: string): Promise<void>;
+  /** Best-effort delete (temp-file cleanup). */
+  remove?(p: string): Promise<void>;
 }
 
 /** Minimal fetch surface (Node's global fetch Response satisfies it structurally). */
@@ -156,6 +164,8 @@ export interface FetchResponse {
   status: number;
   /** Present on real responses; read for the `location` of a manual redirect. */
   headers?: { get(name: string): string | null };
+  /** Streaming body (real fetch). When absent, arrayBuffer() is used. */
+  body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(): Promise<void> } } | null;
   text(): Promise<string>;
   arrayBuffer(): Promise<ArrayBuffer>;
 }
@@ -172,6 +182,8 @@ export interface LanguageControllerDeps {
   readPort: () => number | null;
   /** HTTP fetch (default: Node global fetch). */
   fetchFn?: FetchFn;
+  /** Whole-download bound for core fetches (default 30 s). Tests shorten it. */
+  httpTimeoutMs?: number;
   /** Spawn a bounded child (default: spawnRunner). */
   spawn?: (cmd: string, args: string[], env?: Record<string, string>, timeoutMs?: number) => Promise<RunResult>;
   /** File ops (default: realLangFs()). */
@@ -334,6 +346,7 @@ export function realLangFs(): LangFs {
     stat: async (p) => stat(p).then((s) => ({ size: s.size })).catch(() => null),
     exists: async (p) => stat(p).then(() => true).catch(() => false),
     rename: async (src, dst) => { await rename(src, dst); },
+    remove: async (p) => { await rm(p, { force: true }); },
   };
 }
 
@@ -373,21 +386,74 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     }
   }
 
-  /** GET `url`, following redirects by hand so every hop stays on CORE_ALLOWED_HOSTS. */
-  async function getCore(url: string): Promise<FetchResponse> {
-    let cur = url;
-    for (let hop = 0; hop <= CORE_MAX_REDIRECTS; hop++) {
-      if (!isCoreUrl(cur)) throw new Error(CORE_NOT_ALLOWED);
-      const res = await withTimeout((signal) => doFetch(cur, { signal, redirect: "manual" }), HTTP_TIMEOUT_MS);
-      if (res.status >= 300 && res.status < 400) {
-        const loc = res.headers?.get("location");
-        if (!loc) throw new Error(`Couldn't download the language pack (HTTP ${res.status}).`);
-        cur = new URL(loc, cur).toString();
-        continue;
-      }
-      return res;
+  /** Write `data` to `dst` via `<dst>.tmp-<random>` + rename; the temp file is
+   * removed if either step fails. Random so concurrent writers never share one. */
+  async function atomicWrite(dst: string, data: Buffer | string): Promise<void> {
+    const tmp = `${dst}.tmp-${randomBytes(6).toString("hex")}`;
+    try {
+      if (typeof data === "string") await fs.writeText(tmp, data);
+      else await fs.writeFile(tmp, data);
+      await fs.rename(tmp, dst);
+    } catch (e) {
+      await fs.remove?.(tmp).catch(() => {});
+      throw e;
     }
-    throw new Error("Too many redirects.");
+  }
+
+  /** GET `url` (following redirects by hand so every hop stays on CORE_ALLOWED_HOSTS)
+   * and read the body with a running byte count that aborts past `maxBytes`. The
+   * whole thing — redirects AND body — is bounded by one timeout. */
+  async function getCoreBytes(url: string, maxBytes: number): Promise<{ ok: boolean; status: number; bytes: Buffer }> {
+    const ctrl = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => { ctrl.abort(); reject(new Error("The language pack download timed out.")); }, deps.httpTimeoutMs ?? CORE_DOWNLOAD_TIMEOUT_MS);
+    });
+    const work = (async () => {
+      let cur = url;
+      for (let hop = 0; hop <= CORE_MAX_REDIRECTS; hop++) {
+        if (!isCoreUrl(cur)) throw new Error(CORE_NOT_ALLOWED);
+        const res = await doFetch(cur, { signal: ctrl.signal, redirect: "manual" });
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers?.get("location");
+          if (!loc) throw new Error(`Couldn't download the language pack (HTTP ${res.status}).`);
+          cur = new URL(loc, cur).toString();
+          continue;
+        }
+        if (!res.ok) return { ok: false, status: res.status, bytes: Buffer.alloc(0) };
+        const declared = Number(res.headers?.get("content-length"));
+        if (Number.isFinite(declared) && declared > maxBytes) throw new Error(CORE_TOO_LARGE);
+        if (!res.body) {
+          const all = Buffer.from(await res.arrayBuffer());
+          if (all.length > maxBytes) throw new Error(CORE_TOO_LARGE);
+          return { ok: true, status: res.status, bytes: all };
+        }
+        const reader = res.body.getReader();
+        const parts: Buffer[] = [];
+        let n = 0;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            n += value.byteLength;
+            if (n > maxBytes) throw new Error(CORE_TOO_LARGE);
+            parts.push(Buffer.from(value));
+          }
+        } catch (e) {
+          await reader.cancel().catch(() => {});
+          throw e;
+        }
+        return { ok: true, status: res.status, bytes: Buffer.concat(parts) };
+      }
+      throw new Error("Too many redirects.");
+    })();
+    try {
+      return await Promise.race([work, timedOut]);
+    } finally {
+      clearTimeout(timer);
+      work.catch(() => {}); // a losing work promise must not become an unhandled rejection
+    }
   }
 
   const coreManifestCache = winPath.join(catalogDir, "core-manifest.json");
@@ -396,13 +462,11 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     const cached = await readCache(coreManifestCache);
     if (cached && now() - cached.fetchedAt < CACHE_TTL_MS) return cached.entries;
     try {
-      const res = await getCore(CORE_MANIFEST_URL);
+      const res = await getCoreBytes(CORE_MANIFEST_URL, CORE_MANIFEST_MAX_BYTES);
       if (!res.ok) throw new Error(`manifest HTTP ${res.status}`);
-      const entries = parseCoreManifest(JSON.parse(await res.text()));
+      const entries = parseCoreManifest(JSON.parse(res.bytes.toString("utf8")));
       await fs.mkdirp(catalogDir).catch(() => {});
-      const tmp = `${coreManifestCache}.tmp`;
-      await fs.writeText(tmp, JSON.stringify({ fetchedAt: now(), entries }))
-        .then(() => fs.rename(tmp, coreManifestCache)).catch(() => {});
+      await atomicWrite(coreManifestCache, JSON.stringify({ fetchedAt: now(), entries })).catch(() => {});
       return entries;
     } catch (e) {
       if (cached) return cached.entries;
@@ -438,9 +502,7 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     const flat: Record<string, Record<string, number>> = {};
     for (const [b, rs] of Object.entries(cur)) flat[b] = Object.fromEntries(rs.map((r) => [r.locale, r.version]));
     await fs.mkdirp(langPacksDir).catch(() => {});
-    const tmp = `${coreInstalledPath}.tmp`;
-    await fs.writeText(tmp, JSON.stringify(flat, null, 2));
-    await fs.rename(tmp, coreInstalledPath);
+    await atomicWrite(coreInstalledPath, JSON.stringify(flat, null, 2));
   }
 
   async function fetchCatalog(board: string, fwVersion: string): Promise<CatalogResult> {
@@ -545,9 +607,7 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     await fs.mkdirp(boardDir).catch(() => {});
     // Temp-write + rename so a crash mid-write can't leave a torn file that the
     // size>0 check above would half-trust.
-    const tmp = `${dst}.download`;
-    await fs.writeFile(tmp, bytes);
-    await fs.rename(tmp, dst);
+    await atomicWrite(dst, bytes);
     return dst;
   }
 
@@ -569,18 +629,17 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
       }
     }
     if (!entry.sha256) throw new Error("That language pack isn't downloaded — pick it again from the catalog.");
-    const res = await getCore(url);
+    const limit = Math.min(entry.size ?? CORE_PACK_MAX_BYTES, CORE_PACK_MAX_BYTES);
+    const res = await getCoreBytes(url, limit);
     if (!res.ok) throw new Error(`Couldn't download the language pack (HTTP ${res.status}).`);
-    const bytes = Buffer.from(await res.arrayBuffer());
+    const bytes = res.bytes;
     if (typeof entry.size === "number" && bytes.length !== entry.size) throw new Error(CORE_CHECKSUM_ERROR);
     if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256.toLowerCase()) throw new Error(CORE_CHECKSUM_ERROR);
     if (!validatePbpackHeader(bytes)) {
       throw new Error("The downloaded language pack was corrupt or invalid — please try again.");
     }
     await fs.mkdirp(boardDir).catch(() => {});
-    const tmp = `${dst}.download`;
-    await fs.writeFile(tmp, bytes);
-    await fs.rename(tmp, dst);
+    await atomicWrite(dst, bytes);
     return dst;
   }
 
@@ -657,9 +716,7 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     await fs.mkdirp(langPacksDir).catch(() => {});
     // Temp-write + rename: a crash mid-write must not corrupt selections.json
     // (readSelections would silently treat a torn file as "no selections").
-    const tmp = `${selectionsPath}.tmp`;
-    await fs.writeText(tmp, JSON.stringify(map, null, 2));
-    await fs.rename(tmp, selectionsPath);
+    await atomicWrite(selectionsPath, JSON.stringify(map, null, 2));
   }
 
   async function selection(board: string): Promise<Selection | null> {

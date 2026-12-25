@@ -55,6 +55,7 @@ function memFs(seed: Record<string, Buffer | string> = {}): {
       return b ? { size: b.length } : null;
     },
     exists: async (p) => files.has(p),
+    remove: async (p) => { files.delete(p); },
     rename: async (src, dst) => {
       const b = files.get(src);
       if (!b) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
@@ -536,5 +537,99 @@ describe("core catalog + install", () => {
     await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry({ url: "https://evil.example.com/p.pbl" }) }))
       .rejects.toThrow(/official catalog/);
     expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Bounded core downloads + random temp names
+// ---------------------------------------------------------------------------
+function streamResponse(chunks: Buffer[], opts: { stall?: boolean; contentLength?: number } = {}) {
+  const state = { reads: 0, bytes: 0 };
+  let i = 0;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(ctrl) {
+      if (i >= chunks.length) {
+        if (opts.stall) return new Promise<void>(() => {}); // never settles
+        ctrl.close();
+        return;
+      }
+      const c = chunks[i++];
+      state.reads++; state.bytes += c.length;
+      ctrl.enqueue(new Uint8Array(c));
+    },
+  }, { highWaterMark: 0 });
+  const res: FetchResponse = {
+    ok: true, status: 200, body,
+    headers: { get: (n) => (n.toLowerCase() === "content-length" && opts.contentLength != null ? String(opts.contentLength) : null) },
+    text: async () => { throw new Error("must stream"); },
+    arrayBuffer: async () => { throw new Error("must stream"); },
+  };
+  return { res, state };
+}
+const packFiles = (files: Map<string, Buffer>) => [...files.keys()].filter((k) => k.includes("lang-packs"));
+
+describe("core downloads are bounded", () => {
+  it("a stalled body rejects within the timeout and writes nothing", async () => {
+    const { res } = streamResponse([GOOD_PACK.subarray(0, 4)], { stall: true });
+    const { ctl, files } = make({ fetchFn: async () => res, httpTimeoutMs: 50 });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry() })).rejects.toThrow(/timed out/i);
+    expect(packFiles(files)).toEqual([]);
+  });
+
+  it("a streamed body over the size limit is aborted before it is fully read", async () => {
+    const chunks = Array.from({ length: 50 }, () => Buffer.alloc(8, 1));
+    const { res, state } = streamResponse(chunks);
+    const { ctl, files } = make({ fetchFn: async () => res });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry({ size: 10 }) })).rejects.toThrow(/larger than expected/);
+    expect(state.bytes).toBeLessThan(50 * 8);
+    expect(state.reads).toBeLessThanOrEqual(3);
+    expect(packFiles(files)).toEqual([]);
+  });
+
+  it("content-length above the entry size is refused without reading the body", async () => {
+    const { res, state } = streamResponse([GOOD_PACK], { contentLength: GOOD_PACK.length + 1 });
+    const { ctl } = make({ fetchFn: async () => res });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry() })).rejects.toThrow(/larger than expected/);
+    expect(state.reads).toBe(0);
+  });
+
+  it("a pack with no declared size is capped at 4 MiB", async () => {
+    const chunks = Array.from({ length: 40 }, () => Buffer.alloc(1024 * 1024, 1));
+    const { res, state } = streamResponse(chunks);
+    const { ctl, files } = make({ fetchFn: async () => res });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry({ size: undefined }) })).rejects.toThrow(/larger than expected/);
+    expect(state.bytes).toBeLessThan(10 * 1024 * 1024);
+    expect(packFiles(files)).toEqual([]);
+  });
+
+  it("the manifest is capped at 1 MiB", async () => {
+    const chunks = Array.from({ length: 40 }, () => Buffer.alloc(256 * 1024, 32));
+    const { res, state } = streamResponse(chunks);
+    const { ctl, files } = make({ fetchFn: async () => res });
+    await expect(ctl.coreManifest()).rejects.toThrow(/larger than expected/);
+    expect(state.bytes).toBeLessThan(10 * 1024 * 1024);
+    expect([...files.keys()].filter((k) => k.includes("core-manifest"))).toEqual([]);
+  });
+});
+
+describe("atomic writes use random temp names", () => {
+  it("core pack temp path matches .tmp-<hex>, and two installs don't share one", async () => {
+    const m = memFs();
+    const written: string[] = [];
+    const fs: LangFs = { ...m.fs, writeFile: async (p, d) => { written.push(p); await m.fs.writeFile(p, d); } };
+    const spawn = vi.fn(async () => ({ code: 0, stdout: '{"ok":true,"language":"fr_FR"}\n', stderr: "" }) as RunResult);
+    const { ctl } = make({ fs, spawn, fetchFn: async () => bytesResponse(GOOD_PACK) });
+    await ctl.installPack("emery", { source: "catalog", entry: coreEntry() });
+    await ctl.installPack("emery", { source: "catalog", entry: coreEntry({ locale: "fr_FR", url: "https://github.com/x/fr2.pbl" }) });
+    expect(written.length).toBe(2);
+    for (const p of written) expect(p).toMatch(/\.tmp-[0-9a-f]+$/);
+  });
+
+  it("a failed rename leaves no temp file", async () => {
+    const m = memFs();
+    const fs: LangFs = { ...m.fs, rename: async () => { throw new Error("EPERM"); } };
+    const { ctl } = make({ fs, fetchFn: async () => bytesResponse(GOOD_PACK) });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry() })).rejects.toThrow("EPERM");
+    expect([...m.files.keys()].filter((k) => k.includes(".tmp-") || k.endsWith(".download"))).toEqual([]);
   });
 });
