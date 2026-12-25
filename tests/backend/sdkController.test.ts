@@ -611,6 +611,30 @@ describe("importSdkCore (import without activating)", () => {
     }
   });
 
+  it("refuses the bundled version and leaves the bundled copy untouched", async () => {
+    const root = await mkdtemp(join(tmpdir(), "impcore3-"));
+    try {
+      const bundleCore = join(root, "vendor", "pebble-sdk", "SDKs", "4.44", "sdk-core");
+      await mkdir(bundleCore, { recursive: true });
+      await writeFile(join(bundleCore, "manifest.json"), sdkCoreManifest("4.44"));
+      const src = join(root, "src", "sdk-core");
+      await mkdir(src, { recursive: true });
+      await writeFile(join(src, "manifest.json"), sdkCoreManifest("4.44"));
+      await writeFile(join(src, "stock.txt"), "stock");
+      const ctx = { packaged: false, resourcesPath: root, repoRoot: root, userDataDir: join(root, "ud") };
+      const persisted = join(root, "ud", "pebble-data", "pebble-sdk", "SDKs", "4.44", "sdk-core");
+      await mkdir(persisted, { recursive: true });
+      await writeFile(join(persisted, ".complete"), "4.44");
+      await expect(
+        importSdkCore(ctx, join(root, "src"), { run: async () => ({ code: 1, stdout: "", stderr: "" }) }),
+      ).rejects.toThrow("SDK 4.44 is already bundled with Pebble Studio. Pick a different version.");
+      expect(existsSync(join(persisted, ".complete"))).toBe(true);
+      expect(existsSync(join(persisted, "stock.txt"))).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("a mismatched expectedVersion throws before touching an existing SDKs\\<ver>", async () => {
     const root = await mkdtemp(join(tmpdir(), "impcore2-"));
     try {

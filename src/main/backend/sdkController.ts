@@ -558,6 +558,13 @@ export async function importSdkCore(
     if (expectedVersion !== undefined && version !== expectedVersion) {
       throw new Error(`The archive's version (${version}) doesn't match the requested version (${expectedVersion}).`);
     }
+    // The bundled version's persist copy carries Studio's baked-in firmware and
+    // is what the "Active, bundled" row describes. A stock archive of the same
+    // version would overwrite it while the row kept saying bundled, with no
+    // way back. Refuse it, before any write.
+    if (version === (await bundledSdkVersion(ctx))) {
+      throw new Error(`SDK ${version} is already bundled with Pebble Studio. Pick a different version.`);
+    }
 
     // 3. Copy it into the persist dir as SDKs\<version>\sdk-core (replace any prior).
     log(`Installing Pebble SDK ${version}…`);
