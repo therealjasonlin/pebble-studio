@@ -22,6 +22,8 @@ import {
   removeSdk,
   EXTRACT_PY,
   EXTRACT_OK_TOKEN,
+  OVERLAY_QEMU_MACHINES,
+  QEMU_MACHINE_FILE,
   type SdkFsProbe,
 } from "../../src/main/backend/sdkController.js";
 import {
@@ -394,6 +396,99 @@ describe("revertFullLauncherFirmware", () => {
     const reverted = await revertFullLauncherFirmware(fs, paths);
     expect(reverted).toEqual([]);
     expect(fs.calls).toContain(`remove ${MARKER}`);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The overlay carries the qemu machine its v4.48.3 firmware needs (fix round 2).
+// pebble-tool 5.5.1 picks legacy machines for SDKs <= 4.9.148 (emery:
+// pebble-snowy-emery-bb, 16 MiB flash), which can't load the 32 MiB v4.48.3 spi
+// image ("requires 16777216 bytes, spi-flash block backend provides 33554432").
+// A per-board qemu.json names the machine and overrides that version guess.
+// ---------------------------------------------------------------------------
+
+/** fakeFwFs that also keeps written text, so qemu.json content can be checked. */
+function fakeTextFs(present: string[]): ReturnType<typeof fakeFwFs> & { text: Map<string, string> } {
+  const base = fakeFwFs(present);
+  const text = new Map<string, string>();
+  return Object.assign(base, {
+    text,
+    async writeText(p: string, c: string) { base.calls.push(`write ${p}`); text.set(p, c); await base.copyFile("(text)", p); base.calls.pop(); },
+  });
+}
+
+describe("full-launcher overlay qemu machine", () => {
+  const BUNDLE = "C:\\b\\sdk-core";
+  const TARGET = "C:\\t\\sdk-core";
+  const MARKER = "C:\\t\\.full-launcher";
+  const STASH = (b: string) => winPath.join("C:\\t\\.stock-fw", b);
+  const paths = {
+    bundleSdkCore: BUNDLE,
+    targetSdkCore: TARGET,
+    marker: MARKER,
+    decompressedSpi: (b: string) => `C:\\spi\\${b}\\qemu_spi_flash.bin`,
+    stashQemuDir: STASH,
+  };
+  const srcQemu = (b: string) => winPath.join(BUNDLE, "pebble", b, "qemu");
+  const dstQemu = (b: string) => winPath.join(TARGET, "pebble", b, "qemu");
+  const seed = (): string[] => {
+    const ps: string[] = [];
+    for (const b of FW_REFRESH_BOARDS) {
+      for (const blob of FW_REFRESH_BLOBS) ps.push(winPath.join(srcQemu(b), blob));
+      ps.push(dstQemu(b));
+    }
+    return ps;
+  };
+
+  it("names the new qemu-pebble boards pebble-tool uses for SDKs newer than 4.9.148", () => {
+    expect(OVERLAY_QEMU_MACHINES).toEqual({
+      emery: { machine: "pebble-emery", cpu: "cortex-m33", audio: true },
+      gabbro: { machine: "pebble-gabbro", cpu: "cortex-m33" },
+      flint: { machine: "pebble-flint", cpu: "cortex-m4", audio: true },
+    });
+    expect(QEMU_MACHINE_FILE).toBe("qemu.json");
+  });
+
+  it("writes qemu.json for emery, gabbro and flint only, and records that none existed", async () => {
+    const fs = fakeTextFs(seed());
+    const r = await applyFullLauncherFirmware(fs, paths);
+    expect(r.applied).toEqual([...FW_REFRESH_BOARDS]);
+    for (const b of ["emery", "gabbro", "flint"]) {
+      const file = winPath.join(dstQemu(b), "qemu.json");
+      expect(JSON.parse(fs.text.get(file)!)).toEqual(OVERLAY_QEMU_MACHINES[b]);
+      expect(fs.has(winPath.join(STASH(b), "qemu.json.absent"))).toBe(true);
+    }
+    for (const b of ["basalt", "chalk", "diorite"]) {
+      expect(fs.has(winPath.join(dstQemu(b), "qemu.json"))).toBe(false);
+    }
+  });
+
+  it("stashes an SDK's own qemu.json before replacing it", async () => {
+    const own = winPath.join(dstQemu("emery"), "qemu.json");
+    const fs = fakeTextFs([...seed(), own]);
+    await applyFullLauncherFirmware(fs, paths);
+    expect(fs.calls).toContain(`copy ${own} -> ${winPath.join(STASH("emery"), "qemu.json")}`);
+    expect(fs.has(winPath.join(STASH("emery"), "qemu.json.absent"))).toBe(false);
+  });
+
+  it("dry run writes no qemu.json", async () => {
+    const fs = fakeTextFs(seed());
+    await applyFullLauncherFirmware(fs, paths, () => {}, { dryRun: true });
+    expect(fs.text.size).toBe(0);
+  });
+
+  it("revert removes our qemu.json, or restores the SDK's own, and leaves an unknown one alone", async () => {
+    const present: string[] = [MARKER];
+    for (const b of FW_REFRESH_BOARDS) for (const blob of FW_REFRESH_BLOBS) present.push(winPath.join(STASH(b), blob));
+    present.push(winPath.join(STASH("emery"), "qemu.json.absent"), winPath.join(dstQemu("emery"), "qemu.json"));
+    present.push(winPath.join(STASH("gabbro"), "qemu.json"), winPath.join(dstQemu("gabbro"), "qemu.json"));
+    present.push(winPath.join(dstQemu("flint"), "qemu.json")); // applied before this fix: no record
+    const fs = fakeTextFs(present);
+    await revertFullLauncherFirmware(fs, paths);
+    expect(fs.has(winPath.join(dstQemu("emery"), "qemu.json"))).toBe(false);
+    expect(fs.has(winPath.join(STASH("emery"), "qemu.json.absent"))).toBe(false);
+    expect(fs.calls).toContain(`copy ${winPath.join(STASH("gabbro"), "qemu.json")} -> ${winPath.join(dstQemu("gabbro"), "qemu.json")}`);
+    expect(fs.has(winPath.join(dstQemu("flint"), "qemu.json"))).toBe(true);
   });
 });
 

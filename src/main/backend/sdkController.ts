@@ -96,6 +96,27 @@ export const BUNDLED_FW_VERSIONS: Readonly<Record<string, string>> = {
  * "will apps be rejected?" signal — a per-board number, not the SDK's release
  * string. Update alongside vendor/pebble-sdk fw. (Major is 5 for all.)
  */
+/** pebble-tool reads `pebble/<board>/qemu/qemu.json` (when present) for the qemu
+ * machine to run that board's firmware on, instead of guessing from the SDK
+ * version. */
+export const QEMU_MACHINE_FILE = "qemu.json";
+/** Stash entry recording that the SDK shipped no qemu.json of its own. */
+const QEMU_MACHINE_ABSENT = "qemu.json.absent";
+
+/**
+ * The machine the overlaid v4.48.3 firmware needs, per modern board. These are
+ * the new qemu-pebble boards pebble-tool 5.5.1 uses for SDKs newer than 4.9.148.
+ * For 4.9.148 and older it guesses legacy machines (emery: pebble-snowy-emery-bb,
+ * 16 MiB flash), which can't load the 32 MiB v4.48.3 spi image, so the overlay
+ * writes these into qemu.json. Legacy boards keep their machines (their overlay
+ * is the 4.9.169 firmware), so they get none.
+ */
+export const OVERLAY_QEMU_MACHINES: Readonly<Record<string, { machine: string; cpu: string; audio?: boolean }>> = {
+  emery: { machine: "pebble-emery", cpu: "cortex-m33", audio: true },
+  gabbro: { machine: "pebble-gabbro", cpu: "cortex-m33" },
+  flint: { machine: "pebble-flint", cpu: "cortex-m4", audio: true },
+};
+
 export const BUNDLED_FW_MINORS: Readonly<Record<string, number>> = {
   emery: 116, gabbro: 116, flint: 116,
   basalt: 86, chalk: 86, diorite: 86,
@@ -212,6 +233,20 @@ export async function applyFullLauncherFirmware(
         const s = wp.join(src, blob);
         if (await fs.exists(s)) await fs.copyFile(s, wp.join(dst, blob));
       }
+      // Pin the qemu machine the overlaid firmware needs (see OVERLAY_QEMU_MACHINES).
+      // Stash the SDK's own qemu.json first, or record that it had none, so
+      // revert can put things back exactly.
+      const machine = OVERLAY_QEMU_MACHINES[board];
+      if (machine) {
+        const cur = wp.join(dst, QEMU_MACHINE_FILE);
+        const stashed = wp.join(stashDir, QEMU_MACHINE_FILE);
+        const absent = wp.join(stashDir, QEMU_MACHINE_ABSENT);
+        if (!(await fs.exists(stashed)) && !(await fs.exists(absent))) {
+          if (await fs.exists(cur)) await fs.copyFile(cur, stashed);
+          else await fs.writeText(absent, "1");
+        }
+        await fs.writeText(cur, JSON.stringify(machine));
+      }
       // Drop the stale decompressed spi so pebble-tool regenerates it.
       await fs.remove(p.decompressedSpi(board));
     }
@@ -251,6 +286,17 @@ export async function revertFullLauncherFirmware(
     for (const blob of FW_REFRESH_BLOBS) {
       const s = wp.join(stashDir, blob);
       if (await fs.exists(s)) await fs.copyFile(s, wp.join(dst, blob));
+    }
+    // qemu.json: restore the SDK's own, or drop ours when it had none. With no
+    // record (an overlay from before qemu.json was written) leave it alone.
+    const stashedMachine = wp.join(stashDir, QEMU_MACHINE_FILE);
+    const absentMachine = wp.join(stashDir, QEMU_MACHINE_ABSENT);
+    if (await fs.exists(stashedMachine)) {
+      await fs.copyFile(stashedMachine, wp.join(dst, QEMU_MACHINE_FILE));
+      await fs.remove(stashedMachine);
+    } else if (await fs.exists(absentMachine)) {
+      await fs.remove(wp.join(dst, QEMU_MACHINE_FILE));
+      await fs.remove(absentMachine);
     }
     await fs.remove(p.decompressedSpi(board));
     reverted.push(board);
