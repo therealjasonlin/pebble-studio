@@ -263,6 +263,48 @@ describe("PluginFixturesStore", () => {
     expect(JSON.parse(readFileSync(ctx.file, "utf-8"))["music/track"]).toBeUndefined();
   });
 
+  it("saveAll drops the draft of a form whose keys a JSON save changed", () => {
+    ctx.store.saveForm("phone", PHONE, 0);
+    ctx.store.saveForm("calendar", [{ name: "A", calendar: "Work", allDay: false, startInMin: 60, durationMin: 30, daysAhead: 0 }], 0);
+    const fx = JSON.parse(readFileSync(ctx.file, "utf-8"));
+    fx["phone/phone_state"] = [{ instanceId: "x", properties: {} }];
+    const r = ctx.store.saveAll(JSON.stringify(fx), ctx.store.read().rev, true);
+    expect(r.ok).toBe(true);
+    const d = ctx.store.read().drafts;
+    expect(d.phone).toBeUndefined();
+    expect(d.calendar).toBeDefined(); // untouched form keeps its draft
+    expect(JSON.parse(readFileSync(join(ctx.dir, "phone-data.json"), "utf-8")).drafts.phone).toBeUndefined();
+    // a later JSON edit of calendar/event is not undone by renderCalendar
+    const fx2 = JSON.parse(readFileSync(ctx.file, "utf-8"));
+    fx2["calendar/event"] = [];
+    ctx.store.saveAll(JSON.stringify(fx2), ctx.store.read().rev, true);
+    expect(ctx.store.read().drafts.calendar).toBeUndefined();
+    ctx.store.renderCalendar();
+    expect(JSON.parse(readFileSync(ctx.file, "utf-8"))["calendar/event"]).toEqual([]);
+  });
+
+  it("renderCalendar bumps the rev and emits when it writes", () => {
+    let emitted = 0;
+    const s = new PluginFixturesStore({ dir: ctx.dir, clock: () => ({ nowUnix: NOW, tzOffsetMin: 0 }), onChanged: () => { emitted++; } });
+    s.noteSim(SIM_ON);
+    s.saveForm("calendar", [{ name: "A", calendar: "Work", allDay: false, startInMin: 60, durationMin: 30, daysAhead: 0 }], 0);
+    const s2 = new PluginFixturesStore({ dir: ctx.dir, clock: () => ({ nowUnix: NOW + 600, tzOffsetMin: 0 }), onChanged: () => { emitted++; } });
+    const rev = s2.read().rev;
+    emitted = 0;
+    s2.renderCalendar();
+    expect(emitted).toBe(1);
+    expect(s2.read().rev).toBe(rev + 1);
+    s2.renderCalendar(); // nothing to rewrite
+    expect(emitted).toBe(1);
+  });
+
+  it("writeKeyRaw emits fixtures changed", () => {
+    let emitted = 0;
+    const s = new PluginFixturesStore({ dir: ctx.dir, onChanged: () => { emitted++; } });
+    s.writeKeyRaw("music/track", [{ instanceId: "track", properties: {} }]);
+    expect(emitted).toBe(1);
+  });
+
   it("maps sim conditions to pypkjs codes (unmapped -> partly_cloudy)", () => {
     const code = (c: string) => (weatherFromSim({ ...SIM_ON, weather: { ...SIM_ON.weather, condition: c as never } }).location as any)
       .properties.condition_code.longText.text;

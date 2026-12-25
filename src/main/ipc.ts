@@ -259,6 +259,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   // clock" = the time controller's effective watch time (custom/frozen/rate included).
   const fixtures = new PluginFixturesStore({
     dir: app.getPath("userData"),
+    onChanged: () => { broadcastFixtures(); },
     clock: () => {
       const nowUnix = time.currentWatchUnix();
       return { nowUnix, tzOffsetMin: tzOffsetMinutes(detectHostTimezone(), new Date(nowUnix * 1000)) };

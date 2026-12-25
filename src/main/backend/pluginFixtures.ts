@@ -239,6 +239,8 @@ export interface PluginFixturesDeps {
   fs?: FsLike;
   now?: () => number;
   clock?: () => { nowUnix: number; tzOffsetMin: number };
+  /** Called after a background write (calendar re-render, music bridge) so the UI can repaint. */
+  onChanged?: () => void;
 }
 
 export class PluginFixturesStore {
@@ -256,8 +258,10 @@ export class PluginFixturesStore {
   private keyErrorInLoad = false; // a per-key "Plugin fixtures:" error was logged in the current load
   private sim: SimEnvConfig | null = null;
   private eventsOffset = 0;
+  private readonly onChanged: () => void;
 
   constructor(deps: PluginFixturesDeps) {
+    this.onChanged = deps.onChanged ?? (() => {});
     this.fs = deps.fs ?? realFs;
     this.dir = deps.dir;
     this.now = deps.now ?? (() => Date.now());
@@ -460,6 +464,15 @@ export class PluginFixturesStore {
     }
     this.revN++;
     this.watchChanged = this.watchChanged.filter((k) => !touched.includes(k));
+    // A raw edit supersedes the saved form values for the keys it changed; otherwise the forms
+    // repaint stale values and renderCalendar would write the old calendar draft back.
+    const stale = (Object.keys(FORM_KEYS) as FormId[]).filter((f) => this.drafts[f] !== undefined && FORM_KEYS[f].some((k) => touched.includes(k)));
+    if (stale.length) {
+      const next: FormDrafts = { ...this.drafts };
+      for (const f of stale) delete next[f];
+      this.drafts = next;
+      try { this.saveDrafts(); } catch { /* best-effort: the in-memory drafts are already dropped */ }
+    }
     return { ok: true, state: this.state() };
   }
 
@@ -486,7 +499,7 @@ export class PluginFixturesStore {
     const next = this.calendarInstances();
     if (JSON.stringify(fx["calendar/event"]) === JSON.stringify(next)) return;
     fx["calendar/event"] = next;
-    try { this.saveFile(fx); } catch { /* best-effort */ }
+    try { this.saveFile(fx); this.revN++; this.onChanged(); } catch { /* best-effort */ }
   }
 
   /** The music bridge's restore only: put a key's instances back (null removes the key). */
@@ -494,7 +507,7 @@ export class PluginFixturesStore {
     let fx: Fixtures;
     try { fx = this.loadFile() ?? {}; } catch { return; }
     if (instances === null) delete fx[key]; else fx[key] = instances;
-    try { this.saveFile(fx); this.revN++; } catch { /* best-effort */ }
+    try { this.saveFile(fx); this.revN++; this.onChanged(); } catch { /* best-effort */ }
   }
 
   setPcMusicMarker(on: boolean): void {
