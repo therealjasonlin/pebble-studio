@@ -35,6 +35,8 @@ export interface BackendDriver {
   runPebble?(args: string[]): Promise<RunResult>;
   /** Spawn a long-lived `pebble <args>` child against the running board (adds `--emulator <board> --vnc`). Optional: native Windows only. */
   spawnPebble?(args: string[], onLine: (l: string) => void, onExit: (code: number | null) => void): { kill(): void };
+  /** Spawn a long-lived bundled-python helper script (`python -I script args…`). Optional: native Windows only. */
+  spawnHelper?(scriptPath: string, args: string[], onLine: (l: string) => void, onExit: (code: number | null) => void): { kill(): void };
   button(id: ButtonId, action: ButtonAction): Promise<void>;
   accelTap(): Promise<void>;
   setTime(value: string, opts?: { utc?: boolean }): Promise<void>;

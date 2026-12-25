@@ -50,6 +50,7 @@ import { installLibrary, addToApps, assertNotPluginOnly } from "./libraryInstall
 import { PluginLibrary } from "./pluginLibrary.js";
 import { PluginController, kickPluginReassert } from "./backend/pluginController.js";
 import { MicController } from "./backend/micController.js";
+import { MusicBridge } from "./backend/musicBridge.js";
 import { PhonePrefs } from "./phonePrefs.js";
 import { applyMicPermission, reapplyMicPermissions, normalizeUuid, createSerialQueue } from "./micPermissions.js";
 import { boardHasMic, type MicPermission, type MicPermissionRow, type MicSource } from "../shared/phone.js";
@@ -394,10 +395,23 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       if (err) { console.error(`[mic] permission re-apply: ${err}`); mic.noteError(err); }
     }).catch(() => { /* non-fatal */ });
   };
+  const music = new MusicBridge({
+    spawnHelper: (args, onLine, onExit) => {
+      const d = requireDriver();
+      if (!d.spawnHelper) throw new Error("Music from this PC needs the native Windows backend.");
+      const { musicBridgePath } = deployWinHelpers(path.join(app.getPath("userData"), "helpers"));
+      return d.spawnHelper(musicBridgePath, args, onLine, onExit);
+    },
+    port: () => (emuLive && driverKind === "windows-native" ? readPypkjsPort(winHostPaths().emuInfo) : null),
+    fixtures,
+    prefs: phonePrefs,
+    emit: (s) => { getMainWindow()?.webContents.send("music:status", s); },
+  });
   const teardownEmulator = async (opts?: { quit?: boolean }): Promise<void> => {
     if (opts?.quit) quitting = true;
     teardownGen++;
     mic.stop(); // before the driver stops: never leave an emu-mic child feeding a dead emulator
+    music.stop();
     emuLive = false;
     stopFixturesPolling();
     stopAppLog();
@@ -600,6 +614,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     bridgeMonitor.stop();
     // 1. Stop the running emulator so wipe can safely delete its files.
     mic.stop();
+    music.stop();
     try { await driver!.stop(); } catch { /* ignore — may already be stopped */ }
     loaded.clear();
     // 2. Wipe all emulator data (all platforms for the current SDK version).
@@ -612,6 +627,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     applyTimeAndCalendar(); // re-assert time settings on the clear-rebooted emulator (fire-and-forget)
     bridgeMonitor.start(platformId);
     emuLive = true;
+    music.onLive();
     startAppLog(platformId);
     // loaded remains empty after the clear reboot.
   });
@@ -758,7 +774,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // and a boot that resolves in that same window would otherwise re-start a monitor
     // polling an already-killed emulator (symmetric to the renderer's bootGen guard).
     if (!token.cancelled) bridgeMonitor.start(id);
-    if (!token.cancelled) { emuLive = true; startAppLog(id); }
+    if (!token.cancelled) { emuLive = true; startAppLog(id); music.onLive(); } // PC music: restart the saved helper once the board is live
     // Kick the delayed snapshot creation for this launch (cold boot / warm claim).
     // The driver hook self-skips when a current bundle already exists, so this is a
     // one-time-per-identity capture and never re-snapshots after a restore boot.
@@ -768,7 +784,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     assertMainSender(e);
     if (quitting) throw new Error("Pebble Studio is shutting down.");
     getPlatform(id); // reject an unknown/injected platform id before it reaches a bash -lc line
-    if (currentPlatform !== id) mic.stop(); // a different board: the old emu-mic child is moot
+    if (currentPlatform !== id) { mic.stop(); music.stop(); } // a different board: the old emu-mic child is moot
     currentPlatform = id; // remembered for clay:phonesimPort's state-file lookup
 
     // Warm-standby fast path: if a pre-boot for THIS board is in flight or ready,
@@ -945,6 +961,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           // Mirror emu:stop: quiesce the keepalive/time/bridge timers so they
           // don't poll the dead emulator during the reboot window.
           mic.stop();
+          music.stop();
           backlight.stop();
           time.stop();
           bridgeMonitor.stop();
@@ -959,7 +976,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           kickMicPermissions(currentPlatform!, token);
           applyTimeAndCalendar();
           if (!token.cancelled) bridgeMonitor.start(currentPlatform!);
-          if (!token.cancelled) { emuLive = true; startAppLog(currentPlatform!); }
+          if (!token.cancelled) { emuLive = true; startAppLog(currentPlatform!); music.onLive(); }
         },
         reinstall: async () => {
           await queueInstall(() => withAppLogPaused(async () => {
@@ -1004,6 +1021,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   ipcMain.handle("mic:start", async (e, src: MicSource) => { assertMainSender(e); return mic.start(src); });
   ipcMain.handle("mic:stop", async (e) => { assertMainSender(e); return mic.stop(); });
   ipcMain.handle("mic:status", async (e) => { assertMainSender(e); return mic.status(); });
+  ipcMain.handle("music:setEnabled", async (e, on: unknown) => { assertMainSender(e); return music.setEnabled(on === true); });
+  ipcMain.handle("music:status", async (e) => { assertMainSender(e); return music.status(); });
   ipcMain.handle("mic:pickWav", async (e): Promise<string | null> => {
     assertMainSender(e);
     const result = await dialog.showOpenDialog({
@@ -1073,6 +1092,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           console.warn("[install] bridge stopped responding - restarting emulator");
           emuLive = false;
           mic.stop();
+          music.stop();
           backlight.stop();
           time.stop();
           bridgeMonitor.stop();
@@ -1087,6 +1107,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           applyTimeAndCalendar();
           bridgeMonitor.start(platform);
           emuLive = true;
+          music.onLive();
         })
       : undefined;
     await queueInstall(() => withAppLogPaused(() =>

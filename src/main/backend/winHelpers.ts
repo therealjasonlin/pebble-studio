@@ -571,6 +571,161 @@ sys.stdout.flush()
 os._exit(0)
 `;
 
+/**
+ * pb-music-bridge.py -- mirror the PC's playing media (Windows SMTC) onto the
+ * emulated watch's Music app, and carry the watch's play/pause/next/previous back.
+ * Run as: PebbleStudioEmu.exe -I pb-music-bridge.py --port <pypkjs port> --fixtures <path>
+ * Prints 'TRACK <json>' (a MusicTrack, or null when nothing plays) on every change.
+ * Studio's MusicBridge writes the fixtures key from those lines; this script only
+ * READS the fixtures '.events' file (patch 19 appends the watch's music actions there).
+ * Exits 0 when the pypkjs websocket closes. Backslash-free so it embeds verbatim.
+ */
+export const MUSIC_BRIDGE_PY = `import sys, os, json, time, asyncio, argparse, threading
+from libpebble2.communication import PebbleConnection
+from libpebble2.communication.transports.websocket import WebsocketTransport
+from libpebble2.protocol.music import (MusicControl, MusicControlUpdateCurrentTrack,
+    MusicControlUpdatePlayStateInfo, MusicControlPlayPause, MusicControlPlay,
+    MusicControlPause, MusicControlNextTrack, MusicControlPreviousTrack)
+from winrt.windows.media.control import (GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as PStatus)
+
+ap = argparse.ArgumentParser()
+ap.add_argument('--port', type=int, required=True)
+ap.add_argument('--fixtures', required=True)
+args = ap.parse_args()
+
+_out = threading.Lock()
+def emit(s):
+    with _out:
+        sys.stdout.write(s + chr(10))
+        sys.stdout.flush()
+
+transport = WebsocketTransport('ws://127.0.0.1:%d/' % args.port)
+transport.connect()
+pebble = PebbleConnection(transport)
+pebble.run_async()
+
+loop = asyncio.new_event_loop()
+manager = None
+last = [object()]
+
+async def session():
+    return manager.get_current_session() if manager else None
+
+async def command(name):
+    s = await session()
+    if s is None:
+        return
+    fn = {'toggle': s.try_toggle_play_pause_async, 'play': s.try_play_async, 'pause': s.try_pause_async,
+          'next': s.try_skip_next_async, 'prev': s.try_skip_previous_async}[name]
+    try:
+        await fn()
+    except Exception as e:
+        emit('ERR ' + str(e))
+
+def on_watch(packet):
+    # Runs on libpebble2's read thread: hand the work to the asyncio loop.
+    d = packet.data
+    name = None
+    if isinstance(d, MusicControlPlayPause): name = 'toggle'
+    elif isinstance(d, MusicControlPlay): name = 'play'
+    elif isinstance(d, MusicControlPause): name = 'pause'
+    elif isinstance(d, MusicControlNextTrack): name = 'next'
+    elif isinstance(d, MusicControlPreviousTrack): name = 'prev'
+    elif d.__class__.__name__ == 'MusicControlGetCurrentTrack':
+        last[0] = object()
+        return
+    if name:
+        asyncio.run_coroutine_threadsafe(command(name), loop)
+
+pebble.register_endpoint(MusicControl, on_watch)
+
+async def snapshot():
+    s = await session()
+    if s is None:
+        return None
+    props = await s.try_get_media_properties_async()
+    if props is None:
+        return None
+    playing = s.get_playback_info().playback_status == PStatus.PLAYING
+    return {'title': props.title or '', 'artist': props.artist or '', 'album': props.album_title or '', 'playing': bool(playing)}
+
+def push(t):
+    if t is None:
+        t = {'title': '', 'artist': '', 'album': '', 'playing': False}
+    pebble.send_packet(MusicControl(data=MusicControlUpdateCurrentTrack(artist=t['artist'], album=t['album'], title=t['title'],
+        track_length=0, track_count=1, current_track=1)))
+    pebble.send_packet(MusicControl(data=MusicControlUpdatePlayStateInfo(
+        state=MusicControlUpdatePlayStateInfo.State.Playing if t['playing'] else MusicControlUpdatePlayStateInfo.State.Paused,
+        track_position=0, play_rate=100 if t['playing'] else 0,
+        shuffle=MusicControlUpdatePlayStateInfo.Shuffle.Unknown, repeat=MusicControlUpdatePlayStateInfo.Repeat.Unknown)))
+
+ev_file = args.fixtures + '.events'
+try:
+    ev_off = os.path.getsize(ev_file)
+except OSError:
+    ev_off = 0
+
+def tail_events():
+    global ev_off
+    try:
+        size = os.path.getsize(ev_file)
+        if size < ev_off:
+            ev_off = 0
+        with open(ev_file, 'rb') as f:
+            f.seek(ev_off)
+            data = f.read()
+    except OSError:
+        return []
+    cut = data.rfind(bytes([10]))
+    if cut < 0:
+        return []
+    ev_off += cut + 1
+    acts = []
+    for line in data[:cut].decode('utf-8', 'replace').split(chr(10)):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and 'action' in ev and 'keys' not in ev:
+            acts.append(ev)
+    return acts
+
+async def main():
+    global manager
+    manager = await Manager.request_async()
+    while transport.connected:
+        for ev in tail_events():
+            a = ev.get('action')
+            if a == 'set_playing':
+                await command('play' if (ev.get('args') or {}).get('on') else 'pause')
+            elif a == 'next_track':
+                await command('next')
+            elif a == 'previous_track':
+                await command('prev')
+        try:
+            t = await snapshot()
+        except Exception as e:
+            emit('ERR ' + str(e))
+            await asyncio.sleep(1.0)
+            continue
+        key = json.dumps(t, sort_keys=True)
+        if key != last[0]:
+            last[0] = key
+            try:
+                push(t)
+            except Exception:
+                break
+            emit('TRACK ' + json.dumps(t))
+        await asyncio.sleep(1.0)
+
+try:
+    loop.run_until_complete(main())
+except Exception as e:
+    emit('ERR ' + str(e))
+os._exit(0)
+`;
+
 export interface DeployedHelpers {
   /** Absolute path to the deployed persistent input helper. */
   inputHelperPath: string;
@@ -578,6 +733,8 @@ export interface DeployedHelpers {
   langHelperPath: string;
   /** Absolute path to the deployed one-shot clock re-sync helper. */
   clockSyncHelperPath: string;
+  /** Absolute path to the deployed PC-music (SMTC) bridge. */
+  musicBridgePath: string;
 }
 
 /**
@@ -593,5 +750,7 @@ export function deployWinHelpers(dir: string): DeployedHelpers {
   writeFileSync(langHelperPath, LANG_HELPER_PY, "utf8");
   const clockSyncHelperPath = join(dir, "pb-sync-clock.py");
   writeFileSync(clockSyncHelperPath, CLOCK_SYNC_HELPER_PY, "utf8");
-  return { inputHelperPath, langHelperPath, clockSyncHelperPath };
+  const musicBridgePath = join(dir, "pb-music-bridge.py");
+  writeFileSync(musicBridgePath, MUSIC_BRIDGE_PY, "utf8");
+  return { inputHelperPath, langHelperPath, clockSyncHelperPath, musicBridgePath };
 }

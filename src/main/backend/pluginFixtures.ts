@@ -270,6 +270,9 @@ export class PluginFixturesStore {
 
   get path(): string { return this.file; }
 
+  /** The Music form's saved draft (what the form shows when PC music is off). */
+  musicDraft(): FormDrafts["music"] { return this.drafts.music; }
+
   // ---- file helpers
   private atomicWrite(target: string, text: string): void {
     this.fs.mkdirSync(path.dirname(target), { recursive: true });

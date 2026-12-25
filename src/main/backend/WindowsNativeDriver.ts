@@ -65,6 +65,8 @@ export interface WindowsNativeDriverDeps {
    * (injectable for tests) defaults to the native state file, filtered to the
    * running board. */
   clockSync?: WinTimeHelper & { readPort?: (platform: PlatformId) => number | null };
+  /** The bundled python (PebbleStudioEmu.exe) that spawnHelper runs scripts with. Absent → spawnHelper throws. */
+  helperPython?: string;
   /** Persistent input channel. When set, button/accelTap go through the long-lived
    * helper (a stdin write, ~0ms) instead of a per-press `pebble emu-button` spawn.
    * Falls back to the inner CLI path when the channel is unavailable (not booted,
@@ -256,6 +258,13 @@ export class WindowsNativeDriver implements BackendDriver {
     const spawnFn = this.deps.logSpawn ?? spawnLineStream;
     const c = this.deps.pebble ? this.deps.pebble(full) : { cmd: "pebble", args: full, env: undefined };
     return spawnFn(c.cmd, c.args, c.env, onLine, onExit);
+  }
+
+  spawnHelper(scriptPath: string, args: string[], onLine: (l: string) => void, onExit: (code: number | null) => void): { kill(): void } {
+    const py = this.deps.helperPython;
+    if (!py) throw new Error("The bundled Python isn't available.");
+    const spawnFn = this.deps.logSpawn ?? spawnLineStream;
+    return spawnFn(py, ["-I", scriptPath, ...args], undefined, onLine, onExit);
   }
 
   async button(id: ButtonId, action: ButtonAction): Promise<void> {

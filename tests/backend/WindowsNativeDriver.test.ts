@@ -563,3 +563,14 @@ describe("spawnPebble", () => {
     expect(calls[0].exit).toBe(onExit);
   });
 });
+
+describe("spawnHelper", () => {
+  it("runs the bundled python isolated (-I) with the script and args, and throws without it", () => {
+    const calls: { cmd: string; args: string[] }[] = [];
+    const logSpawn = vi.fn((cmd: string, args: string[]) => { calls.push({ cmd, args }); return { kill: () => {} }; });
+    const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+    expect(() => new WindowsNativeDriver({ run, logSpawn }).spawnHelper("h.py", [], () => {}, () => {})).toThrow();
+    new WindowsNativeDriver({ run, logSpawn, helperPython: "C:\\py\\PebbleStudioEmu.exe" }).spawnHelper("h.py", ["--port", "1"], () => {}, () => {});
+    expect(calls[0]).toEqual({ cmd: "C:\\py\\PebbleStudioEmu.exe", args: ["-I", "h.py", "--port", "1"] });
+  });
+});

@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { INPUT_HELPER_PY, LANG_HELPER_PY, CLOCK_SYNC_HELPER_PY, CLOCK_OFFSET_PY, deployWinHelpers } from "../../src/main/backend/winHelpers.js";
 
 describe("INPUT_HELPER_PY pin support", () => {
@@ -123,5 +124,27 @@ describe("INPUT_HELPER_PY 'clock' command (cheap SetUTC keepalive over the persi
     expect(INPUT_HELPER_PY).toContain("transport.send_packet(TimeMessage(message=SetUTC(unix_time=int(ts), utc_offset=off");
     // a raw WebsocketTransport relays bytes: the packet must be serialised first
     expect(INPUT_HELPER_PY).toMatch(/TimeMessage\(message=SetUTC\([^\n]*\)\)\.serialise_packet\(\)\)/);
+  });
+});
+
+describe("pb-music-bridge.py", () => {
+  it("is deployed and drives SMTC + libpebble2 music messages", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
+    const { musicBridgePath } = deployWinHelpers(dir);
+    expect(musicBridgePath).toBe(join(dir, "pb-music-bridge.py"));
+    const src = readFileSync(musicBridgePath, "utf8");
+    expect(src).toContain("GlobalSystemMediaTransportControlsSessionManager");
+    expect(src).toContain("MusicControlUpdateCurrentTrack");
+    expect(src).toContain("MusicControlUpdatePlayStateInfo");
+    expect(src).not.toContain("\\");
+  });
+  const PY = resolve(__dirname, "../../vendor/pebble-py/PebbleStudioEmu.exe");
+  const hasPy = process.platform === "win32" && existsSync(PY);
+  it.skipIf(!hasPy)("py_compile of the deployed helper succeeds", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
+    const { musicBridgePath } = deployWinHelpers(dir);
+    const r = spawnSync(PY, ["-I", "-c", "import py_compile,sys; py_compile.compile(sys.argv[1], doraise=True)", musicBridgePath], { encoding: "utf8", windowsHide: true });
+    expect(r.stderr).toBe("");
+    expect(r.status).toBe(0);
   });
 });

@@ -1,0 +1,113 @@
+import type { MusicStatus, MusicTrack } from "../../shared/phone.js";
+import { musicTrack, type PluginFixturesStore } from "./pluginFixtures.js";
+
+export const MUSIC_STOPPED = "Music from this PC stopped. Turn it off and on to retry.";
+const KEY = "music/track";
+
+/** The helper's only stdout contract: `TRACK <json MusicTrack|null>`. Anything else is ignored. */
+export function parseBridgeLine(line: string): { track: MusicTrack | null } | null {
+  const m = /^TRACK (.+)$/.exec(line.trim());
+  if (!m) return null;
+  let j: unknown;
+  try { j = JSON.parse(m[1]); } catch { return null; }
+  if (j === null) return { track: null };
+  if (typeof j !== "object" || Array.isArray(j)) return null;
+  const o = j as Record<string, unknown>;
+  if (typeof o.title !== "string" || typeof o.artist !== "string" || typeof o.album !== "string") return null;
+  return { track: { title: o.title, artist: o.artist, album: o.album, playing: o.playing === true } };
+}
+
+export interface MusicBridgeDeps {
+  spawnHelper: (args: string[], onLine: (l: string) => void, onExit: (c: number | null) => void) => { kill(): void };
+  /** The live pypkjs websocket port, or null when no board is live. */
+  port: () => number | null;
+  fixtures: Pick<PluginFixturesStore, "path" | "setPcMusicMarker" | "writeKeyRaw" | "musicDraft">;
+  prefs: { pcMusic(): boolean; setPcMusic(on: boolean): void };
+  emit: (s: MusicStatus) => void;
+}
+
+/** Owns at most one pb-music-bridge.py child; `running` mirrors the real child state. No auto-respawn. */
+export class MusicBridge {
+  private child: { kill(): void } | null = null;
+  private st: MusicStatus;
+
+  constructor(private readonly deps: MusicBridgeDeps) {
+    this.st = { enabled: deps.prefs.pcMusic(), running: false, track: null };
+  }
+
+  status(): MusicStatus { return { ...this.st }; }
+
+  private set(s: MusicStatus): MusicStatus {
+    this.st = s;
+    this.deps.emit({ ...s });
+    return { ...s };
+  }
+
+  private killChild(): void {
+    const c = this.child;
+    this.child = null;
+    if (c) { try { c.kill(); } catch { /* already gone */ } }
+  }
+
+  private start(): void {
+    if (this.child) return;
+    const port = this.deps.port();
+    if (port == null) return;
+    let handle: { kill(): void } | undefined;
+    // The exit callback may fire synchronously from a fake spawn, before `handle` is assigned.
+    const mine = { kill: (): void => handle?.kill() };
+    this.child = mine;
+    try {
+      handle = this.deps.spawnHelper(
+        ["--port", String(port), "--fixtures", this.deps.fixtures.path],
+        (line) => {
+          if (this.child !== mine) return;
+          const p = parseBridgeLine(line);
+          if (!p) return;
+          this.deps.fixtures.writeKeyRaw(KEY, p.track ? [musicTrack(p.track)] : []);
+          this.set({ ...this.st, track: p.track });
+        },
+        () => {
+          if (this.child !== mine) return; // a stopped/replaced child's exit is not news
+          this.child = null;
+          this.set({ enabled: this.st.enabled, running: false, track: null, error: MUSIC_STOPPED });
+        },
+      );
+    } catch (err) {
+      this.child = null;
+      this.set({ enabled: this.st.enabled, running: false, track: null, error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    if (this.child === mine) this.set({ enabled: this.st.enabled, running: true, track: null });
+  }
+
+  setEnabled(on: boolean): MusicStatus {
+    this.deps.prefs.setPcMusic(on);
+    if (on) {
+      this.deps.fixtures.setPcMusicMarker(true);
+      this.killChild();
+      this.set({ enabled: true, running: false, track: null });
+      this.start();
+    } else {
+      this.killChild();
+      this.deps.fixtures.setPcMusicMarker(false);
+      const d = this.deps.fixtures.musicDraft();
+      this.deps.fixtures.writeKeyRaw(KEY, d ? [musicTrack(d)] : null);
+      this.set({ enabled: false, running: false, track: null });
+    }
+    return this.status();
+  }
+
+  /** A board just went live (runPostLive): start the helper if the user has it on. */
+  onLive(): void {
+    if (this.deps.prefs.pcMusic() && !this.child) this.start();
+  }
+
+  /** Teardown / board switch / reboot / quit: kill the helper, keep the saved preference. */
+  stop(): MusicStatus {
+    const was = this.child !== null || this.st.running;
+    this.killChild();
+    if (!was) return this.status();
+    return this.set({ enabled: this.st.enabled, running: false, track: null });
+  }
+}
