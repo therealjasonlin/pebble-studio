@@ -618,6 +618,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // 1. Stop the running emulator so wipe can safely delete its files.
     mic.stop();
     music.stop();
+    closeConfigPageWindows(); // the wipe kills the pypkjs these pages talk to
     try { await driver!.stop(); } catch { /* ignore — may already be stopped */ }
     loaded.clear();
     // 2. Wipe all emulator data (all platforms for the current SDK version).
@@ -626,6 +627,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     //    (that's what "clear" means: the watch starts fresh with no user apps).
     await driver!.start(platformId);
     kickMicPermissions(platformId);
+    kickPluginReassert(() => plugins, (m) => console.error(m)); // the wipe emptied pypkjs's pbw cache; plugins follow the user
     await battery.reassert(); // re-assert the chosen battery level on the clear-rebooted emulator (before the time push: emu-battery's connect re-syncs host time)
     applyTimeAndCalendar(); // re-assert time settings on the clear-rebooted emulator (fire-and-forget)
     bridgeMonitor.start(platformId);
@@ -795,7 +797,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     assertMainSender(e);
     if (quitting) throw new Error("Pebble Studio is shutting down.");
     getPlatform(id); // reject an unknown/injected platform id before it reaches a bash -lc line
-    if (currentPlatform !== id) { mic.stop(); music.stop(); } // a different board: the old emu-mic child is moot
+    if (currentPlatform !== id) { mic.stop(); music.stop(); closeConfigPageWindows(); } // a different board: the old emu-mic child is moot
     currentPlatform = id; // remembered for clay:phonesimPort's state-file lookup
 
     // Warm-standby fast path: if a pre-boot for THIS board is in flight or ready,
@@ -973,6 +975,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           // don't poll the dead emulator during the reboot window.
           mic.stop();
           music.stop();
+          closeConfigPageWindows(); // the bridge is going away; so is the page's pypkjs
           backlight.stop();
           time.stop();
           bridgeMonitor.stop();
@@ -1104,6 +1107,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           emuLive = false;
           mic.stop();
           music.stop();
+          closeConfigPageWindows(); // the bridge is going away; so is the page's pypkjs
           backlight.stop();
           time.stop();
           bridgeMonitor.stop();
