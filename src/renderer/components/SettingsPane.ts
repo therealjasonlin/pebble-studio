@@ -1688,6 +1688,16 @@ export class SettingsPane {
     return (this.isEmuActive ?? this.isEmuLive)?.() ?? false;
   }
 
+  /** Run one SDK swap round-trip inside the begin/end bracket. */
+  private async inSdkChange<T>(fn: () => Promise<T>): Promise<T> {
+    this.onSdkChangeBegin?.();
+    try {
+      return await fn();
+    } finally {
+      this.onSdkChangeEnd?.();
+    }
+  }
+
   private async maybeRelaunchAfterSdk(wasLive: boolean): Promise<void> {
     if (!wasLive) return;
     try {
@@ -1759,7 +1769,7 @@ export class SettingsPane {
   }
 
   private async toggleFullLauncherInner(): Promise<void> {
-    const wasLive = this.isEmuLive?.() ?? false;
+    const wasLive = this.emuActive();
     const goingFull = !this.sdkFull;
 
     if (goingFull) {
@@ -1778,7 +1788,7 @@ export class SettingsPane {
       }
       this.setSdkStatus("Adding the full launcher…", { sticky: true });
       try {
-        const { report, info, changed } = await window.studio.sdkApplyFullLauncher({ force });
+        const { report, info, changed } = await this.inSdkChange(() => window.studio.sdkApplyFullLauncher({ force }));
         this.applySdkInfo(info);
         await this.finishSdkOp(this.describeApply(report), changed, wasLive);
       } catch (err) {
@@ -1792,7 +1802,7 @@ export class SettingsPane {
     // Revert — no preview needed.
     this.setSdkStatus("Reverting to stock firmware…", { sticky: true });
     try {
-      const { info, changed } = await window.studio.sdkRevertFullLauncher();
+      const { info, changed } = await this.inSdkChange(() => window.studio.sdkRevertFullLauncher());
       this.applySdkInfo(info);
       await this.finishSdkOp("Reverted to the SDK's own firmware.", changed, wasLive);
     } catch (err) {

@@ -203,6 +203,51 @@ describe("SettingsPane on the shared controls", () => {
     expect(onSdkRelaunch).toHaveBeenCalledTimes(1);
   });
 
+  it("Full-featured on/off while the emulator is still booting relaunches it, inside an SDK-change bracket", async () => {
+    // Fix round 1, item 3: sdk:applyFullLauncher / sdk:revertFullLauncher cancel
+    // an in-flight boot like sdk:use, so the toggle must relaunch an active
+    // (booting) emulator, not only a live one, and block Launch meanwhile.
+    let full = false;
+    const order: string[] = [];
+    const rows = () => [
+      { version: "4.44", state: "downloaded", bundled: true, fullLauncher: true },
+      { version: "4.33.1", state: "active", bundled: false, fullLauncher: full },
+    ];
+    const info = () => ({ version: "4.33.1", source: "custom", fullLauncher: full });
+    Object.assign(studio, {
+      sdkInfo: vi.fn(async () => info()),
+      sdkList: vi.fn(async () => ({ rows: rows(), offline: false })),
+      sdkPreviewFullLauncher: vi.fn(async () => ({ report: { applied: ["emery"], skippedNewer: [], skippedMissing: [] }, info: info() })),
+      sdkApplyFullLauncher: vi.fn(async () => { order.push("apply"); full = true; return { report: { applied: ["emery"], skippedNewer: [], skippedMissing: [] }, info: info(), changed: true }; }),
+      sdkRevertFullLauncher: vi.fn(async () => { order.push("revert"); full = false; return { reverted: ["emery"], info: info(), changed: true }; }),
+      onSdkDownloadProgress: () => () => {},
+    });
+    const pane = new SettingsPane("dark", "emery", () => {}, {
+      initialBootMode: "manual",
+      onBootModeChange: () => {},
+      onDiagnosticsChange: () => {},
+      isEmuLive: () => false,
+      isEmuActive: () => true,
+      onSdkRelaunch: () => { order.push("relaunch"); },
+      onSdkChangeBegin: () => order.push("begin"),
+      onSdkChangeEnd: () => order.push("end"),
+    });
+    document.body.append(pane.el, pane.emulatorEl, pane.capturesEl);
+    const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    const fullSwitch = (): HTMLButtonElement | undefined =>
+      pane.el.querySelector<HTMLButtonElement>('.sdk-row[data-sdk="4.33.1"] [role=switch]') ?? undefined;
+    for (let i = 0; i < 50 && !fullSwitch(); i++) await tick();
+    fullSwitch()!.click();
+    for (let i = 0; i < 100 && !order.includes("relaunch"); i++) await tick();
+    expect(order).toEqual(["begin", "apply", "end", "relaunch"]);
+
+    order.length = 0;
+    for (let i = 0; i < 50 && fullSwitch()?.getAttribute("aria-checked") !== "true"; i++) await tick();
+    fullSwitch()!.click();
+    for (let i = 0; i < 100 && !order.includes("relaunch"); i++) await tick();
+    expect(order).toEqual(["begin", "revert", "end", "relaunch"]);
+  });
+
   it("passes the SDK-change bracket to the list's Use", async () => {
     const rows = [
       { version: "4.44", state: "active", bundled: true, fullLauncher: true },
