@@ -122,3 +122,28 @@ describe("app.css hold button", () => {
     expect(rule![2]).toMatch(/cursor: default;/);
   });
 });
+
+describe("app.css finish row", () => {
+  const rule = (sel: string): string => {
+    const m = css.match(new RegExp(`(^|\\n)${sel.replace(/[.]/g, "\\.")} \\{([^}]*)\\}`));
+    expect(m, sel).not.toBeNull();
+    return m![2];
+  };
+  it("centres the swatches on the watch's axis, with the name beside them not shifting it", () => {
+    const row = rule(".emu-finish");
+    expect(row).toMatch(/display: grid;/);
+    expect(row).toMatch(/grid-template-columns: minmax\(0, 1fr\) auto minmax\(0, 1fr\);/);
+    expect(row).toMatch(/align-self: stretch;/);
+    // No column gap: in a narrow stage column the grid would overflow to the
+    // right and pull the swatches off-centre. The name carries the 10 px gap.
+    expect(row).not.toMatch(/(^|[^-])gap:/);
+    expect(rule(".emu-finish__name")).toMatch(/margin-left: 10px;/);
+    // ...and stays inside its column, margin included (ellipsis, never spill).
+    expect(rule(".emu-finish__name")).toMatch(/max-width: calc\(100% - 10px\);/);
+    expect(rule(".emu-finish__swatches")).toMatch(/grid-column: 2;/);
+    const name = rule(".emu-finish__name");
+    expect(name).toMatch(/grid-column: 3;/);
+    expect(name).toMatch(/justify-self: start;/);
+    expect(name).toMatch(/text-overflow: ellipsis;/);
+  });
+});

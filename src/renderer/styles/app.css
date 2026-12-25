@@ -582,15 +582,18 @@ body {
 .emu-caption__spec { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 
 /* Finish row under the caption: one 22 px swatch per finish (front colour, the
-   side or strap colour on its right half) in a 24 px button, then the name. */
+   side or strap colour on its right half) in a 24 px button, then the name.
+   A full-width 1fr | auto | 1fr grid keeps the swatches on the watch's centre
+   line; the name sits in the right column, so its width never shifts them. */
 .emu-finish {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 10px;
+  align-self: stretch;
   margin-top: -8px;
   font-size: 13px;
 }
-.emu-finish__swatches { display: flex; gap: 6px; }
+.emu-finish__swatches { grid-column: 2; display: flex; gap: 6px; }
 .emu-finish__swatch {
   display: grid;
   place-items: center;
@@ -624,7 +627,16 @@ body {
 .emu-finish__swatch[aria-pressed="true"] .emu-finish__dot {
   box-shadow: inset 0 0 0 1px var(--line-strong), 0 0 0 2px var(--surface-2), 0 0 0 3.5px var(--accent);
 }
-.emu-finish__name { min-width: 110px; color: var(--text); }
+.emu-finish__name {
+  grid-column: 3;
+  justify-self: start;
+  margin-left: 10px;
+  max-width: calc(100% - 10px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
 
 .emu-time-badge {
   display: inline-flex;
