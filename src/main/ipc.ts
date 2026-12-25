@@ -51,7 +51,7 @@ import { PluginLibrary } from "./pluginLibrary.js";
 import { PluginController, kickPluginReassert } from "./backend/pluginController.js";
 import { MicController } from "./backend/micController.js";
 import { PhonePrefs } from "./phonePrefs.js";
-import { applyMicPermission, reapplyMicPermissions, normalizeUuid } from "./micPermissions.js";
+import { applyMicPermission, reapplyMicPermissions, normalizeUuid, createSerialQueue } from "./micPermissions.js";
 import { boardHasMic, type MicPermission, type MicPermissionRow, type MicSource } from "../shared/phone.js";
 
 let driver: BackendDriver | null = null;
@@ -382,9 +382,15 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   // Re-apply saved non-default mic permissions after EVERY successful start (runPostLive,
   // sim:set reboot, install bridge recovery, loaded:clear). Fire-and-forget; failures log + surface in mic status.
+  const micPermQueue = createSerialQueue(); // every emu-permission apply goes through this
   const kickMicPermissions = (id: PlatformId, token?: BootToken): void => {
     if (token?.cancelled) return;
-    void reapplyMicPermissions(driver?.runPebble?.bind(driver), id, phonePrefs.nonDefault()).then((err) => {
+    void reapplyMicPermissions({
+      runPebble: driver?.runPebble?.bind(driver), board: id, queue: micPermQueue,
+      uuids: phonePrefs.nonDefault().map(([u]) => u),
+      read: (u) => phonePrefs.micPermission(u), // fresh, inside the queued op
+      cancelled: () => !!token?.cancelled,
+    }).then((err) => {
       if (err) { console.error(`[mic] permission re-apply: ${err}`); mic.noteError(err); }
     }).catch(() => { /* non-fatal */ });
   };
@@ -1028,11 +1034,13 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     if (!u || (p !== "grant" && p !== "deny" && p !== "default")) throw new Error("invalid mic:setPermission arguments");
     const perm: MicPermission = p;
     // Live mic board: apply first; on failure throw and DON'T save (the renderer shows the error).
-    if (emuLive && boardHasMic(currentPlatform)) {
-      const err = await applyMicPermission(driver?.runPebble?.bind(driver), currentPlatform, u, perm);
-      if (err) throw new Error(err);
-    }
-    phonePrefs.setMicPermission(u, perm);
+    await micPermQueue.run(async () => {
+      if (emuLive && boardHasMic(currentPlatform)) {
+        const err = await applyMicPermission(driver?.runPebble?.bind(driver), currentPlatform, u, perm);
+        if (err) throw new Error(err);
+      }
+      phonePrefs.setMicPermission(u, perm);
+    });
   });
   ipcMain.handle("plugins:list", async (e) => {
     assertMainSender(e);

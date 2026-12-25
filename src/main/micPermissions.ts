@@ -31,17 +31,41 @@ export async function applyMicPermission(
   }
 }
 
-/** Re-apply every saved non-default permission; resolves to the first error (all are attempted). */
-export async function reapplyMicPermissions(
-  runPebble: ((args: string[]) => Promise<RunResult>) | undefined,
-  board: string | null,
-  entries: [string, MicPermission][],
-): Promise<string | null> {
-  if (!boardHasMic(board)) return null;
+/** Serializes async ops: each runs only after the previous settled (a failure doesn't block the chain). */
+export function createSerialQueue(): { run<T>(fn: () => Promise<T>): Promise<T> } {
+  let tail: Promise<unknown> = Promise.resolve();
+  return {
+    run<T>(fn: () => Promise<T>): Promise<T> {
+      const r = tail.then(fn, fn);
+      tail = r.catch(() => undefined);
+      return r;
+    },
+  };
+}
+
+export interface ReapplyDeps {
+  runPebble: ((args: string[]) => Promise<RunResult>) | undefined;
+  board: string | null;
+  uuids: string[];
+  /** Current saved value, read inside the queued op (never a boot-time copy). */
+  read: (uuid: string) => MicPermission;
+  /** Checked per entry, inside the queued op. */
+  cancelled?: () => boolean;
+  queue: { run<T>(fn: () => Promise<T>): Promise<T> };
+}
+
+/**
+ * Re-apply saved permissions through the shared queue. Each entry's value is read just
+ * before its apply; an entry now "default" is applied as `--reset` (the emulator may still
+ * hold an earlier grant/deny). Resolves to the first error (all entries are attempted).
+ */
+export async function reapplyMicPermissions(d: ReapplyDeps): Promise<string | null> {
+  if (!boardHasMic(d.board)) return null;
   let first: string | null = null;
-  for (const [uuid, p] of entries) {
-    const e = await applyMicPermission(runPebble, board, uuid, p);
+  await Promise.all(d.uuids.map((uuid) => d.queue.run(async () => {
+    if (d.cancelled?.()) return;
+    const e = await applyMicPermission(d.runPebble, d.board, uuid, d.read(uuid));
     if (e && !first) first = e;
-  }
+  })));
   return first;
 }
