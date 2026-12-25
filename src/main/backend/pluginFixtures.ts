@@ -325,7 +325,8 @@ export class PluginFixturesStore {
         if (!seen.includes(k)) seen.push(k);
       }
     }
-    if (seen.some((k) => k === "music/track" || k.startsWith("watch/"))) this.musicDraftFromFile();
+    // While PC music is on, music/track holds the PC's track, never the user's form value: don't adopt it as the draft.
+    if (seen.some((k) => k === "music/track" || k.startsWith("watch/")) && !this.fs.existsSync(this.file + ".pcmusic")) this.musicDraftFromFile();
     return seen;
   }
   private musicDraftFromFile(): void {

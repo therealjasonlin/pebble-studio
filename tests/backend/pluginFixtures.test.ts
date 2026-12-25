@@ -155,6 +155,16 @@ describe("PluginFixturesStore", () => {
     expect(s.drafts.music).toEqual({ title: "From Watch", artist: "A", album: "B", playing: false });
   });
 
+  it("while PC music is on, a watch/* event never turns the PC track into the form draft", () => {
+    ctx.store.saveForm("music", TRACK, 0);
+    ctx.store.setPcMusicMarker(true);
+    ctx.store.writeKeyRaw("music/track", [musicTrack({ title: "PC Song", artist: "X", album: "Y", playing: true })]);
+    appendFileSync(ctx.file + ".events", JSON.stringify({ t: 1, by: "watch", keys: ["watch/x"] }) + "\n");
+    ctx.store.pollWatchEvents();
+    expect(ctx.store.musicDraft()).toEqual(TRACK);
+    expect(ctx.store.read().drafts.music).toEqual(TRACK);
+  });
+
   it("applySim keeps extra locations and rewrites instance 0", () => {
     const user = { instanceId: "x", properties: { name: { shortText: { text: "Mine" } } } };
     writeFileSync(ctx.file, JSON.stringify({

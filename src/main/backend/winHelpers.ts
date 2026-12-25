@@ -581,6 +581,8 @@ os._exit(0)
  * Exits 0 when the pypkjs websocket closes. Backslash-free so it embeds verbatim.
  */
 export const MUSIC_BRIDGE_PY = `import sys, os, json, time, asyncio, argparse, threading
+import websocket
+from libpebble2.exceptions import ConnectionError as PebbleConnectionError
 from libpebble2.communication import PebbleConnection
 from libpebble2.communication.transports.websocket import WebsocketTransport
 from libpebble2.protocol.music import (MusicControl, MusicControlUpdateCurrentTrack,
@@ -650,10 +652,14 @@ async def snapshot():
     playing = s.get_playback_info().playback_status == PStatus.PLAYING
     return {'title': props.title or '', 'artist': props.artist or '', 'album': props.album_title or '', 'playing': bool(playing)}
 
+def clip(s, cap=250):
+    # PascalString length is one byte: cut by UTF-8 bytes (not characters), never mid-character.
+    return (s or '').encode('utf-8')[:cap].decode('utf-8', 'ignore')
+
 def push(t):
     if t is None:
         t = {'title': '', 'artist': '', 'album': '', 'playing': False}
-    pebble.send_packet(MusicControl(data=MusicControlUpdateCurrentTrack(artist=t['artist'], album=t['album'], title=t['title'],
+    pebble.send_packet(MusicControl(data=MusicControlUpdateCurrentTrack(artist=clip(t['artist']), album=clip(t['album']), title=clip(t['title']),
         track_length=0, track_count=1, current_track=1)))
     pebble.send_packet(MusicControl(data=MusicControlUpdatePlayStateInfo(
         state=MusicControlUpdatePlayStateInfo.State.Playing if t['playing'] else MusicControlUpdatePlayStateInfo.State.Paused,
@@ -714,8 +720,10 @@ async def main():
             last[0] = key
             try:
                 push(t)
-            except Exception:
+            except (PebbleConnectionError, websocket.WebSocketException, OSError):
                 break
+            except Exception as e:
+                emit('ERR ' + str(e))
             emit('TRACK ' + json.dumps(t))
         await asyncio.sleep(1.0)
 

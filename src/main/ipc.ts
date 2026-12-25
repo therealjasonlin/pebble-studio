@@ -402,7 +402,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       const { musicBridgePath } = deployWinHelpers(path.join(app.getPath("userData"), "helpers"));
       return d.spawnHelper(musicBridgePath, args, onLine, onExit);
     },
-    port: () => (emuLive && driverKind === "windows-native" ? readPypkjsPort(winHostPaths().emuInfo) : null),
+    port: () => (emuLive && driverKind === "windows-native" ? readPypkjsPort(winHostPaths().emuInfo, undefined, currentPlatform ?? undefined) : null), // this board only: the state file can hold a stale port
     fixtures,
     prefs: phonePrefs,
     emit: (s) => { getMainWindow()?.webContents.send("music:status", s); },
