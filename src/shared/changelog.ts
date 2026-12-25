@@ -14,6 +14,16 @@ export const CHANGELOG: ChangelogEntry[] = [
   // The 2.x line is the native-Windows track (no WSL); the 1.x line is the
   // WSL-connected track. 2.0.1 is the first native release. 3.0.0 is the first
   // public open-source release. (3.0.6 was never released.)
+  { version: "3.4.0", date: "2026-12-25", changes: [
+    "New Plugins tab: drop in a plugin .pbw to install it, open its settings and see what it serves.",
+    "Phone data: set the battery, Wi-Fi, calendar, music, notifications and Dashboard slots the emulated phone reports, as forms or JSON.",
+    "Microphone input for Time 2 and Round 2: your PC mic, a tone, a WAV file or noise, with per-app microphone access.",
+    "Settings pages open for Clay, newer-style watchface pages and plugins.",
+    "The Pebble SDK and Keyboard sections in Settings start collapsed.",
+    "Language packs from Core Devices for Time 2, Round 2 and Pebble 2 Duo, with Reset to English.",
+    "A dot in Settings flags a newer SDK or newer language packs.",
+    "Music from this PC: the watch shows what's playing on your PC and controls play, pause and skip.",
+  ] },
   { version: "3.3.0", date: "2026-12-24", changes: [
     "Bundles Pebble SDK 4.44.",
     "Updates the emulator tools to pebble-tool 5.5.1 and pypkjs 3.1.",
