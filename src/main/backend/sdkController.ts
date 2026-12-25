@@ -18,7 +18,8 @@
  */
 
 import { win32 as winPath } from "node:path";
-import { mkdir, readdir, readFile, rm, cp, stat, writeFile, statfs, realpath } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, cp, stat, writeFile, statfs, realpath, rename } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { WinRuntimeCtx } from "./winRuntime.js";
 import { pebbleDataDir, pebblePyExe, sdkBundleRoot } from "./winRuntime.js";
@@ -460,18 +461,22 @@ const SDK_INSTALL_MIN_FREE_BYTES = 512 * 1024 * 1024;
  * it never blocks an install on an unknowable value.
  */
 async function ensureFreeSpace(dir: string, minBytes: number, action: string): Promise<void> {
-  let free: number;
+  const free = await freeBytes(dir);
+  if (free !== null && free < minBytes) throw new Error(freeSpaceMessage(free, minBytes, action));
+}
+
+/** Free bytes on the volume holding `dir`, or null when statfs can't tell. */
+async function freeBytes(dir: string): Promise<number | null> {
   try {
     const s = await statfs(dir);
-    free = s.bsize * s.bavail;
+    return s.bsize * s.bavail;
   } catch {
-    return;
+    return null;
   }
-  if (free < minBytes) {
-    throw new Error(
-      `Not enough free disk space to ${action} — ${Math.round(free / 1e6)}MB free, need ~${Math.round(minBytes / 1e6)}MB.`,
-    );
-  }
+}
+
+function freeSpaceMessage(free: number, minBytes: number, action: string): string {
+  return `Not enough free disk space to ${action} — ${Math.round(free / 1e6)}MB free, need ~${Math.round(minBytes / 1e6)}MB.`;
 }
 
 /**
@@ -492,8 +497,10 @@ async function removeCustomVersionTree(persistSdkRoot: string, version: string):
 
 /**
  * Steps 1-4 of an SDK install: extract (archive) / locate / copy / validate the
- * SDK at `pickedPath` into `SDKs\<ver>\sdk-core` and stamp `.complete`. Never
- * activates it (no `.active-sdk` write). Returns the imported version.
+ * SDK at `pickedPath` into a work dir under `.download-tmp`, stamp `.complete`,
+ * then rename it into `SDKs\<ver>\sdk-core`, so a failure or a quit never leaves
+ * a partial tree under SDKs. Never activates it (no `.active-sdk` write).
+ * Returns the imported version.
  */
 export async function importSdkCore(
   ctx: WinRuntimeCtx,
@@ -503,7 +510,12 @@ export async function importSdkCore(
 ): Promise<string> {
   const log = deps.onProgress ?? (() => {});
   const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
-  const tmpDir = winPath.join(persistSdkRoot, ".upload-tmp");
+  // Per-import work dir on the persist volume (so the final rename is a same-
+  // volume move). It lives under .download-tmp, which the init sweep clears, so
+  // a quit mid-import leaves nothing that outlives the next launch. A random id
+  // keeps a download's import and an Install from file from sharing it.
+  const workDir = winPath.join(persistSdkRoot, ".download-tmp", `import-${randomBytes(6).toString("hex")}`);
+  const tmpDir = winPath.join(workDir, "extract");
 
   await ensureFreeSpace(pebbleDataDir(ctx), SDK_INSTALL_MIN_FREE_BYTES, "install the SDK");
 
@@ -523,12 +535,13 @@ export async function importSdkCore(
       throw new Error("Unsupported file — pick a Pebble SDK archive (.tar.bz2 / .zip) or its folder.");
     }
     log("Extracting SDK…");
-    await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     await mkdir(tmpDir, { recursive: true });
     const r = await deps.run(pebblePyExe(ctx), ["-c", EXTRACT_PY, pickedPath, tmpDir]);
     if (r.code !== 0 || !r.stdout.includes(EXTRACT_OK_TOKEN)) {
-      await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-      throw new Error(`Couldn't extract the SDK archive: ${(r.stderr || r.stdout || "").split("\n")[0].trim()}`);
+      await rm(workDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+      const out = r.stderr || r.stdout || "";
+      if (/No space left on device|\[Errno 28\]/i.test(out)) throw await diskFullError(persistSdkRoot, "install the SDK");
+      throw new Error(`Couldn't extract the SDK archive: ${lastMeaningfulLine(out)}`);
     }
     searchRoot = tmpDir;
   }
@@ -555,34 +568,86 @@ export async function importSdkCore(
       throw new Error("The selected SDK is already installed here — nothing to copy.");
     }
     await ensureFreeSpace(persistSdkRoot, SDK_INSTALL_MIN_FREE_BYTES, "install the SDK");
-    await rm(target, { recursive: true, force: true }).catch(() => {});
-    // A fresh upload loads as-is / stock (commit "load as-is"). Clear any prior
-    // install's full-launcher state for this version dir — the `.full-launcher`
-    // marker and the `.stock-fw` stash are SIBLINGS of sdk-core, so the rm above
-    // (which only wipes sdk-core) leaves them behind. Left stale, a same-version
-    // re-upload of a DIFFERENT build would report fullLauncher=true for stock
-    // firmware, and a later Revert would restore the PREVIOUS build's stashed
-    // blobs over this one. Wiping them keeps currentSdkInfo and revert honest.
-    const versionDir = winPath.join(persistSdkRoot, "SDKs", version);
-    await rm(winPath.join(versionDir, FULL_LAUNCHER_MARKER), { force: true }).catch(() => {});
-    await rm(winPath.join(versionDir, STOCK_FW_STASH), { recursive: true, force: true }).catch(() => {});
-    await mkdir(winPath.dirname(target), { recursive: true });
-    await cp(sdkCoreDir, target, { recursive: true });
 
-    // 4. Validate the landed copy before committing the override.
-    const ok = isSdkCoreManifestValid(await readFile(winPath.join(target, "manifest.json"), "utf8").catch(() => ""), version);
+    // 3a. Copy into the work dir and finish it there: validate, then stamp the
+    //     completeness sentinel (so provisioning treats it as a finished install
+    //     and never re-copies the bundle over it). A disk-full or a quit here
+    //     touches nothing under SDKs.
+    const staged = winPath.join(workDir, "sdk-core");
+    await cp(sdkCoreDir, staged, { recursive: true });
+    const ok = isSdkCoreManifestValid(await readFile(winPath.join(staged, "manifest.json"), "utf8").catch(() => ""), version);
     if (!ok) throw new Error(`SDK copy failed validation (${version}).`);
-    // Stamp the completeness sentinel so provisioning treats this upload as a
-    // finished install and never re-copies the (non-existent) bundle over it.
-    await writeFile(winPath.join(target, SDK_COMPLETE_MARKER), version);
+    await writeFile(winPath.join(staged, SDK_COMPLETE_MARKER), version);
+
+    // 3b. Swap it in with renames. A fresh upload loads as-is / stock, so the
+    //     prior install's `.full-launcher` marker and `.stock-fw` stash (SIBLINGS
+    //     of sdk-core) go with the old sdk-core: left behind, a same-version
+    //     re-upload of a different build would report fullLauncher=true for stock
+    //     firmware, and Revert would restore the PREVIOUS build's blobs. They are
+    //     moved aside, not deleted, so a failed final rename can put them back.
+    //     Other siblings (toolchain) stay.
+    const versionDir = winPath.join(persistSdkRoot, "SDKs", version);
+    const createdVersionDir = !(await exists(versionDir));
+    await mkdir(versionDir, { recursive: true });
+    const aside = winPath.join(workDir, "previous");
+    await mkdir(aside, { recursive: true });
+    const moved: string[] = [];
+    try {
+      for (const name of ["sdk-core", FULL_LAUNCHER_MARKER, STOCK_FW_STASH]) {
+        if (!(await exists(winPath.join(versionDir, name)))) continue;
+        await renameRetry(winPath.join(versionDir, name), winPath.join(aside, name));
+        moved.push(name);
+      }
+      await renameRetry(staged, target);
+    } catch (e) {
+      for (const name of moved.reverse()) {
+        await renameRetry(winPath.join(aside, name), winPath.join(versionDir, name)).catch(() => {});
+      }
+      if (createdVersionDir) await rm(versionDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+      throw e;
+    }
 
     // Drop any QEMU snapshot bundles for this version: they may hold a restore
     // image of DIFFERENT firmware bytes under the same key, and an instant-launch
     // restore would boot the old firmware. Best-effort.
     await invalidateVersionSnapshots(realProvisionFs(), persistSdkRoot, version).catch(() => {});
     return version;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOSPC") throw await diskFullError(persistSdkRoot, "install the SDK");
+    throw e;
   } finally {
-    await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    // The extract, the staged copy (on failure) and the previous sdk-core.
+    await rm(workDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  }
+}
+
+/** Last non-blank line of interpreter output (a traceback's actual error). */
+function lastMeaningfulLine(out: string): string {
+  return out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() ?? "unknown error";
+}
+
+/** The free-space message ensureFreeSpace gives, for a disk that filled mid-way. */
+async function diskFullError(dir: string, action: string): Promise<Error> {
+  const free = await freeBytes(dir);
+  return new Error(
+    free !== null
+      ? freeSpaceMessage(free, SDK_INSTALL_MIN_FREE_BYTES, action)
+      : `Not enough free disk space to ${action}. Free some space and try again.`,
+  );
+}
+
+/** rename, retried briefly: on Windows a just-written tree can be held for a
+ * moment (indexer, antivirus) and the move fails with EPERM/EBUSY. */
+async function renameRetry(from: string, to: string): Promise<void> {
+  for (let i = 0; ; i++) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (i >= 4 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) throw e;
+      await new Promise((r) => setTimeout(r, 100 * (i + 1)));
+    }
   }
 }
 
