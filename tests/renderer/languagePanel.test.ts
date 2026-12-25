@@ -96,6 +96,7 @@ function makeApi(over: Partial<LangApiLike> = {}): LangApiLike {
     active: vi.fn().mockResolvedValue(null),
     getSelection: vi.fn().mockResolvedValue(null),
     setSelection: vi.fn().mockResolvedValue(undefined),
+    resetEnglish: vi.fn().mockResolvedValue({ language: "ca_ES" }),
     ...over,
   };
 }
@@ -209,14 +210,27 @@ describe("LanguagePanel (mounted)", () => {
     expect(api.install).toHaveBeenCalledWith("basalt", { source: "catalog", entry: ENTRIES[2] });
   });
 
-  it("Reset to English clears the selection when no en_US entry exists", async () => {
+  it("Reset to English with no en_US entry calls resetEnglish and reports success", async () => {
     const api = makeApi({ catalog: vi.fn().mockResolvedValue({ entries: [] }) });
     const panel = mount(() => "emery", api);
     await panel.refresh();
     ($(panel.el, "button.lang-reset") as HTMLButtonElement).click();
     await panel.whenIdle();
-    expect(api.setSelection).toHaveBeenCalledWith("emery", null);
+    expect(api.resetEnglish).toHaveBeenCalledWith("emery");
     expect(api.install).not.toHaveBeenCalled();
+    expect(panel.el.querySelector(".lang-status")!.textContent).toBe("Reset to English.");
+  });
+
+  it("Reset to English shows the error when resetEnglish fails", async () => {
+    const api = makeApi({
+      catalog: vi.fn().mockResolvedValue({ entries: [] }),
+      resetEnglish: vi.fn().mockResolvedValue({ error: "no bridge" }),
+    });
+    const panel = mount(() => "emery", api);
+    await panel.refresh();
+    ($(panel.el, "button.lang-reset") as HTMLButtonElement).click();
+    await panel.whenIdle();
+    expect(panel.el.querySelector(".lang-error")!.textContent).toContain("no bridge");
   });
 
   // ── reactivity wiring (window events) ─────────────────────────────────────

@@ -204,6 +204,8 @@ export interface LanguageController {
   setSelection(board: string, sel: Selection | null): Promise<void>;
   reassertOnLive(board: string): Promise<void>;
   queryActive(board: string): Promise<{ language: string; languageVersion: number } | null>;
+  /** Switch the watch to built-in English (no pack), then clear the saved selection. */
+  resetToEnglish(board: string): Promise<{ language: string }>;
   /** The Core Devices manifest (24 h cache; stale cache when offline; throws when neither). */
   coreManifest(): Promise<CatalogEntry[]>;
   /** Core packs Studio installed, with the manifest version each came from. */
@@ -647,14 +649,15 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     return spawn(deps.pythonExe, [deps.langHelperPath, ...args], undefined, HELPER_TIMEOUT_MS);
   }
 
-  /** One install attempt. Returns the language on success, or a classified error. */
-  async function attemptInstall(
+  /** One helper attempt (`install <pbl>` / `english`). Returns the language on
+   * success, or a classified error. */
+  async function attemptHelper(
     port: number,
-    pblPath: string,
+    command: string[],
   ): Promise<{ ok: true; language: string } | { ok: false; retry: boolean; error: Error }> {
     let r: RunResult;
     try {
-      r = await runHelper(["--port", String(port), "install", pblPath]);
+      r = await runHelper(["--port", String(port), ...command]);
     } catch (e) {
       // spawn itself failed — treat as a connection-class (retryable) fault.
       return { ok: false, retry: true, error: e instanceof Error ? e : new Error(String(e)) };
@@ -676,27 +679,43 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     };
   }
 
-  async function installPack(board: string, pack: PackRef): Promise<{ language: string }> {
-    const pblPath = await resolveLocalPack(board, pack); // download once (before retries)
+  /** Run a helper command with the shared retry policy (connection-class faults
+   * retry up to INSTALL_MAX_ATTEMPTS; NACK / other faults are terminal). */
+  async function runWithRetry(command: string[]): Promise<{ language: string }> {
     let lastErr: Error = new Error("Language install failed.");
     for (let attempt = 0; attempt < INSTALL_MAX_ATTEMPTS; attempt++) {
       const port = deps.readPort();
       if (port == null) {
         lastErr = new Error("The emulator isn't running yet."); // connection-class → retry
       } else {
-        const res = await attemptInstall(port, pblPath);
-        if (res.ok) {
-          if (pack.source === "catalog" && pack.entry.source === "core" && pack.entry.version > 0) {
-            await recordCoreInstalled(board, pack.entry.isoLocal, pack.entry.version).catch(() => {});
-          }
-          return { language: res.language };
-        }
+        const res = await attemptHelper(port, command);
+        if (res.ok) return { language: res.language };
         lastErr = res.error;
         if (!res.retry) throw res.error; // NACK / other terminal fault
       }
       if (attempt < INSTALL_MAX_ATTEMPTS - 1) await sleep(INSTALL_RETRY_MS);
     }
     throw lastErr;
+  }
+
+  async function installPack(board: string, pack: PackRef): Promise<{ language: string }> {
+    const pblPath = await resolveLocalPack(board, pack); // download once (before retries)
+    const res = await runWithRetry(["install", pblPath]);
+    if (pack.source === "catalog" && pack.entry.source === "core" && pack.entry.version > 0) {
+      await recordCoreInstalled(board, pack.entry.isoLocal, pack.entry.version).catch(() => {});
+    }
+    return res;
+  }
+
+  /** Switch the watch back to its built-in English (Core boards have no en_US pack:
+   * the helper writes the firmware's `langEnglish` setting). On success the saved
+   * selection is cleared so nothing re-installs a pack on the next boot; on failure
+   * the error propagates and the selection is kept. The pref persists in the
+   * watch's settings file, so no boot-time action is needed. */
+  async function resetToEnglish(board: string): Promise<{ language: string }> {
+    const res = await runWithRetry(["english"]);
+    await setSelection(board, null);
+    return res;
   }
 
   // -- selection persistence -------------------------------------------------
@@ -785,6 +804,7 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     setSelection,
     reassertOnLive,
     queryActive,
+    resetToEnglish,
     coreManifest,
     installedCorePacks,
   };

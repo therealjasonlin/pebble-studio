@@ -403,6 +403,10 @@ to the WATCH; it passes through the pypkjs websocket bridge transparently (it is
 NOT an app-install bundle). The active language is read from the WatchVersion
 handshake (WatchVersionResponse.language / .language_version).
 
+"english" flips the watch back to its built-in English: the firmware keeps a shell
+pref "langEnglish" in the Settings BlobDB (0x0C); a phone-originated Insert of 0x01
+makes the OS drop the installed pack immediately. (English has no .pbl to install.)
+
 Prints EXACTLY ONE JSON line to stdout:
   {"ok": true, "language": "fr_FR", "languageVersion": 38}
   {"ok": false, "error": "<message>", "kind": "<nack|connect|timeout|other>"}
@@ -454,6 +458,29 @@ def _read_language(pebble, timeout):
     return lang, int(resp.language_version)
 
 
+_SETTINGS_DB = 0x0C
+_LANG_ENGLISH_KEY = b"langEnglish"
+
+
+def _english_packet(token):
+    # BlobDB Insert of settings key "langEnglish" = 1 (bool). BlobDatabaseID has no
+    # Settings member, but the field serialises with a plain struct.pack, so the
+    # raw int 0x0C goes through. The Union fills in the command byte (0x01).
+    from libpebble2.protocol.blobdb import BlobCommand, InsertCommand
+    return BlobCommand(token=token, database=_SETTINGS_DB,
+                       content=InsertCommand(key=_LANG_ENGLISH_KEY, value=bytes([1])))
+
+
+def _set_english(pebble, timeout):
+    # Send the insert and wait for the BlobResponse; raise unless it succeeded.
+    import random
+    from libpebble2.protocol.blobdb import BlobResponse, BlobStatus
+    token = random.randrange(1, 65535)
+    resp = pebble.send_and_read(_english_packet(token), BlobResponse, timeout=timeout)
+    if resp.response != BlobStatus.Success:
+        raise RuntimeError("watch refused the English reset (%s)" % getattr(resp.response, "name", resp.response))
+
+
 def _connect(port):
     from libpebble2.communication import PebbleConnection
     from libpebble2.communication.transports.websocket import WebsocketTransport
@@ -486,6 +513,15 @@ def _do(args, result):
             except Exception:
                 lang, ver = "unknown", None
             result["obj"] = {"ok": True, "language": lang, "languageVersion": ver}
+        elif args.command == "english":
+            _set_english(pebble, _REQUERY_TIMEOUT)
+            # Same refresh as install: a failed re-query still means the reset
+            # itself was acknowledged, so report "unknown" rather than an error.
+            try:
+                lang, ver = _read_language(pebble, _REQUERY_TIMEOUT)
+            except Exception:
+                lang, ver = "unknown", None
+            result["obj"] = {"ok": True, "language": lang, "languageVersion": ver}
         else:  # query
             info = pebble.watch_info  # cached from the run_async handshake
             lang = (info.language or "").split(chr(0))[0]
@@ -503,6 +539,7 @@ def main():
     p.add_argument("--port", type=int, required=True)
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("query", add_help=False)
+    sub.add_parser("english", add_help=False)
     ip = sub.add_parser("install", add_help=False)
     ip.add_argument("pbl")
     try:
@@ -531,7 +568,8 @@ def main():
     sys.exit(0 if obj.get("ok") else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()
 `;
 
 /**

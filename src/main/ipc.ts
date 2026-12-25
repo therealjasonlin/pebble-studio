@@ -1527,6 +1527,10 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     assertMainSender(e);
     return langHandlers.install(board, ref);
   });
+  ipcMain.handle("lang:resetEnglish", async (e, board: string) => {
+    assertMainSender(e);
+    return langHandlers.resetEnglish(board);
+  });
   ipcMain.handle("lang:sideload", async (e) => {
     assertMainSender(e);
     return langHandlers.sideload();

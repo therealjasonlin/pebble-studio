@@ -145,6 +145,8 @@ const studio = {
       ipcRenderer.invoke("lang:catalog", board),
     install: (board: string, ref: PackRef): Promise<LangInstallResult> =>
       ipcRenderer.invoke("lang:install", board, ref),
+    resetEnglish: (board: string): Promise<LangInstallResult> =>
+      ipcRenderer.invoke("lang:resetEnglish", board),
     sideload: (): Promise<LangSideloadResult> => ipcRenderer.invoke("lang:sideload"),
     active: (board: string): Promise<LangActiveResult> =>
       ipcRenderer.invoke("lang:active", board),

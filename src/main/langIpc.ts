@@ -67,6 +67,7 @@ export interface LangHandlers {
   active(board: string): Promise<LangActiveResult>;
   getSelection(board: string): Promise<Selection | null>;
   setSelection(board: string, sel: Selection | null): Promise<void>;
+  resetEnglish(board: string): Promise<LangInstallResult>;
 }
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -109,6 +110,17 @@ export function makeLangHandlers(deps: LangIpcDeps): LangHandlers {
       const c = await deps.getController();
       if (!c || !isPlatformId(board)) return null;
       return c.queryActive(board);
+    },
+
+    async resetEnglish(board) {
+      const c = await deps.getController();
+      if (!c) return { error: LANG_NOT_SUPPORTED };
+      if (!isPlatformId(board)) return { error: INVALID_BOARD };
+      try {
+        return await c.resetToEnglish(board);
+      } catch (e) {
+        return { error: errMsg(e) };
+      }
     },
 
     async getSelection(board) {

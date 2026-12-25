@@ -424,6 +424,54 @@ describe("reassertOnLive", () => {
 });
 
 // ---------------------------------------------------------------------------
+// resetToEnglish (Core boards have no en_US pack; the helper flips langEnglish)
+// ---------------------------------------------------------------------------
+describe("resetToEnglish", () => {
+  const okLine = JSON.stringify({ ok: true, language: "ca_ES", languageVersion: 1 });
+
+  it("runs the helper 'english' command and clears the saved selection", async () => {
+    const spawn = vi.fn(async (): Promise<RunResult> => ({ code: 0, stdout: okLine, stderr: "" }));
+    const { ctl } = make({ spawn: spawn as unknown as LanguageControllerDeps["spawn"] });
+    await ctl.setSelection("emery", { source: "catalog", isoLocal: "ca_ES", url: "https://github.com/x.pbl" });
+    const r = await ctl.resetToEnglish("emery");
+    expect(r).toEqual({ language: "ca_ES" });
+    const args = (spawn.mock.calls[0] as unknown as [string, string[]])[1];
+    expect(args.slice(1)).toEqual(["--port", "6001", "english"]);
+    expect(await ctl.selection("emery")).toBeNull();
+  });
+
+  it("retries connection-class failures like install", async () => {
+    const conn = { code: 1, stdout: JSON.stringify({ ok: false, error: "refused", kind: "connect" }), stderr: "" };
+    const spawn = vi.fn()
+      .mockResolvedValueOnce(conn)
+      .mockResolvedValueOnce({ code: 0, stdout: okLine, stderr: "" });
+    const { ctl } = make({ spawn: spawn as unknown as LanguageControllerDeps["spawn"] });
+    await ctl.resetToEnglish("emery");
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("surfaces a helper failure and keeps the selection", async () => {
+    const spawn = vi.fn(async (): Promise<RunResult> => ({
+      code: 1, stdout: JSON.stringify({ ok: false, error: "watch refused the English reset (InvalidDatabaseID)", kind: "other" }), stderr: "" }));
+    const { ctl } = make({ spawn: spawn as unknown as LanguageControllerDeps["spawn"] });
+    const sel = { source: "catalog" as const, isoLocal: "ca_ES", url: "https://github.com/x.pbl" };
+    await ctl.setSelection("emery", sel);
+    await expect(ctl.resetToEnglish("emery")).rejects.toThrow("watch refused the English reset");
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(await ctl.selection("emery")).toEqual(sel);
+  });
+
+  it("a null selection re-asserts nothing on boot (the watch's own langEnglish persists)", async () => {
+    const spawn = vi.fn(async (): Promise<RunResult> => ({ code: 0, stdout: okLine, stderr: "" }));
+    const { ctl } = make({ spawn: spawn as unknown as LanguageControllerDeps["spawn"] });
+    await ctl.resetToEnglish("emery");
+    spawn.mockClear();
+    await ctl.reassertOnLive("emery");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // queryActive
 // ---------------------------------------------------------------------------
 describe("queryActive", () => {

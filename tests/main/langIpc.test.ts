@@ -27,6 +27,7 @@ function stubController(over: Partial<LanguageController> = {}): LanguageControl
     setSelection: vi.fn(async () => {}),
     reassertOnLive: vi.fn(async () => {}),
     queryActive: vi.fn(async () => null),
+    resetToEnglish: vi.fn(async () => ({ language: "en_US" })),
     ...over,
   };
 }
@@ -204,5 +205,16 @@ describe("kickLangReassert", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(log).toHaveBeenCalled();
+  });
+});
+
+describe("lang resetEnglish handler", () => {
+  it("delegates to the controller, maps errors, gates non-native", async () => {
+    const c = stubController();
+    expect(await makeLangHandlers(makeDeps(c)).resetEnglish("emery")).toEqual({ language: "en_US" });
+    expect(c.resetToEnglish).toHaveBeenCalledWith("emery");
+    const bad = stubController({ resetToEnglish: vi.fn(async () => { throw new Error("boom"); }) });
+    expect(await makeLangHandlers(makeDeps(bad)).resetEnglish("emery")).toEqual({ error: "boom" });
+    expect(await makeLangHandlers(makeDeps(null)).resetEnglish("emery")).toEqual({ error: LANG_NOT_SUPPORTED });
   });
 });

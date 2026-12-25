@@ -45,6 +45,8 @@ export interface LangApiLike {
   active(board: string): Promise<LangActiveResult>;
   getSelection(board: string): Promise<Selection | null>;
   setSelection(board: string, sel: Selection | null): Promise<void>;
+  /** Back to the firmware's built-in English (boards with no en_US pack). */
+  resetEnglish(board: string): Promise<LangInstallResult>;
 }
 
 // ── Pure helpers (unit-tested directly) ─────────────────────────────────────
@@ -435,10 +437,13 @@ export class LanguagePanel {
     this.run(async () => {
       const en = this.entries.find((e) => e.isoLocal === "en_US");
       if (en) { await this.installEntry(board, en); return; }
-      // No en_US pack (sideload-only / unavailable catalog): clear the persisted
-      // selection so a non-English pack stops re-asserting on future boots.
-      await this.api().setSelection(board, null);
-      this.setStatus("Reset to English (cleared the saved language).");
+      // No en_US pack (Core Devices boards, sideload-only, unavailable catalog):
+      // English is built into the firmware, so ask the watch to switch to it. The
+      // controller also clears the saved selection so nothing re-asserts on boot.
+      this.setStatus("Resetting…");
+      const res = await this.api().resetEnglish(board);
+      if ("error" in res) { this.setError(res.error); this.setStatus(""); return; }
+      this.setStatus("Reset to English.");
       await this.refreshActive(board);
     });
   }
