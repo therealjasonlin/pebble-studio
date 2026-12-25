@@ -14,6 +14,13 @@ export const CHANGELOG: ChangelogEntry[] = [
   // The 2.x line is the native-Windows track (no WSL); the 1.x line is the
   // WSL-connected track. 2.0.1 is the first native release. 3.0.0 is the first
   // public open-source release. (3.0.6 was never released.)
+  { version: "3.3.0", date: "2026-12-24", changes: [
+    "Bundles Pebble SDK 4.44.",
+    "Updates the emulator tools to pebble-tool 5.5.1 and pypkjs 3.1.",
+    "Full-featured mode runs apps built with the latest SDK, on PebbleOS 4.48.3 for Time 2, Round 2 and Pebble 2 Duo.",
+    "Settings lists every Pebble SDK to download, switch to and remove.",
+    "Install from file replaces Upload archive.",
+  ] },
   { version: "3.2.0", date: "2026-12-24", changes: [
     "New look: one design system across the app, in light and dark",
     "The Pebble Studio logo replaces the letter mark; new app icon",

@@ -33,8 +33,19 @@ import { join } from "node:path";
  * watch to confirm. Every failure mode prints `ERR ...`; the renderer falls back
  * to the existing VNC-canvas + backlight screenshot, so a failure here is benign.
  */
-export const INPUT_HELPER_PY = `import sys, time, threading, json, uuid
+/**
+ * Python line computing `off`: the host's CURRENT real UTC offset in minutes.
+ * sitecustomize fakes time.time()/localtime(), so localtime(<faked ts>) would
+ * pick the faked DATE's DST regime (a July custom date in a December session
+ * adds the PDT hour). Studio bakes the custom target with the offset at the
+ * current instant (timeController.fakeTargetUnix), so the push must carry that
+ * same offset; the C datetime clock is not faked.
+ */
+export const CLOCK_OFFSET_PY = "off = int(datetime.datetime.now().astimezone().utcoffset().total_seconds()) // 60";
+
+export const INPUT_HELPER_PY = `import sys, time, threading, json, uuid, datetime
 from libpebble2.communication.transports.websocket import WebsocketTransport, MessageTargetPhone
+from libpebble2.protocol.system import TimeMessage, SetUTC
 from libpebble2.communication.transports.websocket.protocol import WebSocketRelayQemu, WebSocketTimelinePin, InsertPin, DeletePin
 from libpebble2.communication.transports.qemu.protocol import QemuPacket, QemuButton, QemuTap
 
@@ -334,6 +345,13 @@ def main():
             elif cmd == 'unpin':
                 send_unpin(parts[1])
                 _emit('OK unpin')
+            elif cmd == 'clock':
+                # Fire-and-forget (no ack): SetUTC of time.time(), which
+                # sitecustomize fakes to the custom clock (see CLOCK_SYNC_HELPER_PY).
+                ts = time.time()
+                ${CLOCK_OFFSET_PY}
+                # The raw transport relays bytes to the watch (PebbleConnection would serialise for us).
+                transport.send_packet(TimeMessage(message=SetUTC(unix_time=int(ts), utc_offset=off, tz_name='UTC%+d' % int(off / 60))).serialise_packet())
             elif cmd == 'logs':
                 # Fire-and-forget (no ack): start streaming app logs as
                 # 'LOG ...' lines. Idempotent — repeat sends are no-ops.
@@ -516,11 +534,50 @@ def main():
 main()
 `;
 
+/**
+ * One-shot clock re-sync helper (pb-sync-clock.py): connects to the running
+ * emulator's pypkjs websocket (port read from the state file at argv[1]) and
+ * sends ONE SetUTC(time.time(), host utc offset) — exactly the packet
+ * pebble-tool's set_host_time() sends.
+ *
+ * WHY: pebble-tool <= 5.0.x re-sent that packet from post_connect on EVERY
+ * `pebble` command, and Studio relied on it: a live custom/system time change
+ * writes the qemu fake-clock control file, then `emu-time-format` connected and
+ * post_connect pushed SetUTC with the bundled python's sitecustomize-faked
+ * time.time() — that push is what moved the running watch onto the new time.
+ * pebble-tool 5.5.1 sends it only when the command spawned the emulator (so
+ * `pebble emu-set-time` sticks), so a live change never reached the watch. This
+ * helper restores that one push explicitly. It inherits PEBBLE_FAKETIME_FILE
+ * from the app's env, so time.time() is the fake clock in custom mode and real
+ * time in system mode. A watchdog hard-exits so a dead bridge can't hang it.
+ * argv[1] is the pypkjs port of the board that is running — the driver resolves
+ * it (readPypkjsPort with the platform), so a stale state-file entry can't win.
+ */
+export const CLOCK_SYNC_HELPER_PY = `import sys, os, time, threading, datetime
+threading.Timer(6.0, lambda: os._exit(2)).start()
+from libpebble2.communication import PebbleConnection
+from libpebble2.communication.transports.websocket import WebsocketTransport
+from libpebble2.protocol.system import TimeMessage, SetUTC
+port = int(sys.argv[1])
+c = PebbleConnection(WebsocketTransport('ws://localhost:%d/' % port))
+c.connect()
+c.run_async()
+ts = time.time()
+${CLOCK_OFFSET_PY}
+c.send_packet(TimeMessage(message=SetUTC(unix_time=int(ts), utc_offset=off, tz_name='UTC%+d' % int(off / 60))))
+time.sleep(0.4)
+print('clock-sync: unix=%d offset=%d' % (int(ts), off))
+sys.stdout.flush()
+os._exit(0)
+`;
+
 export interface DeployedHelpers {
   /** Absolute path to the deployed persistent input helper. */
   inputHelperPath: string;
   /** Absolute path to the deployed one-shot language-pack helper. */
   langHelperPath: string;
+  /** Absolute path to the deployed one-shot clock re-sync helper. */
+  clockSyncHelperPath: string;
 }
 
 /**
@@ -534,5 +591,7 @@ export function deployWinHelpers(dir: string): DeployedHelpers {
   writeFileSync(inputHelperPath, INPUT_HELPER_PY, "utf8");
   const langHelperPath = join(dir, "pb-lang-helper.py");
   writeFileSync(langHelperPath, LANG_HELPER_PY, "utf8");
-  return { inputHelperPath, langHelperPath };
+  const clockSyncHelperPath = join(dir, "pb-sync-clock.py");
+  writeFileSync(clockSyncHelperPath, CLOCK_SYNC_HELPER_PY, "utf8");
+  return { inputHelperPath, langHelperPath, clockSyncHelperPath };
 }

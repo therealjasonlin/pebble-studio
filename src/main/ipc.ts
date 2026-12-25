@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { AppLogStream } from "./backend/appLogStream.js";
 import { createDriver } from "./backend/createDriver.js";
 import type { AppLogHandle, BackendDriver } from "./backend/BackendDriver.js";
-import { makeNativeShell, makeWslShell, type BootToken } from "./backend/bootEmulator.js";
+import { BootAborted, makeNativeShell, makeWslShell, type BootToken } from "./backend/bootEmulator.js";
 import { WarmStandby } from "./backend/warmStandby.js";
 import type { VncEndpoint } from "./backend/BackendDriver.js";
 import type { DriverKind } from "./backend/driverFactory.js";
@@ -23,8 +23,12 @@ import { defaultCtx, pebblePyExe } from "./backend/winRuntime.js";
 import { deployWinHelpers } from "./backend/winHelpers.js";
 import { makeLanguageController, type LanguageController, type PackRef, type Selection } from "./backend/languageController.js";
 import { makeLangHandlers, kickLangReassert } from "./langIpc.js";
-import { ensureWinSdkProvisioned } from "./backend/winSdkProvision.js";
-import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherToActiveSdk, revertFullLauncherOnActiveSdk } from "./backend/sdkController.js";
+import { ensureWinSdkProvisioned, pickSdkVersion, realProvisionFs, readActiveSdkOverride } from "./backend/winSdkProvision.js";
+import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherToActiveSdk, revertFullLauncherOnActiveSdk, importSdkCore, listLocalSdks, useSdk, removeSdk, reapplyOverlayIfStale, restorePendingSdks } from "./backend/sdkController.js";
+import { mergeSdkRows, parseSdkIndex, classifyRemoteRow, BUNDLED_PEBBLE_TOOL_VERSION, type SdkListResult, type SdkRow } from "./backend/sdkCatalog.js";
+import { downloadSdk, cancelInFlightDownload, isDownloadInFlight, sweepDownloadTmp } from "./backend/sdkDownload.js";
+import { electronHttpGet } from "./backend/sdkHttp.js";
+import { pebbleDataDir, sdkBundleRoot } from "./backend/winRuntime.js";
 import { readSimEnv, writeSimEnv } from "./backend/simEnv.js";
 import { clearWeatherCacheArgv, refreshWeatherAfterSimChange } from "./backend/weatherCacheRefresh.js";
 import { spawnRunner } from "./backend/spawnRunner.js";
@@ -71,6 +75,18 @@ let currentBootToken: BootToken | null = null;
  * a fresh stack AFTER the teardown sweep and leak it. Cleared when it settles.
  */
 let currentBootPromise: Promise<unknown> | null = null;
+
+/** The `emu:start` call still in flight (waiting or booting). A second one is
+ * refused while it runs, so two boots never race for the VNC / pypkjs ports. */
+let currentStartPromise: Promise<unknown> | null = null;
+
+/** An SDK swap in flight (use / install / reset / Full-featured apply or revert).
+ * `emu:start` waits for it, so a boot never runs against a half-switched SDK. */
+let sdkChangePromise: Promise<unknown> | null = null;
+
+/** Bumped by every teardown. An `emu:start` that waited out an SDK change bails
+ * when a stop / force-close landed meanwhile, instead of booting an orphan. */
+let teardownGen = 0;
 
 /**
  * Latched by the app-quit teardown. `emu:start` refuses to boot once set: a quit
@@ -311,6 +327,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
    */
   const teardownEmulator = async (opts?: { quit?: boolean }): Promise<void> => {
     if (opts?.quit) quitting = true;
+    teardownGen++;
     emuLive = false;
     stopAppLog();
     backlight.stop();
@@ -563,6 +580,21 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     if (process.platform === "win32" && kind === "windows-native") {
       try {
         const ctx = await defaultCtx();
+        // First, put back any previous SDK copy an import moved aside and never
+        // finished swapping (a quit mid-swap, or a failed put-back), before
+        // anything reads SDKs and before the download-tmp sweep.
+        await restorePendingSdks(path.win32.join(pebbleDataDir(ctx), "pebble-sdk")).catch(() => {});
+        // An upgrading user's active override may carry an older full-launcher
+        // overlay; provisioning skips the firmware refresh under an override, so
+        // refresh it here, before provisioning or any pre-boot.
+        try {
+          const activeVer = await readActiveSdkOverride(realProvisionFs(), path.win32.join(pebbleDataDir(ctx), "pebble-sdk"));
+          if (activeVer && (await reapplyOverlayIfStale(ctx, activeVer, (m) => console.log(`[sdk] ${m}`)))) {
+            console.log(`[sdk] re-applied the full-launcher overlay to active SDK ${activeVer}`);
+          }
+        } catch (err) {
+          console.warn(`[sdk] overlay re-apply skipped: ${String(err)}`);
+        }
         const res = await ensureWinSdkProvisioned(ctx, {
           onProgress: (msg) => {
             console.log(`[provision] ${msg}`);
@@ -570,6 +602,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           },
         });
         console.log(`[provision] SDK ${res.version} ready at ${res.sdkCoreDir}`);
+        // Leftovers of a download that was cut off by a crash/quit.
+        await sweepDownloadTmp(path.join(pebbleDataDir(ctx), "pebble-sdk", ".download-tmp")).catch(() => {});
       } catch (e) {
         console.error(`[provision] FAILED: ${String(e)}`);
         // Surface to the renderer so the failure isn't silent; boot would fail
@@ -684,6 +718,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // Cold boot. Fresh token per boot, stored as current so abort/stop can cancel it.
     if (quitting) throw new Error("Pebble Studio is shutting down.");
     const token: BootToken = { cancelled: false };
+    // Never leave an older boot's token live behind a new one.
+    if (currentBootToken && currentBootToken !== token) currentBootToken.cancelled = true;
     currentBootToken = token;
     // Forward each boot step to the renderer (diagnostic boot notes, Task J).
     const onStep = (msg: string): void => { e.sender.send("emu:boot-progress", msg); };
@@ -698,13 +734,27 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     return ep;
   };
   ipcMain.handle("emu:start", (e, id: PlatformId) => {
-    // Track the boot so teardownEmulator can await its full unwind (leak guard).
-    const p = startEmu(e, id);
-    currentBootPromise = p;
-    // Swallow here only for the tracker's sake; the returned `p` still carries
-    // the rejection to the renderer unchanged.
-    void p.catch(() => {}).finally(() => { if (currentBootPromise === p) currentBootPromise = null; });
-    return p;
+    // One boot at a time: a second start would race the first for the ports.
+    if (currentStartPromise) return Promise.reject(new Error("A boot is already in progress."));
+    const gen = teardownGen;
+    const run = async (): Promise<VncEndpoint> => {
+      // Wait out an SDK swap; NOT tracked as currentBootPromise meanwhile, since
+      // the swap's own teardown awaits that (it would deadlock).
+      if (sdkChangePromise) {
+        await sdkChangePromise.catch(() => {});
+        if (gen !== teardownGen) throw new BootAborted("boot superseded by a stop");
+      }
+      // Track the boot so teardownEmulator can await its full unwind (leak guard).
+      const p = startEmu(e, id);
+      currentBootPromise = p;
+      void p.catch(() => {}).finally(() => { if (currentBootPromise === p) currentBootPromise = null; });
+      return p;
+    };
+    // Cleared before the caller sees the result, so a start issued right after
+    // this one settles is never refused. `s` still carries any rejection.
+    const s: Promise<VncEndpoint> = run().finally(() => { if (currentStartPromise === s) currentStartPromise = null; });
+    currentStartPromise = s;
+    return s;
   });
   ipcMain.handle("emu:abort", async () => {
     // Cancel any in-flight boot so its wait loops bail promptly. No-op (no throw)
@@ -1005,6 +1055,13 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   // Report / replace / reset the SDK pebble-tool resolves via SDKs\current. An
   // uploaded SDK is "Replace & persist": it survives relaunches via the
   // .active-sdk override marker until the user uploads another or resets.
+  /** Run an SDK swap as the tracked `sdkChangePromise` (emu:start waits for it). */
+  const asSdkChange = <T>(fn: () => Promise<T>): Promise<T> => {
+    const p = fn();
+    sdkChangePromise = p;
+    void p.catch(() => {}).finally(() => { if (sdkChangePromise === p) sdkChangePromise = null; });
+    return p;
+  };
   const sdkProgress = (msg: string): void => {
     console.log(`[sdk] ${msg}`);
     getMainWindow()?.webContents.send("emu:boot-progress", msg);
@@ -1014,6 +1071,9 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   ipcMain.handle("sdk:install", async (e, mode?: "file" | "folder") => {
     assertMainSender(e);
+    // One import into the SDK store at a time: a running download imports too.
+    // Refuse with the reason the renderer also shows, before the picker opens.
+    if (isDownloadInFlight()) throw new Error("Install from file is available once the download finishes.");
     // Windows' openFile dialog can't select a directory, so a folder SDK needs a
     // separate openDirectory picker. installCustomSdk handles either path shape;
     // the renderer chooses via `mode` (default "file", the archive picker).
@@ -1034,18 +1094,112 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // in-flight boot first — the `emuLive` gate alone misses a boot still in
     // progress (emuLive flips true only once it completes), which the swap would
     // otherwise race — then tear down so nothing is left straddling the old SDK.
-    if (currentBootToken) currentBootToken.cancelled = true;
-    await teardownEmulator();
-    return installCustomSdk(await defaultCtx(), result.filePaths[0], { run: spawnRunner, onProgress: sdkProgress });
+    return asSdkChange(async () => {
+      if (currentBootToken) currentBootToken.cancelled = true;
+      await teardownEmulator();
+      return installCustomSdk(await defaultCtx(), result.filePaths[0], { run: spawnRunner, onProgress: sdkProgress });
+    });
   });
   ipcMain.handle("sdk:reset", async (e) => {
     assertMainSender(e);
     // Mirror sdk:install: an in-flight boot or warm-standby pre-boot may still
     // be running against the SDK we're about to drop — `emuLive` alone missed both.
-    if (currentBootToken) currentBootToken.cancelled = true;
-    await teardownEmulator();
-    return resetToBundledSdk(await defaultCtx(), { onProgress: sdkProgress });
+    return asSdkChange(async () => {
+      if (currentBootToken) currentBootToken.cancelled = true;
+      await teardownEmulator();
+      return resetToBundledSdk(await defaultCtx(), { onProgress: sdkProgress });
+    });
   });
+  // ── SDK picker (list / download / use / remove) ──────────────────────────
+  const SDK_INDEX_URL = "https://sdk.repebble.com/v1/files/sdk-core?channel=";
+  const sdkIndexUrl = (): string =>
+    (!app.isPackaged && process.env.PEBBLE_STUDIO_SDK_INDEX_URL) || SDK_INDEX_URL;
+  const buildSdkList = async (): Promise<SdkListResult> => {
+    const ctx = await defaultCtx();
+    const info = await currentSdkInfo(ctx);
+    const local = await listLocalSdks(ctx);
+    const localSet = new Set(local.map((l) => l.version));
+    const bundled = pickSdkVersion(await realProvisionFs().list(path.win32.join(sdkBundleRoot(ctx), "SDKs"))) ?? "";
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 6000); // one budget for index + details
+    let remote: string[] | null = null;
+    const classified = new Map<string, SdkRow>();
+    const readJson = async (url: string, max: number): Promise<unknown> => {
+      const res = await electronHttpGet(url, ac.signal);
+      if (res.status !== 200) throw new Error(`${url} -> ${res.status}`);
+      const parts: Buffer[] = [];
+      let n = 0;
+      for await (const c of res.body) {
+        n += c.byteLength;
+        if (n > max) throw new Error("response too large");
+        parts.push(Buffer.from(c));
+      }
+      return JSON.parse(Buffer.concat(parts).toString("utf8"));
+    };
+    try {
+      remote = parseSdkIndex(await readJson(sdkIndexUrl(), 1024 * 1024));
+    } catch (err) {
+      console.warn(`[sdk] index fetch failed: ${String(err)}`);
+    }
+    if (remote) {
+      const queue = remote.filter((v) => !localSet.has(v));
+      const detailBase = sdkIndexUrl().replace(/\?.*$/, "");
+      const worker = async (): Promise<void> => {
+        for (let v = queue.shift(); v !== undefined; v = queue.shift()) {
+          let detail: unknown | null = null;
+          try { detail = await readJson(`${detailBase}/${v}?channel=`, 1024 * 1024); } catch { detail = null; }
+          classified.set(v, classifyRemoteRow(v, detail, BUNDLED_PEBBLE_TOOL_VERSION));
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
+    }
+    clearTimeout(timer);
+    const rows = mergeSdkRows({ remote, local, bundled, active: info.version }).map((r) =>
+      r.state === "remote" ? (classified.get(r.version) ?? r) : r);
+    return { rows, offline: remote === null };
+  };
+  ipcMain.handle("sdk:list", async (e) => {
+    assertMainSender(e);
+    return buildSdkList();
+  });
+  ipcMain.handle("sdk:download", async (e, version: string) => {
+    assertMainSender(e);
+    if (isDownloadInFlight()) throw new Error("Already downloading an SDK.");
+    const ctx = await defaultCtx();
+    const { promise } = downloadSdk(String(version), {
+      get: electronHttpGet,
+      import: (p, v) => importSdkCore(ctx, p, { run: spawnRunner, onProgress: sdkProgress }, v),
+      tmpRoot: path.win32.join(pebbleDataDir(ctx), "pebble-sdk", ".download-tmp"),
+      onProgress: (p) => getMainWindow()?.webContents.send("sdk:download-progress", p),
+    });
+    await promise;
+    return buildSdkList();
+  });
+  ipcMain.handle("sdk:cancelDownload", async (e) => {
+    assertMainSender(e);
+    cancelInFlightDownload();
+  });
+  ipcMain.handle("sdk:use", async (e, version: string) => {
+    assertMainSender(e);
+    // Same as sdk:install: cancel an in-flight boot / warm-standby pre-boot and
+    // tear down BEFORE .active-sdk changes; the renderer relaunches afterwards.
+    return asSdkChange(async () => {
+      const ctx = await defaultCtx();
+      if (currentBootToken) currentBootToken.cancelled = true;
+      await teardownEmulator();
+      const v = String(version);
+      // listLocalSdks: the bundled SDK always counts as full-featured (baked
+      // overlay); others when the tree carries FULL_LAUNCHER_MARKER.
+      const fullFeatured = (await listLocalSdks(ctx)).find((l) => l.version === v)?.fullLauncher ?? false;
+      return useSdk(ctx, v, { fullFeatured, onProgress: sdkProgress });
+    });
+  });
+  ipcMain.handle("sdk:remove", async (e, version: string) => {
+    assertMainSender(e);
+    await removeSdk(await defaultCtx(), String(version));
+    return buildSdkList();
+  });
+
   // Dry-run preview: what a normal apply WOULD do (which boards are newer than
   // our launcher, etc.), with no teardown and no mutation. The renderer uses this
   // to show its own themed dialog and decide whether to downgrade — replacing the
@@ -1070,17 +1224,21 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       return { report: preview.report, info: preview.info, changed: false };
     }
     // Real apply — firmware changes, so tear down first like sdk:install.
-    if (currentBootToken) currentBootToken.cancelled = true;
-    await teardownEmulator();
-    const applied = await applyFullLauncherToActiveSdk(ctx, { force, onProgress: sdkProgress });
-    return { report: applied.report, info: applied.info, changed: true };
+    return asSdkChange(async () => {
+      if (currentBootToken) currentBootToken.cancelled = true;
+      await teardownEmulator();
+      const applied = await applyFullLauncherToActiveSdk(ctx, { force, onProgress: sdkProgress });
+      return { report: applied.report, info: applied.info, changed: true };
+    });
   });
   ipcMain.handle("sdk:revertFullLauncher", async (e) => {
     assertMainSender(e);
-    if (currentBootToken) currentBootToken.cancelled = true;
-    await teardownEmulator();
-    const { reverted, info } = await revertFullLauncherOnActiveSdk(await defaultCtx(), { onProgress: sdkProgress });
-    return { reverted, info, changed: reverted.length > 0 };
+    return asSdkChange(async () => {
+      if (currentBootToken) currentBootToken.cancelled = true;
+      await teardownEmulator();
+      const { reverted, info } = await revertFullLauncherOnActiveSdk(await defaultCtx(), { onProgress: sdkProgress });
+      return { reverted, info, changed: reverted.length > 0 };
+    });
   });
 
   // ── Language packs (native-Windows) ──────────────────────────────────────
@@ -1152,5 +1310,5 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
 
   // The app-quit path latches the boot refusal and takes the driver's fast stop
   // (direct kill sweep, no graceful nicety) — see teardownEmulator.
-  return { shutdown: () => teardownEmulator({ quit: true }) };
+  return { shutdown: () => { cancelInFlightDownload(); return teardownEmulator({ quit: true }); } };
 }

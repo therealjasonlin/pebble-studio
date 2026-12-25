@@ -15,6 +15,142 @@ const ep = { host: "localhost", port: 6080, wsPath: "/" };
 const healthHelper = { pythonExe: "C:\\py\\python.exe", helperPath: join(tmpdir(), "pb-set-tz.py") };
 
 describe("WindowsNativeDriver", () => {
+  describe("timeFormat clock re-sync (pebble-tool 5.5.1 post_connect pushes SetUTC only when it spawned the emulator)", () => {
+    const base = { pythonExe: "C:\\py\\python.exe", helperPath: "C:\\helpers\\pb-sync-clock.py" };
+    it("after start, runs emu-time-format, then the helper with the RUNNING board's pypkjs port", async () => {
+      const calls: { cmd: string; args: string[] }[] = [];
+      const run = vi.fn(async (cmd: string, args: string[]) => { calls.push({ cmd, args }); return { code: 0, stdout: "", stderr: "" }; });
+      const readPort = vi.fn((p: string) => (p === "emery" ? 50001 : 59999));
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync: { ...base, readPort } });
+      await d.start("emery");
+      calls.length = 0;
+      await d.timeFormat(true);
+      expect(calls).toHaveLength(2);
+      expect(calls[0].args).toContain("emu-time-format");
+      expect(calls[1].cmd).toBe(base.pythonExe);
+      expect(calls[1].args).toEqual([base.helperPath, "50001"]);
+      expect(readPort).toHaveBeenCalledWith("emery");
+    });
+    it("still re-syncs the clock when emu-time-format fails, and never throws for the sync", async () => {
+      const run = vi.fn(async (cmd: string) => {
+        if (cmd === "pebble") throw new Error("bridge busy");
+        return { code: 1, stdout: "", stderr: "refused" };
+      });
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync: { ...base, readPort: () => 50001 } });
+      await d.start("emery");
+      run.mockClear();
+      await expect(d.timeFormat(false)).rejects.toThrow("bridge busy");
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(run.mock.calls[1][0]).toBe(base.pythonExe);
+    });
+    it("without a clockSync helper, only emu-time-format runs", async () => {
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {} });
+      await d.start("emery");
+      run.mockClear();
+      await d.timeFormat(true);
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+    it("no emulator running (never started, or stopped): skips the helper silently", async () => {
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const readPort = vi.fn(() => 50001);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync: { ...base, readPort } });
+      d.setPlatform("emery");
+      await d.timeFormat(true);                 // never started
+      await d.start("emery");
+      await d.stop();
+      run.mockClear();
+      await d.timeFormat(true);                 // stopped
+      expect(run).toHaveBeenCalledTimes(1);     // emu-time-format only
+      expect(run.mock.calls[0][0]).toBe("pebble");
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+    it("syncClock prefers the persistent input channel (no python spawn) when it is live", async () => {
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const channel = { syncClock: vi.fn(() => true), warm: vi.fn(), stop: vi.fn() } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel, clockSync: { ...base, readPort: () => 50001 } });
+      await d.start("emery");
+      run.mockClear();
+      await d.syncClock();
+      expect(channel.syncClock).toHaveBeenCalledOnce();
+      expect(run).not.toHaveBeenCalled();
+    });
+    it("syncClock falls back to the one-shot helper when the channel can't take it", async () => {
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const channel = { syncClock: vi.fn(() => false), warm: vi.fn(), stop: vi.fn() } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel, clockSync: { ...base, readPort: () => 50001 } });
+      await d.start("emery");
+      run.mockClear();
+      await d.syncClock();
+      expect(run).toHaveBeenCalledOnce();
+      expect(run.mock.calls[0][1]).toEqual([base.helperPath, "50001"]);
+    });
+    it("syncClock is a silent no-op when no emulator is running", async () => {
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const channel = { syncClock: vi.fn(() => true), warm: vi.fn(), stop: vi.fn() } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel, clockSync: { ...base, readPort: () => 50001 } });
+      await d.syncClock();
+      expect(channel.syncClock).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+    });
+    it("runningBoard() is set BEFORE the input channel is warmed (so the channel can find the board's port)", async () => {
+      let seen: string | null = "unset";
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      // eslint-disable-next-line prefer-const
+      let d: WindowsNativeDriver;
+      const channel = { warm: vi.fn(() => { seen = d.runningBoard(); return true; }), stop: vi.fn(), syncClock: vi.fn(() => false) } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
+      d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel });
+      expect(d.runningBoard()).toBeNull();
+      await d.start("flint");
+      expect(seen).toBe("flint");
+      await d.stop();
+      expect(d.runningBoard()).toBeNull();
+    });
+    it("one-shot fallback has an in-flight latch: a second sync while one runs is skipped, not queued", async () => {
+      let release: (() => void) | null = null;
+      const run = vi.fn((cmd: string) => cmd === "pebble"
+        ? Promise.resolve({ code: 0, stdout: "", stderr: "" })
+        : new Promise<{ code: number; stdout: string; stderr: string }>((r) => { release = () => r({ code: 0, stdout: "", stderr: "" }); }));
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync: { ...base, readPort: () => 50001 } });
+      await d.start("emery");
+      run.mockClear();
+      const first = d.syncClock();
+      await d.syncClock();                      // hung helper still running → skipped
+      await d.syncClock();
+      expect(run).toHaveBeenCalledTimes(1);
+      release!();
+      await first;
+      const second = d.syncClock();             // latch released → spawns again
+      expect(run).toHaveBeenCalledTimes(2);
+      release!();
+      await second;
+    });
+    it("the latch is released even when the helper spawn throws", async () => {
+      const run = vi.fn(async (cmd: string) => { if (cmd !== "pebble") throw new Error("spawn EPERM"); return { code: 0, stdout: "", stderr: "" }; });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync: { ...base, readPort: () => 50001 } });
+      await d.start("emery");
+      run.mockClear();
+      await d.syncClock();
+      await d.syncClock();
+      expect(run).toHaveBeenCalledTimes(2);
+      warn.mockRestore();
+    });
+    it("running but no pypkjs port for the board: skips the helper silently", async () => {
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync: { ...base, readPort: () => null } });
+      await d.start("emery");
+      run.mockClear();
+      await d.timeFormat(true);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+  });
+
   it("runs discrete pebble commands via a plain runner (no bash wrapping)", async () => {
     const calls: { cmd: string; args: string[] }[] = [];
     const run = vi.fn(async (cmd: string, args: string[]) => { calls.push({ cmd, args }); return { code: 0, stdout: "", stderr: "" }; });
@@ -329,7 +465,26 @@ describe("WindowsNativeDriver", () => {
     const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
     const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel });
     await d.insertSamplePin(1781452800, "Sample Pin");
-    expect(insertPin).toHaveBeenCalledWith("studio-sample-pin", 1781452800, "Sample Pin");
+    expect(insertPin).toHaveBeenCalledWith(expect.stringMatching(/^studio-sample-pin-[A-Za-z0-9_-]+$/), 1781452800, "Sample Pin");
+  });
+
+  it("each insertSamplePin uses a NEW pin id, and deleteSamplePin removes the one inserted (pypkjs ignores re-inserts of a deleted guid)", async () => {
+    const insertPin = vi.fn(async (_id: string, _t: number, _title: string) => true);
+    const deletePin = vi.fn(async (_id: string) => true);
+    const channel = { insertPin, deletePin } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
+    const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+    const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel });
+    await d.insertSamplePin(1781452800, "Sample Pin");
+    await d.deleteSamplePin();
+    await d.insertSamplePin(1781452900, "Sample Pin");
+    await d.deleteSamplePin();
+    const [first, second] = insertPin.mock.calls.map((c) => c[0]);
+    expect(first).not.toBe(second);
+    expect(deletePin.mock.calls.map((c) => c[0])).toEqual([first, second]);
+    // A second instance (next app session, same timeline.db) must not reuse an id either.
+    const d2 = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel });
+    await d2.insertSamplePin(1781453000, "Sample Pin");
+    expect([first, second]).not.toContain(insertPin.mock.calls[2][0]);
   });
 
   it("insertSamplePin throws when the channel reports failure (so IPC can revert)", async () => {
@@ -345,13 +500,13 @@ describe("WindowsNativeDriver", () => {
     await expect(d.insertSamplePin(1, "x")).rejects.toThrow();
   });
 
-  it("deleteSamplePin removes the fixed pin via the channel", async () => {
+  it("deleteSamplePin is a no-op when no sample pin was inserted", async () => {
     const deletePin = vi.fn(async () => true);
     const channel = { insertPin: vi.fn(async () => true), deletePin } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
     const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
     const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel });
     await d.deleteSamplePin();
-    expect(deletePin).toHaveBeenCalledWith("studio-sample-pin");
+    expect(deletePin).not.toHaveBeenCalled();
   });
 
   it("reap() delegates to the injected reap dep (startup orphan reaper)", async () => {

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   tzOffsetMinutes, offsetMinutesFor, fakeTargetUnix, detectHostTimezone, makeTimeController,
   OFFSET_MAX_MINUTES, DEFAULT_TIME_CONFIG, isNonSystemTime, QEMU_FROZEN_RATE, type TimeConfig,
+  CLOCK_KEEPALIVE_FROZEN_MS, CLOCK_KEEPALIVE_RATE_MS,
 } from "../../src/main/backend/timeController.js";
 
 // A fixed winter instant (no US DST): 2026-01-15T12:00:00Z — LA is PST (−480).
@@ -391,5 +392,88 @@ describe("currentWatchUnix", () => {
     const target = fakeTargetUnix(wall, HOSTZ, T0);
     nowMs = T0 + 10_000; // 10 real s → 100 watch s at 10x
     expect(c.currentWatchUnix()).toBe(target + 100);
+  });
+});
+
+describe("clock keepalive for a non-1x custom clock (PebbleOS 4.48 reads the RTC only at boot)", () => {
+  // v4.48.3 firmware (emery/gabbro/flint) seeds its wall clock from the RTC once
+  // (clock_restore_time) and then runs on uptime, so qemu's frozen/accelerated
+  // fake RTC no longer drives the display: only SetUTC moves it. The controller
+  // re-pushes the (faked) clock on an interval while custom time runs at any rate
+  // other than 1x.
+  const t0 = WINTER.getTime();
+  afterEach(() => { vi.useRealTimers(); });
+  const keepaliveDriver = () => {
+    const d = fakeDriver();
+    const syncs: number[] = [];
+    return Object.assign(d, { syncs, syncClock: async () => { syncs.push(Date.now()); } });
+  };
+
+  it("frozen: re-pushes the clock every CLOCK_KEEPALIVE_FROZEN_MS until the config changes", async () => {
+    vi.useFakeTimers();
+    const d = keepaliveDriver();
+    const tc = makeTimeController(() => d, { now: () => t0, hostTz: () => HOST });
+    await tc.setConfig(cfg({ source: "custom", rate: "frozen", customWallMs: t0 }));
+    expect(d.syncs).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(CLOCK_KEEPALIVE_FROZEN_MS * 3);
+    expect(d.syncs).toHaveLength(3);
+    await tc.setConfig(cfg({ source: "system" }));
+    await vi.advanceTimersByTimeAsync(CLOCK_KEEPALIVE_FROZEN_MS * 3);
+    expect(d.syncs).toHaveLength(3);
+    tc.stop();
+  });
+
+  it("frozen keepalive interval is under a minute (the displayed minute must never tick)", () => {
+    expect(CLOCK_KEEPALIVE_FROZEN_MS).toBeLessThan(60_000);
+  });
+
+  it("accelerated rates re-push more often than frozen", async () => {
+    vi.useFakeTimers();
+    const d = keepaliveDriver();
+    const tc = makeTimeController(() => d, { now: () => t0, hostTz: () => HOST });
+    await tc.setConfig(cfg({ source: "custom", rate: "10x", customWallMs: t0 }));
+    await vi.advanceTimersByTimeAsync(CLOCK_KEEPALIVE_RATE_MS * 4);
+    expect(d.syncs).toHaveLength(4);
+    expect(CLOCK_KEEPALIVE_RATE_MS).toBeLessThan(CLOCK_KEEPALIVE_FROZEN_MS);
+    tc.stop();
+  });
+
+  it("custom at 1x and system time do not keep alive (the watch's own clock is right)", async () => {
+    vi.useFakeTimers();
+    const d = keepaliveDriver();
+    const tc = makeTimeController(() => d, { now: () => t0, hostTz: () => HOST });
+    await tc.setConfig(cfg({ source: "custom", rate: "1x", customWallMs: t0 }));
+    await vi.advanceTimersByTimeAsync(CLOCK_KEEPALIVE_FROZEN_MS * 3);
+    await tc.setConfig(cfg({ source: "system", rate: "4x" }));
+    await vi.advanceTimersByTimeAsync(CLOCK_KEEPALIVE_FROZEN_MS * 3);
+    expect(d.syncs).toHaveLength(0);
+    tc.stop();
+  });
+
+  it("stop() ends the keepalive, and a driver without syncClock is fine", async () => {
+    vi.useFakeTimers();
+    const d = keepaliveDriver();
+    const tc = makeTimeController(() => d, { now: () => t0, hostTz: () => HOST });
+    await tc.setConfig(cfg({ source: "custom", rate: "frozen", customWallMs: t0 }));
+    tc.stop();
+    await vi.advanceTimersByTimeAsync(CLOCK_KEEPALIVE_FROZEN_MS * 3);
+    expect(d.syncs).toHaveLength(0);
+    const plain = fakeDriver();
+    const tc2 = makeTimeController(() => plain, { now: () => t0, hostTz: () => HOST });
+    await tc2.setConfig(cfg({ source: "custom", rate: "frozen", customWallMs: t0 }));
+    await vi.advanceTimersByTimeAsync(CLOCK_KEEPALIVE_FROZEN_MS * 2); // no throw
+    tc2.stop();
+  });
+
+  it("a sync that rejects is swallowed and the keepalive continues", async () => {
+    vi.useFakeTimers();
+    const d = fakeDriver();
+    let n = 0;
+    const dd = Object.assign(d, { syncClock: async () => { n++; throw new Error("bridge down"); } });
+    const tc = makeTimeController(() => dd, { now: () => t0, hostTz: () => HOST });
+    await tc.setConfig(cfg({ source: "custom", rate: "frozen", customWallMs: t0 }));
+    await vi.advanceTimersByTimeAsync(CLOCK_KEEPALIVE_FROZEN_MS * 2);
+    expect(n).toBe(2);
+    tc.stop();
   });
 });

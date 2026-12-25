@@ -243,6 +243,13 @@ export class WinInputChannel {
     return this.awaitAck(`pin ${id} ${Math.trunc(unixTime)} ${title}`, timeoutMs);
   }
 
+  /** Push SetUTC of the (faked) current time to the watch through the live
+   * helper. Fire-and-forget (no ack slot, so it never collides with a screenshot
+   * or pin). False when the channel is unavailable (not booted / broken pipe). */
+  syncClock(): boolean {
+    return this.writeCommand("clock");
+  }
+
   /** Delete the timeline pin with the given id (same id constraint as insertPin). */
   deletePin(id: string, timeoutMs = WinInputChannel.ACK_TIMEOUT_MS): Promise<boolean> {
     if (!PIN_ID_RE.test(id)) return Promise.resolve(false);
@@ -279,11 +286,15 @@ export class WinInputChannel {
 export function readPypkjsPort(
   emuInfoPath: string,
   readFile: (p: string) => string = (p) => readFileSync(p, "utf8"),
+  platform?: string,
 ): number | null {
   try {
     const raw = readFile(emuInfoPath);
     const o = JSON.parse(raw) as Record<string, Record<string, { pypkjs?: { port?: number } }>>;
-    for (const vers of Object.values(o)) {
+    // With a platform, only that board's entries count: the file can still hold a
+    // stale entry from a board that ran earlier, whose port is dead.
+    const boards = platform === undefined ? Object.values(o) : [o[platform]];
+    for (const vers of boards) {
       if (!vers || typeof vers !== "object") continue;
       for (const v of Object.values(vers)) {
         const p = v?.pypkjs?.port;
@@ -294,4 +305,22 @@ export function readPypkjsPort(
     /* missing / partial / malformed → no port */
   }
   return null;
+}
+
+/**
+ * The persistent channel's readPort: the pypkjs port of the board that is
+ * RUNNING (getBoard), re-read on every call so a reboot/board switch is followed.
+ * Null when no board runs. Never falls back to another board's entry: the state
+ * file can still hold a stale entry from a board that ran earlier, whose port is
+ * dead (the helper would connect nowhere and swallow input/clock pushes).
+ */
+export function runningBoardPortReader(
+  emuInfoPath: string,
+  getBoard: () => string | null,
+  readFile?: (p: string) => string,
+): () => number | null {
+  return () => {
+    const board = getBoard();
+    return board === null ? null : readPypkjsPort(emuInfoPath, readFile, board);
+  };
 }

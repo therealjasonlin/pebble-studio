@@ -20,7 +20,12 @@ docs/
 vendor/qemu-pebble-win/
 vendor/qemu-pebble-win-arm64/
 vendor/pebble-py/
+# Renamed-aside copies of the bundle kept while rebuilding (e.g. pebble-py-5.0.37-backup).
+vendor/pebble-py-*/
 vendor/pebble-sdk/
 
 # Firmware build staging + backups (big binaries; not committed)
 vendor/factory-snapshots/
+
+# Retired bundled SDKs moved aside (never shipped)
+vendor/pebble-sdk-retired/

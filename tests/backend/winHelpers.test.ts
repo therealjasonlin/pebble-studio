@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { INPUT_HELPER_PY, LANG_HELPER_PY, deployWinHelpers } from "../../src/main/backend/winHelpers.js";
+import { INPUT_HELPER_PY, LANG_HELPER_PY, CLOCK_SYNC_HELPER_PY, CLOCK_OFFSET_PY, deployWinHelpers } from "../../src/main/backend/winHelpers.js";
 
 describe("INPUT_HELPER_PY pin support", () => {
   it("imports the timeline protocol messages", () => {
@@ -80,10 +80,48 @@ describe("LANG_HELPER_PY language-pack helper", () => {
 describe("deployWinHelpers", () => {
   it("writes BOTH the input helper and the language helper into the dir", () => {
     const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
-    const { inputHelperPath, langHelperPath } = deployWinHelpers(dir);
+    const { inputHelperPath, langHelperPath, clockSyncHelperPath } = deployWinHelpers(dir);
     expect(inputHelperPath).toBe(join(dir, "pb-input-helper.py"));
+    expect(clockSyncHelperPath).toBe(join(dir, "pb-sync-clock.py"));
+    expect(readFileSync(clockSyncHelperPath, "utf8")).toBe(CLOCK_SYNC_HELPER_PY);
     expect(langHelperPath).toBe(join(dir, "pb-lang-helper.py"));
     expect(readFileSync(langHelperPath, "utf8")).toBe(LANG_HELPER_PY);
     expect(readFileSync(inputHelperPath, "utf8")).toBe(INPUT_HELPER_PY);
+  });
+});
+
+describe("CLOCK_SYNC_HELPER_PY (pebble-tool 5.5.1 no longer re-syncs the clock on connect)", () => {
+  it("sends SetUTC carrying time.time() (faked by sitecustomize) and the host utc offset", () => {
+    expect(CLOCK_SYNC_HELPER_PY).toContain("from libpebble2.protocol.system import TimeMessage, SetUTC");
+    expect(CLOCK_SYNC_HELPER_PY).toContain("ts = time.time()");
+    expect(CLOCK_SYNC_HELPER_PY).toContain(CLOCK_OFFSET_PY);
+    expect(CLOCK_SYNC_HELPER_PY).toContain("SetUTC(unix_time=int(ts), utc_offset=");
+  });
+  it("uses the host's CURRENT real utc offset, not the faked date's DST regime", () => {
+    // Studio bakes the custom target with the offset at the current instant
+    // (fakeTargetUnix), so the push must carry that same offset: localtime() of
+    // the faked July date would add the PDT hour to a December session.
+    expect(CLOCK_OFFSET_PY).toContain("datetime.datetime.now().astimezone().utcoffset()");
+    expect(CLOCK_SYNC_HELPER_PY).not.toContain("time.localtime(ts)");
+  });
+  it("connects to the pypkjs port passed as argv[1] (the driver picks the running board's port)", () => {
+    expect(CLOCK_SYNC_HELPER_PY).toContain("port = int(sys.argv[1])");
+    expect(CLOCK_SYNC_HELPER_PY).toContain("ws://localhost:%d/");
+    // no state-file scan in the helper: a stale entry from a prior board must not win
+    expect(CLOCK_SYNC_HELPER_PY).not.toContain("json.load(");
+  });
+  it("is bounded by a watchdog so a dead bridge can't hang it", () => {
+    expect(CLOCK_SYNC_HELPER_PY).toContain("os._exit(");
+  });
+});
+
+describe("INPUT_HELPER_PY 'clock' command (cheap SetUTC keepalive over the persistent channel)", () => {
+  it("sends SetUTC of the faked time.time() with the host's current offset", () => {
+    expect(INPUT_HELPER_PY).toContain("from libpebble2.protocol.system import TimeMessage, SetUTC");
+    expect(INPUT_HELPER_PY).toContain("elif cmd == 'clock':");
+    expect(INPUT_HELPER_PY).toContain(CLOCK_OFFSET_PY);
+    expect(INPUT_HELPER_PY).toContain("transport.send_packet(TimeMessage(message=SetUTC(unix_time=int(ts), utc_offset=off");
+    // a raw WebsocketTransport relays bytes: the packet must be serialised first
+    expect(INPUT_HELPER_PY).toMatch(/TimeMessage\(message=SetUTC\([^\n]*\)\)\.serialise_packet\(\)\)/);
   });
 });

@@ -13,7 +13,7 @@ import { winFakeTimeCtlPath, winQemuFakeTimeLogPath } from "./winTimeShim.js";
 import { simEnvPath } from "./simEnv.js";
 import { winHostPaths } from "./hostPaths.js";
 import { deployWinHelpers } from "./winHelpers.js";
-import { WinInputChannel, readPypkjsPort } from "./winInputChannel.js";
+import { WinInputChannel, readPypkjsPort, runningBoardPortReader } from "./winInputChannel.js";
 import { ensureWinSdkProvisioned } from "./winSdkProvision.js";
 import { SnapshotManager, realSnapFs, realMonitorTransport, type SnapshotContext } from "./snapshotManager.js";
 import { parseMonitorPort } from "./backlight.js";
@@ -126,8 +126,10 @@ export async function createDriver(override?: DriverKind): Promise<{ driver: Bac
     const simEnvFile = simEnvPath(ctx.userDataDir);
 
     // ROOT FIX for the Frozen custom-time "random time" bug:
-    // pebble-tool's commands/base.py post_connect sends SetUTC(int(time.time()))
-    // on EVERY libpebble2 connect. The bundled python's sitecustomize only fakes
+    // pebble-tool's commands/base.py post_connect sent SetUTC(int(time.time()))
+    // on EVERY libpebble2 connect (≤5.0.x; 5.5.1 only does so when the command
+    // spawned qemu/pypkjs — live changes now go through the clockSync helper,
+    // but any connecting helper must still see the fake clock). The bundled python's sitecustomize only fakes
     // time.time() when PEBBLE_FAKETIME_FILE is present in that process's env; any
     // connecting child spawned WITHOUT it (the long-lived emu-control supervisor
     // and its reconnects, future helpers) pushes the REAL host time onto the
@@ -225,13 +227,17 @@ export async function createDriver(override?: DriverKind): Promise<{ driver: Bac
     // Deploy the persistent input helper and wire it to the bundled interpreter.
     // The input channel removes the per-press `pebble emu-button` spawn latency.
     const pyExe = pebblePyExe(ctx);
-    const { inputHelperPath } = deployWinHelpers(pathJoin(ctx.userDataDir, "helpers"));
+    const { inputHelperPath, clockSyncHelperPath } = deployWinHelpers(pathJoin(ctx.userDataDir, "helpers"));
     const emuInfoPath = winHostPaths().emuInfo;
+    // Assigned below; the channel's readPort only runs after a boot starts.
+    let winDriver: WindowsNativeDriver | undefined;
     const inputChannel = new WinInputChannel({
       helper: { pythonExe: pyExe, helperPath: inputHelperPath },
-      readPort: () => readPypkjsPort(emuInfoPath),
+      // Follow the RUNNING board, never the state file's first entry (a stale
+      // board's dead port would swallow input and clock pushes).
+      readPort: runningBoardPortReader(emuInfoPath, () => winDriver?.runningBoard() ?? null),
     });
-    driver = new WindowsNativeDriver({
+    driver = winDriver = new WindowsNativeDriver({
       run: spawnRunner,
       pebble,
       boot: (id, token, onStep) => bootEmulator(id, winDeps, token, onStep),
@@ -244,6 +250,9 @@ export async function createDriver(override?: DriverKind): Promise<{ driver: Bac
       // path). SEPARATE from timeHelper, which stays unset so setTzOffset remains
       // a no-op (custom time is the qemu RTC; a SetUTC push would clobber it).
       healthHelper: { pythonExe: pyExe, helperPath: inputHelperPath },
+      // Live time changes: pebble-tool 5.5.1 no longer re-sends SetUTC on every
+      // connect, so timeFormat pushes the (sitecustomize-faked) clock itself.
+      clockSync: { pythonExe: pyExe, helperPath: clockSyncHelperPath },
       timeShim: { ctlPath, ftLogPath },
       // Fire-and-forget snapshot creation after a cold boot reaches Live: read the
       // qemu monitor port, then drive the SnapshotManager (never throws).

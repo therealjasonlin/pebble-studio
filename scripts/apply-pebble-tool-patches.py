@@ -2,10 +2,23 @@
 """Apply the native-Windows POSIX-ism patches to an installed pebble-tool + pypkjs.
 
 Usage:  python apply-pebble-tool-patches.py <site-packages-dir>
+        python apply-pebble-tool-patches.py --self-test-missing-anchor <dir>
+        python apply-pebble-tool-patches.py --self-test-present-anchor <dir>
+        python apply-pebble-tool-patches.py --patch-pebble-manager <pebble_manager.py>
+(The --self-test-* modes run patch_file on <dir>/a.py; tests/scripts/patchScript.test.ts.)
 
-Idempotent: re-running is a no-op. Fails loudly if an expected anchor is missing
-(so a pebble-tool version bump can't silently skip a patch). See
-docs/build/pebble-tool-windows-patches.md for the rationale of each patch.
+Idempotent: re-running is a no-op. Fails loudly ("anchor not found: <patch>",
+non-zero exit) if an expected anchor is missing, so a pebble-tool version bump
+can't silently skip a patch. See docs/build/pebble-tool-windows-patches.md for
+the rationale of each patch.
+
+Targets pebble-tool 5.5.1 / pypkjs 3.1.0 (re-ported 2026-12-24). Upstream now
+covers two of the original patches, so they are no longer applied:
+  14   runtime.py   - pypkjs 3 (quickjs-ng) event_loop() already catches any
+                     Exception per queued callback, logs it and keeps running.
+  geo  geolocation.py float timestamp - pypkjs 3 passes the Position as a dict
+                     through JSON (qjs.JSContext.to_js), so no C-long overflow.
+  (websocket.py `import os` is upstream too.)
 
 Covers (validated Phase 1b, 2026-06-13/14):
   1+2  emulator.py  - liveness via tasklist; SIGKILL/os.kill via taskkill shim
@@ -16,9 +29,6 @@ Covers (validated Phase 1b, 2026-06-13/14):
                      terminal windows) instead of the POSIX-only start_new_session
   10   emulator.py  - bind qemu serial/gdb/monitor/vnc + websockify to 127.0.0.1
   11   websocket.py - bind the pypkjs WSGIServer to 127.0.0.1
-  14   runtime.py   - JS event loop survives a non-JSError in a queued callback
-                     (a Clay config round-trip otherwise wedges showConfiguration
-                     => "No config page" on every later open). Logs the traceback.
   15   websocket.py - per-socket send lock + resilient broadcast(): fixes the
                      gevent "socket already used by another greenlet" collision
                      between the JS-runtime config-URL broadcast and watch traffic.
@@ -28,6 +38,12 @@ Covers (validated Phase 1b, 2026-06-13/14):
                      forever, freezing the JS runtime => "No config page". The real
                      fix is the input helper draining (winHelpers.ts); this drops
                      any still-stuck client so the runtime never freezes.
+  18   pebble_manager.py - re-ask WatchVersion on a short timeout. The firmware can
+                     drop the FIRST WatchVersion (seen on basalt restore and cold
+                     boots: it answers only after its own AppVersion handshake);
+                     pypkjs 3.1 then waits libpebble2's 15 s and dies, and its
+                     websocket starts only after this call, so emu-control's ~5.5 s
+                     connect window expires => "The watch stopped responding".
 (Patches 9-11 remove the Windows Defender firewall prompts for qemu-pebble.exe and
  python.exe, and the trio of console windows, by keeping every emulator listener on
  loopback and every child windowless. readline is handled by installing pyreadline3.)
@@ -43,13 +59,63 @@ def patch_file(path, replacements):
             print(f"  [skip] {name} (already applied)")
             continue
         if old not in src:
-            raise SystemExit(f"ERROR: anchor for '{name}' not found in {path}. "
-                             f"pebble-tool layout changed; update the patch.")
+            raise SystemExit(f"ERROR: anchor not found: {name} (in {path}). "
+                             f"pebble-tool/pypkjs layout changed; update the patch.")
         src = src.replace(old, new)
         print(f"  [apply] {name}")
     if src != orig:
         with open(path, "w", encoding="utf-8") as f:
             f.write(src)
+
+def require_upstream(path, name, needle):
+    """A dropped patch whose fix is now upstream: fail loudly if it disappears."""
+    with open(path, "r", encoding="utf-8") as f:
+        if needle not in f.read():
+            raise SystemExit(f"ERROR: anchor not found: {name} (in {path}). "
+                             f"The upstream fix this relies on changed; re-port the patch.")
+    print(f"  [upstream] {name}")
+
+
+# Patch 18 (see the module docstring). Kept as data so the build and the
+# --patch-pebble-manager test mode apply the exact same text.
+PEBBLE_MANAGER_PATCHES = [
+    ("pebble_manager.py WatchVersion retry (call)",
+     "        self.pebble.fetch_watch_info()\n        self.register_endpoints()",
+     "        self._fetch_watch_info()  # Pebble Studio patch 18\n        self.register_endpoints()",
+     "self._fetch_watch_info()  # Pebble Studio patch 18"),
+    ("pebble_manager.py WatchVersion retry (method)",
+     "    def disconnect(self):",
+     "    def _fetch_watch_info(self, attempts=10, timeout=1.5):\n"
+     "        # Pebble Studio patch 18: the firmware can drop the first WatchVersion\n"
+     "        # (it answers only after its own AppVersion handshake), and the websocket\n"
+     "        # starts only after this returns, so ask again on a short timeout rather\n"
+     "        # than waiting libpebble2's 15 s past emu-control's connect window.\n"
+     "        from libpebble2.exceptions import TimeoutError as _WatchTimeout\n"
+     "        from libpebble2.protocol.system import WatchVersion, WatchVersionRequest\n"
+     "        for attempt in range(attempts):\n"
+     "            try:\n"
+     "                self.pebble._watch_info = self.pebble.send_and_read(\n"
+     "                    WatchVersion(data=WatchVersionRequest()), WatchVersion, timeout=timeout).data\n"
+     "                return\n"
+     "            except _WatchTimeout:\n"
+     "                logger.warning('WatchVersion unanswered (attempt %d of %d); asking again',\n"
+     "                               attempt + 1, attempts)\n"
+     "        self.pebble.fetch_watch_info()\n"
+     "\n"
+     "    def disconnect(self):",
+     "def _fetch_watch_info(self, attempts=10, timeout=1.5):"),
+]
+
+
+def self_test(mode, d):
+    """--self-test-* modes: drive patch_file on <d>/a.py (contains `x = 1`)."""
+    path = os.path.join(d, "a.py")
+    if mode == "--self-test-missing-anchor":
+        patch_file(path, [("self-test missing anchor", "y = 2", "y = 3", "y = 3")])
+    else:
+        patch_file(path, [("self-test present anchor", "x = 1", "x = 1  # self-test patched",
+                           "self-test patched")])
+
 
 def main(sp):
     emulator = os.path.join(sp, "pebble_tool", "sdk", "emulator.py")
@@ -57,7 +123,12 @@ def main(sp):
     sdkinit  = os.path.join(sp, "pebble_tool", "sdk", "__init__.py")
     wsock    = os.path.join(sp, "pypkjs", "runner", "websocket.py")
     runtime  = os.path.join(sp, "pypkjs", "javascript", "runtime.py")
+    geoloc   = os.path.join(sp, "pypkjs", "javascript", "navigator", "geolocation.py")
     browser  = os.path.join(sp, "pebble_tool", "util", "browser.py")
+
+    pmanager = os.path.join(sp, "pypkjs", "runner", "pebble_manager.py")
+    print(f"pebble_manager.py:")
+    patch_file(pmanager, PEBBLE_MANAGER_PATCHES)
 
     print(f"emulator.py:")
     patch_file(emulator, [
@@ -123,10 +194,13 @@ def main(sp):
          '# ------------------------------------------------------',
          "_CHILD_POPEN_KW"),
         # Patch 9 (cont.) — route every child spawn through _CHILD_POPEN_KW.
+        # Anchored on the bare kwarg (no closing paren): since 5.5.1 both pypkjs
+        # spawns read `start_new_session=True, env=pypkjs_env(account))`, which the
+        # old `start_new_session=True)` anchor missed (qemu + websockify only).
         ("emulator.py start_new_session -> _CHILD_POPEN_KW",
-         'start_new_session=True)',
-         '**_CHILD_POPEN_KW)',
-         "**_CHILD_POPEN_KW)"),
+         'start_new_session=True',
+         '**_CHILD_POPEN_KW',
+         "**_CHILD_POPEN_KW"),
         # Patch 10 — keep qemu's listeners on loopback (no firewall prompt). Use
         # "localhost" (dual-stack 127.0.0.1 + ::1), NOT the "127.0.0.1" literal:
         # pebble-tool connects to these via ('localhost', port), and on Windows
@@ -341,45 +415,58 @@ def main(sp):
     ])
 
     print(f"pypkjs/runner/websocket.py:")
+    # (`import os` — the old patch 7 helper — is upstream since pypkjs 3.0.)
     patch_file(wsock, [
-        ("websocket.py import os",
-         "import argparse\nimport json\nimport logging\nimport ssl",
-         "import argparse\nimport json\nimport logging\nimport os\nimport ssl",
-         "\nimport os\nimport ssl"),
+        # Patch 7 — Windows can't re-open a NamedTemporaryFile by name while it is
+        # still open, so install broke. Close it first and unlink it ourselves.
+        # Re-anchored on pypkjs 3.1.0 (plugin-only pbws + AppInstallError).
         ("websocket.py NamedTemporaryFile",
          '        def go_do_install():\n'
          '            with tempfile.NamedTemporaryFile() as f:\n'
          '                f.write(message)\n'
          '                f.flush()\n'
          '                try:\n'
-         '                    self.load_pbws([f.name], cache=True)\n'
-         '                    AppInstaller(self.pebble.pebble, f.name, blobdb_client=self.pebble.blobdb).install()\n'
-         '                except:\n'
+         '                    uuid = self.load_pbws([f.name], cache=True)[0]\n'
+         '                    if not self.is_plugin_only(self.pbws[uuid]):\n'
+         '                        AppInstaller(self.pebble.pebble, f.name,\n'
+         '                                     blobdb_client=self.microphone.permissions.blobdb_for_install(\n'
+         '                                         self.pebble.blobdb)).install()\n'
+         '                except Exception as e:\n'
+         '                    # The install status has no room for a reason: log it where pebble-tool shows logs.\n'
+         '                    self.log_output("App install failed: %s" % (e or type(e).__name__))\n'
          '                    try:\n'
          '                        ws.send(bytearray([0x05, 0x00, 0x00, 0x00, 0x01]))\n'
          '                    except WebSocketError:\n'
          '                        pass\n'
-         '                    raise\n'
+         '                    if not isinstance(e, AppInstallError):\n'
+         '                        raise\n'
          '                else:\n'
          '                    try:\n'
          '                        ws.send(bytearray([0x05, 0x00, 0x00, 0x00, 0x00]))\n'
          '                    except WebSocketError:\n'
          '                        pass',
          '        def go_do_install():\n'
+         '            # Pebble Studio patch 7: close before re-open (Windows), unlink ourselves.\n'
          '            f = tempfile.NamedTemporaryFile(delete=False)\n'
          '            try:\n'
          '                f.write(message)\n'
          '                f.flush()\n'
          '                f.close()\n'
          '                try:\n'
-         '                    self.load_pbws([f.name], cache=True)\n'
-         '                    AppInstaller(self.pebble.pebble, f.name, blobdb_client=self.pebble.blobdb).install()\n'
-         '                except:\n'
+         '                    uuid = self.load_pbws([f.name], cache=True)[0]\n'
+         '                    if not self.is_plugin_only(self.pbws[uuid]):\n'
+         '                        AppInstaller(self.pebble.pebble, f.name,\n'
+         '                                     blobdb_client=self.microphone.permissions.blobdb_for_install(\n'
+         '                                         self.pebble.blobdb)).install()\n'
+         '                except Exception as e:\n'
+         '                    # The install status has no room for a reason: log it where pebble-tool shows logs.\n'
+         '                    self.log_output("App install failed: %s" % (e or type(e).__name__))\n'
          '                    try:\n'
          '                        ws.send(bytearray([0x05, 0x00, 0x00, 0x00, 0x01]))\n'
          '                    except WebSocketError:\n'
          '                        pass\n'
-         '                    raise\n'
+         '                    if not isinstance(e, AppInstallError):\n'
+         '                        raise\n'
          '                else:\n'
          '                    try:\n'
          '                        ws.send(bytearray([0x05, 0x00, 0x00, 0x00, 0x00]))\n'
@@ -488,39 +575,27 @@ def main(sp):
     ])
 
     print(f"pypkjs/javascript/runtime.py:")
-    # Patch 14 — JS event-loop resilience. event_loop() only caught
-    # (v8.JSError, JSRuntimeException) per queued callback; ANY other exception
-    # (e.g. a Clay config round-trip raising a Python/struct/gevent error) broke
-    # the for-loop, ran run()'s finally (shutdown + group.kill -> "JS finished"),
-    # and left self.js pointing at a DEAD queue. do_config() then enqueued
-    # showConfiguration into nothing => no openURL => no AppConfigURL broadcast =>
-    # Studio timed out with "No config page" on EVERY subsequent open until the
-    # app's JS was relaunched. (Matches the user's "works 1-2x, then consistently
-    # fails on rapid Clay re-opens".) Catch broad exceptions, log the traceback
-    # (broadcast as a 0x02 log frame so it's visible), and keep servicing the
-    # queue. GreenletExit/LoopExit are NOT Exception subclasses raised by fn(),
-    # so stop()/kill() and the outer LoopExit handler still work unchanged.
-    patch_file(runtime, [
-        ("runtime.py event_loop resilience",
-         '                try:\n'
-         '                    fn(*args, **kwargs)\n'
-         '                except (v8.JSError, JSRuntimeException) as e:\n'
-         '                    self.log_output("Error running asynchronous JavaScript:")\n'
-         '                    self.log_output(e.stackTrace)\n',
-         '                try:\n'
-         '                    fn(*args, **kwargs)\n'
-         '                except (v8.JSError, JSRuntimeException) as e:\n'
-         '                    self.log_output("Error running asynchronous JavaScript:")\n'
-         '                    self.log_output(e.stackTrace)\n'
-         '                except Exception:\n'
-         '                    # Pebble Studio (win port) patch 14: a non-JS error in a\n'
-         '                    # queued callback must NOT kill the runtime (that wedges\n'
-         '                    # Clay/showConfiguration -> "No config page" forever).\n'
-         '                    import traceback as _pbtb\n'
-         '                    self.log_output("Unhandled exception in JS event loop (continuing):")\n'
-         '                    self.log_output(_pbtb.format_exc())\n',
-         "Unhandled exception in JS event loop"),
-    ])
+    # Patch 14 (JS event-loop resilience) is DROPPED: pypkjs 3 (quickjs-ng)
+    # event_loop() catches any Exception per queued callback, logs it
+    # ("pypkjs internal error, please report it") and keeps servicing the queue,
+    # so a non-JS error can no longer kill the runtime and wedge Clay. Assert the
+    # upstream handler is still there, so a future bump that loses it fails here.
+    require_upstream(runtime, "runtime.py event_loop resilience (upstream, was patch 14)",
+        '                except gevent.GreenletExit:\n'
+        '                    raise\n'
+        '                except Exception as e:\n'
+        "                    # pypkjs' own failure: say so where the developer looks, and keep the app running.\n")
+
+    print(f"pypkjs/javascript/navigator/geolocation.py:")
+    # The geolocation float-timestamp fix is DROPPED: STPyV8 overflowed a 32-bit C
+    # long on the epoch-ms int. pypkjs 3 hands the Position over as a dict that
+    # call_js converts through JSON (qjs.JSContext.to_js), so the int is a JS
+    # number. Assert both halves of that path.
+    require_upstream(geoloc, "geolocation.py Position is a dict (upstream, was float fix)",
+        "    def _position(latitude, longitude, accuracy):\n"
+        "        return {\n")
+    require_upstream(runtime, "runtime.py call_js converts dicts via to_js (upstream, was float fix)",
+        "args = [self.context.to_js(a) if isinstance(a, (dict, list)) else a for a in args]")
 
     print("util/browser.py:")
     # Patch 12 — emu-control starts a sensor-page HTTP server (and the app-config
@@ -642,6 +717,12 @@ def write_sitecustomize(sp):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] in ("--self-test-missing-anchor", "--self-test-present-anchor"):
+        self_test(sys.argv[1], sys.argv[2])
+        raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--patch-pebble-manager":
+        patch_file(sys.argv[2], PEBBLE_MANAGER_PATCHES)
+        raise SystemExit(0)
     if len(sys.argv) != 2:
         raise SystemExit("usage: apply-pebble-tool-patches.py <site-packages-dir>")
     main(sys.argv[1])

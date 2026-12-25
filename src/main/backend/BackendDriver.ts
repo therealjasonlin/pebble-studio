@@ -64,6 +64,9 @@ export interface BackendDriver {
    * survive a wipe; caller must reboot afterward. */
   wipe(): Promise<void>;
   timelineQuickView(on: boolean): Promise<void>;
+  /** Push SetUTC of the (faked) current time to the running watch. Optional
+   * (windows-native only); drives timeController's CLOCK_KEEPALIVE. */
+  syncClock?(): Promise<void>;
   /** Insert a short-lived sample timeline pin so the quick-view peek is visible.
    * Optional: only the windows-native driver implements it (native/WSL keep the
    * peek-only behavior). `pinTimeUnix` is absolute watch UTC seconds. */

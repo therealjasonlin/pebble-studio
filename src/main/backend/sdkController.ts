@@ -18,7 +18,8 @@
  */
 
 import { win32 as winPath } from "node:path";
-import { mkdir, readdir, readFile, rm, cp, stat, writeFile, statfs } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, cp, stat, writeFile, statfs, realpath, rename } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { WinRuntimeCtx } from "./winRuntime.js";
 import { pebbleDataDir, pebblePyExe, sdkBundleRoot } from "./winRuntime.js";
@@ -74,14 +75,14 @@ export interface FullLauncherReport {
  * Firmware version each board's BUNDLED overlay blobs actually are. The overlay
  * must never DOWNGRADE an uploaded SDK (#8/#11: a 4.17 upload overlaid with these
  * boots old firmware, and 4.17-built .pbws are rejected with "requires a newer
- * version of the Pebble firmware"). Modern boards carry the normal-shell v4.13.0
- * build (2026-06-15, coredevices/PebbleOS); legacy boards carry the 4.9.169
+ * version of the Pebble firmware"). Modern boards carry the normal-shell v4.48.3
+ * build (coredevices/PebbleOS release v4.48.3); legacy boards carry the 4.9.169
  * sdk-core firmware (health-seeded SPI). Update alongside vendor/pebble-sdk fw.
  */
 export const BUNDLED_FW_VERSIONS: Readonly<Record<string, string>> = {
-  emery: "4.13.0",
-  gabbro: "4.13.0",
-  flint: "4.13.0",
+  emery: "4.48.3",
+  gabbro: "4.48.3",
+  flint: "4.48.3",
   basalt: "4.9.169",
   chalk: "4.9.169",
   diorite: "4.9.169",
@@ -90,14 +91,35 @@ export const BUNDLED_FW_VERSIONS: Readonly<Record<string, string>> = {
 /**
  * The app-compat SDK-version MINOR each board's BUNDLED overlay firmware
  * ADVERTISES (firmware accepts an app iff app.minor <= this AND major==5 — see
- * PebbleOS app_install_manager.c). Modern boards carry the normal-shell gate-101
- * build (v4.13.0 code with PROCESS_INFO_CURRENT_SDK_VERSION_MINOR raised to
- * 0x65); legacy boards carry the 4.9.169 firmware (minor 86). This is the REAL
+ * PebbleOS app_install_manager.c). Modern boards carry the stock normal-shell
+ * v4.48.3 build (PROCESS_INFO_CURRENT_SDK_VERSION_MINOR 0x74 = 116, from
+ * pebble/process_management/pebble_process_info.h:195); legacy boards carry the 4.9.169 firmware (minor 86). This is the REAL
  * "will apps be rejected?" signal — a per-board number, not the SDK's release
  * string. Update alongside vendor/pebble-sdk fw. (Major is 5 for all.)
  */
+/** pebble-tool reads `pebble/<board>/qemu/qemu.json` (when present) for the qemu
+ * machine to run that board's firmware on, instead of guessing from the SDK
+ * version. */
+export const QEMU_MACHINE_FILE = "qemu.json";
+/** Stash entry recording that the SDK shipped no qemu.json of its own. */
+const QEMU_MACHINE_ABSENT = "qemu.json.absent";
+
+/**
+ * The machine the overlaid v4.48.3 firmware needs, per modern board. These are
+ * the new qemu-pebble boards pebble-tool 5.5.1 uses for SDKs newer than 4.9.148.
+ * For 4.9.148 and older it guesses legacy machines (emery: pebble-snowy-emery-bb,
+ * 16 MiB flash), which can't load the 32 MiB v4.48.3 spi image, so the overlay
+ * writes these into qemu.json. Legacy boards keep their machines (their overlay
+ * is the 4.9.169 firmware), so they get none.
+ */
+export const OVERLAY_QEMU_MACHINES: Readonly<Record<string, { machine: string; cpu: string; audio?: boolean }>> = {
+  emery: { machine: "pebble-emery", cpu: "cortex-m33", audio: true },
+  gabbro: { machine: "pebble-gabbro", cpu: "cortex-m33" },
+  flint: { machine: "pebble-flint", cpu: "cortex-m4", audio: true },
+};
+
 export const BUNDLED_FW_MINORS: Readonly<Record<string, number>> = {
-  emery: 101, gabbro: 101, flint: 101,
+  emery: 116, gabbro: 116, flint: 116,
   basalt: 86, chalk: 86, diorite: 86,
 };
 
@@ -168,7 +190,7 @@ export async function applyFullLauncherFirmware(
   fs: ProvisionFs,
   p: FullLauncherPaths,
   log: (msg: string) => void = () => {},
-  opts: { force?: boolean; dryRun?: boolean } = {},
+  opts: { force?: boolean; dryRun?: boolean; noStash?: boolean } = {},
 ): Promise<FullLauncherReport> {
   const { win32: wp } = await import("node:path");
   const applied: string[] = [];
@@ -199,18 +221,36 @@ export async function applyFullLauncherFirmware(
       // still-original blob[1] in dst with launcher bytes that revert could never
       // undo. Per-blob, an interrupted apply re-stashes the missing blob next time,
       // while a fully-stashed board is still never overwritten with overlaid bytes.
+      // noStash: the SDK's current blobs are an older Studio overlay, not
+      // stock (see isOverlayBuiltIn), so they must never become the revert source.
       const stashDir = p.stashQemuDir(board);
-      await fs.mkdirp(stashDir);
-      for (const blob of FW_REFRESH_BLOBS) {
-        const cur = wp.join(dst, blob);
-        const stashed = wp.join(stashDir, blob);
-        if (!(await fs.exists(stashed)) && (await fs.exists(cur))) {
-          await fs.copyFile(cur, stashed);
+      if (!opts.noStash) {
+        await fs.mkdirp(stashDir);
+        for (const blob of FW_REFRESH_BLOBS) {
+          const cur = wp.join(dst, blob);
+          const stashed = wp.join(stashDir, blob);
+          if (!(await fs.exists(stashed)) && (await fs.exists(cur))) {
+            await fs.copyFile(cur, stashed);
+          }
         }
       }
       for (const blob of FW_REFRESH_BLOBS) {
         const s = wp.join(src, blob);
         if (await fs.exists(s)) await fs.copyFile(s, wp.join(dst, blob));
+      }
+      // Pin the qemu machine the overlaid firmware needs (see OVERLAY_QEMU_MACHINES).
+      // Stash the SDK's own qemu.json first, or record that it had none, so
+      // revert can put things back exactly.
+      const machine = OVERLAY_QEMU_MACHINES[board];
+      if (machine) {
+        const cur = wp.join(dst, QEMU_MACHINE_FILE);
+        const stashed = wp.join(stashDir, QEMU_MACHINE_FILE);
+        const absent = wp.join(stashDir, QEMU_MACHINE_ABSENT);
+        if (!opts.noStash && !(await fs.exists(stashed)) && !(await fs.exists(absent))) {
+          if (await fs.exists(cur)) await fs.copyFile(cur, stashed);
+          else await fs.writeText(absent, "1");
+        }
+        await fs.writeText(cur, JSON.stringify(machine));
       }
       // Drop the stale decompressed spi so pebble-tool regenerates it.
       await fs.remove(p.decompressedSpi(board));
@@ -251,6 +291,17 @@ export async function revertFullLauncherFirmware(
     for (const blob of FW_REFRESH_BLOBS) {
       const s = wp.join(stashDir, blob);
       if (await fs.exists(s)) await fs.copyFile(s, wp.join(dst, blob));
+    }
+    // qemu.json: restore the SDK's own, or drop ours when it had none. With no
+    // record (an overlay from before qemu.json was written) leave it alone.
+    const stashedMachine = wp.join(stashDir, QEMU_MACHINE_FILE);
+    const absentMachine = wp.join(stashDir, QEMU_MACHINE_ABSENT);
+    if (await fs.exists(stashedMachine)) {
+      await fs.copyFile(stashedMachine, wp.join(dst, QEMU_MACHINE_FILE));
+      await fs.remove(stashedMachine);
+    } else if (await fs.exists(absentMachine)) {
+      await fs.remove(wp.join(dst, QEMU_MACHINE_FILE));
+      await fs.remove(absentMachine);
     }
     await fs.remove(p.decompressedSpi(board));
     reverted.push(board);
@@ -414,18 +465,22 @@ const SDK_INSTALL_MIN_FREE_BYTES = 512 * 1024 * 1024;
  * it never blocks an install on an unknowable value.
  */
 async function ensureFreeSpace(dir: string, minBytes: number, action: string): Promise<void> {
-  let free: number;
+  const free = await freeBytes(dir);
+  if (free !== null && free < minBytes) throw new Error(freeSpaceMessage(free, minBytes, action));
+}
+
+/** Free bytes on the volume holding `dir`, or null when statfs can't tell. */
+async function freeBytes(dir: string): Promise<number | null> {
   try {
     const s = await statfs(dir);
-    free = s.bsize * s.bavail;
+    return s.bsize * s.bavail;
   } catch {
-    return;
+    return null;
   }
-  if (free < minBytes) {
-    throw new Error(
-      `Not enough free disk space to ${action} — ${Math.round(free / 1e6)}MB free, need ~${Math.round(minBytes / 1e6)}MB.`,
-    );
-  }
+}
+
+function freeSpaceMessage(free: number, minBytes: number, action: string): string {
+  return `Not enough free disk space to ${action} — ${Math.round(free / 1e6)}MB free, need ~${Math.round(minBytes / 1e6)}MB.`;
 }
 
 /**
@@ -445,19 +500,26 @@ async function removeCustomVersionTree(persistSdkRoot: string, version: string):
 }
 
 /**
- * Install an uploaded SDK from `pickedPath` (an archive file or an extracted
- * folder) as the active "Replace & persist" SDK. Returns the installed version.
- * Throws a short, user-facing message when the upload doesn't contain a Pebble
- * SDK or a step fails (callers surface `err.message`).
+ * Steps 1-4 of an SDK install: extract (archive) / locate / copy / validate the
+ * SDK at `pickedPath` into a work dir under `.download-tmp`, stamp `.complete`,
+ * then rename it into `SDKs\<ver>\sdk-core`, so a failure or a quit never leaves
+ * a partial tree under SDKs. Never activates it (no `.active-sdk` write).
+ * Returns the imported version.
  */
-export async function installCustomSdk(
+export async function importSdkCore(
   ctx: WinRuntimeCtx,
   pickedPath: string,
   deps: InstallSdkDeps,
-): Promise<SdkInfo> {
+  expectedVersion?: string,
+): Promise<string> {
   const log = deps.onProgress ?? (() => {});
   const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
-  const tmpDir = winPath.join(persistSdkRoot, ".upload-tmp");
+  // Per-import work dir on the persist volume (so the final rename is a same-
+  // volume move). It lives under .download-tmp, which the init sweep clears, so
+  // a quit mid-import leaves nothing that outlives the next launch. A random id
+  // keeps a download's import and an Install from file from sharing it.
+  const workDir = winPath.join(persistSdkRoot, ".download-tmp", `import-${randomBytes(6).toString("hex")}`);
+  const tmpDir = winPath.join(workDir, "extract");
 
   await ensureFreeSpace(pebbleDataDir(ctx), SDK_INSTALL_MIN_FREE_BYTES, "install the SDK");
 
@@ -477,12 +539,13 @@ export async function installCustomSdk(
       throw new Error("Unsupported file — pick a Pebble SDK archive (.tar.bz2 / .zip) or its folder.");
     }
     log("Extracting SDK…");
-    await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     await mkdir(tmpDir, { recursive: true });
     const r = await deps.run(pebblePyExe(ctx), ["-c", EXTRACT_PY, pickedPath, tmpDir]);
     if (r.code !== 0 || !r.stdout.includes(EXTRACT_OK_TOKEN)) {
-      await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-      throw new Error(`Couldn't extract the SDK archive: ${(r.stderr || r.stdout || "").split("\n")[0].trim()}`);
+      await rm(workDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+      const out = r.stderr || r.stdout || "";
+      if (/No space left on device|\[Errno 28\]/i.test(out)) throw await diskFullError(persistSdkRoot, "install the SDK");
+      throw new Error(`Couldn't extract the SDK archive: ${lastMeaningfulLine(out)}`);
     }
     searchRoot = tmpDir;
   }
@@ -494,6 +557,18 @@ export async function installCustomSdk(
       throw new Error("No Pebble SDK found in the upload (missing sdk-core/manifest.json).");
     }
     const { sdkCoreDir, version } = found;
+    // Verify BEFORE any rm/cp/write so a mismatched archive can't overwrite an
+    // existing SDKs\<version> it merely claims to be.
+    if (expectedVersion !== undefined && version !== expectedVersion) {
+      throw new Error(`The archive's version (${version}) doesn't match the requested version (${expectedVersion}).`);
+    }
+    // The bundled version's persist copy carries Studio's baked-in firmware and
+    // is what the "Active, bundled" row describes. A stock archive of the same
+    // version would overwrite it while the row kept saying bundled, with no
+    // way back. Refuse it, before any write.
+    if (version === (await bundledSdkVersion(ctx))) {
+      throw new Error(`SDK ${version} is already bundled with Pebble Studio. Pick a different version.`);
+    }
 
     // 3. Copy it into the persist dir as SDKs\<version>\sdk-core (replace any prior).
     log(`Installing Pebble SDK ${version}…`);
@@ -504,38 +579,178 @@ export async function installCustomSdk(
       throw new Error("The selected SDK is already installed here — nothing to copy.");
     }
     await ensureFreeSpace(persistSdkRoot, SDK_INSTALL_MIN_FREE_BYTES, "install the SDK");
-    await rm(target, { recursive: true, force: true }).catch(() => {});
-    // A fresh upload loads as-is / stock (commit "load as-is"). Clear any prior
-    // install's full-launcher state for this version dir — the `.full-launcher`
-    // marker and the `.stock-fw` stash are SIBLINGS of sdk-core, so the rm above
-    // (which only wipes sdk-core) leaves them behind. Left stale, a same-version
-    // re-upload of a DIFFERENT build would report fullLauncher=true for stock
-    // firmware, and a later Revert would restore the PREVIOUS build's stashed
-    // blobs over this one. Wiping them keeps currentSdkInfo and revert honest.
-    const versionDir = winPath.join(persistSdkRoot, "SDKs", version);
-    await rm(winPath.join(versionDir, FULL_LAUNCHER_MARKER), { force: true }).catch(() => {});
-    await rm(winPath.join(versionDir, STOCK_FW_STASH), { recursive: true, force: true }).catch(() => {});
-    await mkdir(winPath.dirname(target), { recursive: true });
-    await cp(sdkCoreDir, target, { recursive: true });
 
-    // 4. Validate the landed copy before committing the override.
-    const ok = isSdkCoreManifestValid(await readFile(winPath.join(target, "manifest.json"), "utf8").catch(() => ""), version);
+    // 3a. Copy into the work dir and finish it there: validate, then stamp the
+    //     completeness sentinel (so provisioning treats it as a finished install
+    //     and never re-copies the bundle over it). A disk-full or a quit here
+    //     touches nothing under SDKs.
+    const staged = winPath.join(workDir, "sdk-core");
+    await cp(sdkCoreDir, staged, { recursive: true });
+    const ok = isSdkCoreManifestValid(await readFile(winPath.join(staged, "manifest.json"), "utf8").catch(() => ""), version);
     if (!ok) throw new Error(`SDK copy failed validation (${version}).`);
-    // Stamp the completeness sentinel so provisioning treats this upload as a
-    // finished install and never re-copies the (non-existent) bundle over it.
-    await writeFile(winPath.join(target, SDK_COMPLETE_MARKER), version);
+    await writeFile(winPath.join(staged, SDK_COMPLETE_MARKER), version);
 
-    // 5. Write the override marker so provisioning prefers this SDK from now on.
-    await writeFile(winPath.join(persistSdkRoot, ACTIVE_SDK_MARKER), version);
+    // 3b. Swap it in with renames. A fresh upload loads as-is / stock, so the
+    //     prior install's `.full-launcher` marker and `.stock-fw` stash (SIBLINGS
+    //     of sdk-core) go with the old sdk-core: left behind, a same-version
+    //     re-upload of a different build would report fullLauncher=true for stock
+    //     firmware, and Revert would restore the PREVIOUS build's blobs. They are
+    //     moved aside, not deleted, so a failed final rename can put them back.
+    //     Other siblings (toolchain) stay.
+    //     The aside dir is under .sdk-restore, NOT the swept work dir: if a
+    //     put-back fails, or the app quits mid-swap, the previous copy survives
+    //     and restorePendingSdks puts it back at the next launch.
+    const versionDir = winPath.join(persistSdkRoot, "SDKs", version);
+    const createdVersionDir = !(await exists(versionDir));
+    await mkdir(versionDir, { recursive: true });
+    const aside = winPath.join(persistSdkRoot, SDK_RESTORE_DIR, `${version}-${randomBytes(6).toString("hex")}`);
+    await mkdir(aside, { recursive: true });
+    const moved: string[] = [];
+    try {
+      for (const name of SWAPPED_ENTRIES) {
+        if (!(await exists(winPath.join(versionDir, name)))) continue;
+        await renameRetry(winPath.join(versionDir, name), winPath.join(aside, name));
+        moved.push(name);
+      }
+      await renameRetry(staged, target);
+    } catch (e) {
+      let restored = true;
+      for (const name of moved.reverse()) {
+        await renameRetry(winPath.join(aside, name), winPath.join(versionDir, name)).catch(() => { restored = false; });
+      }
+      if (!restored) {
+        // Keep the aside dir: it holds the user's previous copy.
+        console.warn(`[sdk] previous SDK ${version} kept at ${aside} after a failed swap: ${String(e)}`);
+        throw new Error(
+          `Couldn't finish installing SDK ${version}, and its previous copy couldn't be put back yet. ` +
+            "It is kept and will be restored the next time Pebble Studio starts.",
+        );
+      }
+      await rm(aside, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+      if (createdVersionDir) await rm(versionDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+      throw e;
+    }
+    // The new copy is in place; the previous one is no longer needed. Record
+    // that first, so a failed delete (or a quit) leaves an aside dir that
+    // restorePendingSdks knows to drop rather than restore.
+    await writeFile(winPath.join(aside, SWAP_LANDED_MARKER), version).catch(() => {});
+    await rm(aside, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
 
-    // 6. Drop any QEMU snapshot bundles for this version: they may hold a
-    //    restore image of DIFFERENT firmware bytes under the same {fwRev, sdkVer,
-    //    exeStamp} key, and an instant-launch restore would boot the old
-    //    firmware, bypassing this upload entirely. Best-effort.
+    // Drop any QEMU snapshot bundles for this version: they may hold a restore
+    // image of DIFFERENT firmware bytes under the same key, and an instant-launch
+    // restore would boot the old firmware. Best-effort.
     await invalidateVersionSnapshots(realProvisionFs(), persistSdkRoot, version).catch(() => {});
+    return version;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOSPC") throw await diskFullError(persistSdkRoot, "install the SDK");
+    throw e;
   } finally {
-    await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    // The extract and (on failure) the staged copy.
+    await rm(workDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
+}
+
+/** Under `<persist>\pebble-sdk`: where an import moves the previous copy aside
+ * during its swap. Kept outside .download-tmp so the init sweep never deletes it. */
+export const SDK_RESTORE_DIR = ".sdk-restore";
+/** Written into an aside dir once the new copy has been renamed into place. */
+const SWAP_LANDED_MARKER = ".landed";
+/** What an import's swap moves aside from `SDKs\<ver>`. */
+const SWAPPED_ENTRIES = ["sdk-core", FULL_LAUNCHER_MARKER, STOCK_FW_STASH] as const;
+
+/**
+ * At init, before the download-tmp sweep: settle every swap an import left
+ * unfinished (a quit mid-swap, or a put-back that failed). For each
+ * `.sdk-restore\<ver>-<id>`: when it carries `.landed`, the new copy is in place
+ * and the previous one is dropped. Otherwise every entry the version dir lacks
+ * is moved back (the marker and stash, and sdk-core unless a complete one is
+ * already there: a half-landed one is replaced). The dir is removed only when
+ * nothing in it is still needed. Never throws.
+ */
+export async function restorePendingSdks(persistSdkRoot: string): Promise<void> {
+  const root = winPath.join(persistSdkRoot, SDK_RESTORE_DIR);
+  for (const name of await readdir(root).catch(() => [] as string[])) {
+    const m = /^(\d+(?:\.\d+)+)-[0-9a-f]+$/.exec(name);
+    if (!m) continue;
+    const aside = winPath.join(root, name);
+    const versionDir = winPath.join(persistSdkRoot, "SDKs", m[1]);
+    try {
+      if (!(await exists(winPath.join(aside, SWAP_LANDED_MARKER)))) {
+        await mkdir(versionDir, { recursive: true });
+        let all = true;
+        let restored = 0;
+        for (const entry of SWAPPED_ENTRIES) {
+          const from = winPath.join(aside, entry);
+          if (!(await exists(from))) continue;
+          const to = winPath.join(versionDir, entry);
+          if (entry === "sdk-core") {
+            // A complete sdk-core is already back (its put-back worked); a
+            // half-landed one without .complete is not a usable SDK, so the
+            // complete previous copy replaces it.
+            if (await exists(winPath.join(to, SDK_COMPLETE_MARKER))) continue;
+            await rm(to, { recursive: true, force: true, maxRetries: 3 });
+          } else if (await exists(to)) {
+            continue;
+          }
+          await renameRetry(from, to).then(() => { restored++; }, () => { all = false; });
+        }
+        if (!all) continue; // try again next launch
+        if (restored > 0) console.log(`[sdk] restored the previous SDK ${m[1]} after an unfinished install`);
+      }
+      await rm(aside, { recursive: true, force: true, maxRetries: 3 });
+    } catch (err) {
+      console.warn(`[sdk] couldn't settle ${aside}: ${String(err)}`);
+    }
+  }
+}
+
+/** Last non-blank line of interpreter output (a traceback's actual error). */
+function lastMeaningfulLine(out: string): string {
+  return out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() ?? "unknown error";
+}
+
+/** The free-space message ensureFreeSpace gives, for a disk that filled mid-way. */
+async function diskFullError(dir: string, action: string): Promise<Error> {
+  const free = await freeBytes(dir);
+  return new Error(
+    free !== null
+      ? freeSpaceMessage(free, SDK_INSTALL_MIN_FREE_BYTES, action)
+      : `Not enough free disk space to ${action}. Free some space and try again.`,
+  );
+}
+
+/** rename, retried briefly: on Windows a just-written tree can be held for a
+ * moment (indexer, antivirus) and the move fails with EPERM/EBUSY. */
+async function renameRetry(from: string, to: string): Promise<void> {
+  for (let i = 0; ; i++) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (i >= 4 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) throw e;
+      await new Promise((r) => setTimeout(r, 100 * (i + 1)));
+    }
+  }
+}
+
+/**
+ * Install an uploaded SDK from `pickedPath` (an archive file or an extracted
+ * folder) as the active "Replace & persist" SDK. Returns the installed version.
+ * Throws a short, user-facing message when the upload doesn't contain a Pebble
+ * SDK or a step fails (callers surface `err.message`).
+ */
+export async function installCustomSdk(
+  ctx: WinRuntimeCtx,
+  pickedPath: string,
+  deps: InstallSdkDeps,
+): Promise<SdkInfo> {
+  const log = deps.onProgress ?? (() => {});
+  const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
+  const version = await importSdkCore(ctx, pickedPath, deps);
+
+  // 5. Write the override marker so provisioning prefers this SDK from now on.
+  await writeFile(winPath.join(persistSdkRoot, ACTIVE_SDK_MARKER), version);
 
   // 6. Re-provision (seeds keymaps, points `current` at the new version). The
   //    override marker is written above because provisioning reads it to pick the
@@ -562,7 +777,9 @@ export async function currentSdkInfo(ctx: WinRuntimeCtx): Promise<SdkInfo> {
   const fs = realProvisionFs();
   const override = await readActiveSdkOverride(fs, persistSdkRoot);
   if (override) {
-    const fullLauncher = await fs.exists(winPath.join(persistSdkRoot, "SDKs", override, FULL_LAUNCHER_MARKER));
+    const fullLauncher =
+      (await fs.exists(winPath.join(persistSdkRoot, "SDKs", override, FULL_LAUNCHER_MARKER))) ||
+      (await isOverlayBuiltIn(ctx, override));
     return { version: override, source: "custom", fullLauncher };
   }
   // The bundled SDK always ships the full-launcher firmware.
@@ -583,8 +800,13 @@ async function activeCustomSdkPaths(
   if (!version) {
     throw new Error("Upload a custom SDK first — the bundled SDK already has the full launcher.");
   }
+  return { version, persistSdkRoot, paths: await customSdkPaths(ctx, persistSdkRoot, version) };
+}
+
+/** FullLauncherPaths for the persisted SDK `version` (caller validated it). */
+async function customSdkPaths(ctx: WinRuntimeCtx, persistSdkRoot: string, version: string): Promise<FullLauncherPaths> {
   const bundleVersion = pickSdkVersion(await realProvisionFs().list(winPath.join(sdkBundleRoot(ctx), "SDKs")));
-  const paths: FullLauncherPaths = {
+  return {
     bundleSdkCore: bundleVersion ? winPath.join(sdkBundleRoot(ctx), "SDKs", bundleVersion, "sdk-core") : "",
     targetSdkCore: winPath.join(persistSdkRoot, "SDKs", version, "sdk-core"),
     marker: winPath.join(persistSdkRoot, "SDKs", version, FULL_LAUNCHER_MARKER),
@@ -606,7 +828,6 @@ async function activeCustomSdkPaths(
       }
     },
   };
-  return { version, persistSdkRoot, paths };
 }
 
 /** Apply the full-launcher overlay to the active custom SDK on demand, then drop
@@ -617,8 +838,9 @@ export async function applyFullLauncherToActiveSdk(
 ): Promise<{ report: FullLauncherReport; info: SdkInfo }> {
   const log = deps.onProgress ?? (() => {});
   const { version, persistSdkRoot, paths } = await activeCustomSdkPaths(ctx);
+  const noStash = await isOverlayBuiltIn(ctx, version);
   try {
-    const report = await applyFullLauncherFirmware(realProvisionFs(), paths, log, { force: deps.force, dryRun: deps.dryRun });
+    const report = await applyFullLauncherFirmware(realProvisionFs(), paths, log, { force: deps.force, dryRun: deps.dryRun, noStash });
     return { report, info: await currentSdkInfo(ctx) };
   } finally {
     // Firmware bytes may have changed even on a partial/throwing apply — drop
@@ -638,6 +860,9 @@ export async function revertFullLauncherOnActiveSdk(
 ): Promise<{ reverted: string[]; info: SdkInfo }> {
   const log = deps.onProgress ?? (() => {});
   const { version, persistSdkRoot, paths } = await activeCustomSdkPaths(ctx);
+  if (await isOverlayBuiltIn(ctx, version)) {
+    throw new Error(`SDK ${version} has Full-featured firmware built in, with no stock firmware to switch back to.`);
+  }
   try {
     const reverted = await revertFullLauncherFirmware(realProvisionFs(), paths, log);
     return { reverted, info: await currentSdkInfo(ctx) };
@@ -684,4 +909,181 @@ export async function resetToBundledSdk(
   });
   await reprovision(ctx);
   return currentSdkInfo(ctx);
+}
+
+// ---------------------------------------------------------------------------
+// SDK picker: list / use / remove
+// ---------------------------------------------------------------------------
+
+const SDK_VERSION_RE = /^\d+(\.\d+)+$/;
+
+async function bundledSdkVersion(ctx: WinRuntimeCtx): Promise<string | null> {
+  return pickSdkVersion(await realProvisionFs().list(winPath.join(sdkBundleRoot(ctx), "SDKs")));
+}
+
+/**
+ * `.fw-rev` tags Studio has shipped on its bundled sdk-core (v2.x to v3.2.0),
+ * from the handoff and plan docs. v3.2.0 wrote `normal-shell-417-1`.
+ */
+export const PAST_STUDIO_FW_REVS: readonly string[] = [
+  "freeze-fix-1",
+  "launcher-unlock-1",
+  "legacy-health-1",
+  "normal-shell-417-1",
+];
+
+/**
+ * True for a persisted SDK whose firmware IS a Studio overlay with no stock
+ * firmware behind it: an older Studio's provisioned copy of its own bundle (an
+ * upgrader's `SDKs\4.9.169`). Its sdk-core `.fw-rev` carries a Studio tag (a
+ * past one, or the current bundle's), and it has no `.stock-fw` stash (an
+ * overlay Studio applied to a stock SDK always stashes first). Never the bundled
+ * version. Such a tree is Full-featured with nothing to switch back to.
+ */
+export async function isOverlayBuiltIn(ctx: WinRuntimeCtx, version: string): Promise<boolean> {
+  if (!SDK_VERSION_RE.test(version)) return false;
+  const bundled = await bundledSdkVersion(ctx);
+  if (version === bundled) return false;
+  const verDir = winPath.join(pebbleDataDir(ctx), "pebble-sdk", "SDKs", version);
+  const rev = (await readFile(winPath.join(verDir, "sdk-core", ".fw-rev"), "utf8").catch(() => "")).trim();
+  if (!rev) return false;
+  const bundleRev = bundled
+    ? (await readFile(winPath.join(sdkBundleRoot(ctx), "SDKs", bundled, "sdk-core", ".fw-rev"), "utf8").catch(() => "")).trim()
+    : "";
+  if (!PAST_STUDIO_FW_REVS.includes(rev) && rev !== bundleRev) return false;
+  return !(await exists(winPath.join(verDir, STOCK_FW_STASH)));
+}
+
+/** SDKs on disk under `<persist>\pebble-sdk\SDKs` whose tree is complete (has the
+ * `.complete` marker — a half download/copy is skipped). The bundled version always
+ * counts as full-launcher; others per their `.full-launcher` marker. */
+export async function listLocalSdks(ctx: WinRuntimeCtx): Promise<{ version: string; fullLauncher: boolean; builtIn: boolean }[]> {
+  const fs = realProvisionFs();
+  const sdksRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk", "SDKs");
+  const bundled = await bundledSdkVersion(ctx);
+  const out: { version: string; fullLauncher: boolean; builtIn: boolean }[] = [];
+  for (const name of await fs.list(sdksRoot)) {
+    if (!SDK_VERSION_RE.test(name)) continue;
+    if (!(await fs.exists(winPath.join(sdksRoot, name, "sdk-core", SDK_COMPLETE_MARKER)))) continue;
+    const builtIn = await isOverlayBuiltIn(ctx, name);
+    const fullLauncher = name === bundled || builtIn || (await fs.exists(winPath.join(sdksRoot, name, FULL_LAUNCHER_MARKER)));
+    out.push({ version: name, fullLauncher, builtIn });
+  }
+  return out;
+}
+
+/**
+ * Re-apply the bundle's full-launcher overlay to the persisted SDK `version` when
+ * it carries FULL_LAUNCHER_MARKER and its `.fw-rev` differs from the BUNDLED
+ * sdk-core's `.fw-rev` (the single source of truth for the overlay revision), then
+ * stamp the new rev and drop that version's snapshots. No-op (false) when the
+ * bundle has no rev (logged; never stamps ""), the tree isn't marked, or it's current.
+ */
+export async function reapplyOverlayIfStale(
+  ctx: WinRuntimeCtx,
+  version: string,
+  log: (m: string) => void = () => {},
+): Promise<boolean> {
+  if (!SDK_VERSION_RE.test(version)) return false;
+  const fs = realProvisionFs();
+  const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
+  const paths = await customSdkPaths(ctx, persistSdkRoot, version);
+  const builtIn = await isOverlayBuiltIn(ctx, version);
+  if (!builtIn && !(await fs.exists(paths.marker))) return false;
+  const bundleRev = paths.bundleSdkCore
+    ? (await readFile(winPath.join(paths.bundleSdkCore, ".fw-rev"), "utf8").catch(() => "")).trim()
+    : "";
+  if (!bundleRev) {
+    console.log(`[sdk] bundled .fw-rev missing/empty; not re-applying the overlay to SDK ${version}.`);
+    return false;
+  }
+  const targetRevPath = winPath.join(paths.targetSdkCore, ".fw-rev");
+  const targetRev = (await readFile(targetRevPath, "utf8").catch(() => "")).trim();
+  if (targetRev === bundleRev) return false;
+  // Assume firmware changed until the report says nothing was applied, so a
+  // throwing (partial) apply still drops the snapshots.
+  let changed = true;
+  try {
+    const report = await applyFullLauncherFirmware(fs, paths, log, { noStash: builtIn });
+    if (report.applied.length === 0) {
+      changed = false;
+      return false;
+    }
+    await writeFile(targetRevPath, bundleRev);
+    return true;
+  } finally {
+    // Firmware bytes changed: no stale snapshot restore. Nothing applied means
+    // the snapshots still match, so keep them (no cold boot every launch).
+    if (changed) await invalidateVersionSnapshots(fs, persistSdkRoot, version).catch(() => {});
+  }
+}
+
+/**
+ * Make an already-downloaded SDK the active one (or return to the bundled one).
+ * When `fullFeatured` and the target's `.fw-rev` differs from the bundle's, the
+ * bundle's full-launcher overlay is re-applied first and `.fw-rev` stamped, so an
+ * upgrading user's old overlay (e.g. v4.13) is refreshed before boot. The caller
+ * has already torn the emulator down.
+ */
+export async function useSdk(
+  ctx: WinRuntimeCtx,
+  version: string,
+  opts: { fullFeatured: boolean; onProgress?: (m: string) => void; reprovision?: (c: WinRuntimeCtx) => Promise<void> },
+): Promise<SdkInfo> {
+  if (!SDK_VERSION_RE.test(version)) throw new Error(`Invalid SDK version "${version}".`);
+  const log = opts.onProgress ?? (() => {});
+  const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
+  const markerPath = winPath.join(persistSdkRoot, ACTIVE_SDK_MARKER);
+  const bundled = await bundledSdkVersion(ctx);
+  const toBundled = version === bundled;
+
+  if (!toBundled) {
+    const local = await listLocalSdks(ctx);
+    if (!local.some((l) => l.version === version)) throw new Error(`SDK ${version} is not downloaded.`);
+    if (opts.fullFeatured) await reapplyOverlayIfStale(ctx, version, log);
+  }
+
+  const previous = await readFile(markerPath, "utf8").catch(() => null);
+  if (toBundled) await rm(markerPath, { force: true }).catch(() => {});
+  else await writeFile(markerPath, version);
+  const reprovision = opts.reprovision ?? (async (c: WinRuntimeCtx) => {
+    _resetProvisionState();
+    await provisionWinSdk(c, { onProgress: log });
+  });
+  try {
+    await reprovision(ctx);
+  } catch (e) {
+    // Don't leave a live-but-broken selection armed for the next launch.
+    if (previous === null) await rm(markerPath, { force: true }).catch(() => {});
+    else await writeFile(markerPath, previous).catch(() => {});
+    throw e;
+  }
+  return currentSdkInfo(ctx);
+}
+
+/** Delete one downloaded SDK tree `SDKs\<ver>` (never the active or bundled one),
+ * after a realpath containment check against `SDKs`. */
+export async function removeSdk(ctx: WinRuntimeCtx, version: string): Promise<void> {
+  if (!SDK_VERSION_RE.test(version)) throw new Error(`Invalid SDK version "${version}".`);
+  const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
+  if (version === (await bundledSdkVersion(ctx))) throw new Error("The bundled SDK can't be removed.");
+  if (version === (await readActiveSdkOverride(realProvisionFs(), persistSdkRoot))) {
+    throw new Error("The active SDK can't be removed. Switch to another SDK first.");
+  }
+  // A previous copy an unfinished import kept aside would otherwise be put
+  // back by the next init, resurrecting the SDK the user just removed.
+  const restoreRoot = winPath.join(persistSdkRoot, SDK_RESTORE_DIR);
+  for (const name of await readdir(restoreRoot).catch(() => [] as string[])) {
+    if (!name.startsWith(`${version}-`) || !/^[0-9a-f]+$/.test(name.slice(version.length + 1))) continue;
+    await rm(winPath.join(restoreRoot, name), { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  }
+  const sdksRoot = winPath.join(persistSdkRoot, "SDKs");
+  const tree = winPath.join(sdksRoot, version);
+  if (!(await exists(tree))) return;
+  const [realRoot, realTree] = await Promise.all([realpath(sdksRoot), realpath(tree)]);
+  if (!isPathInside(realRoot, realTree) || winPath.resolve(realTree) === winPath.resolve(realRoot)) {
+    throw new Error("Refusing to remove an SDK outside Pebble Studio's SDK folder.");
+  }
+  await rm(tree, { recursive: true, force: true, maxRetries: 3 });
+  await invalidateVersionSnapshots(realProvisionFs(), persistSdkRoot, version).catch(() => {});
 }

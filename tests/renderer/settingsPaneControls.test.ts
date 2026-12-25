@@ -159,4 +159,122 @@ describe("SettingsPane on the shared controls", () => {
     const bl = [...p.capturesEl.querySelectorAll(".settings-label-tail")].map((t) => t.firstChild!.textContent);
     expect(bl).toContain("keepalive");
   });
+
+  it("mounts the SDK list in place of the old upload and reset buttons", () => {
+    const p = make();
+    const labels = all(p).flatMap((r) => q<HTMLButtonElement>(r, "button")).map((b) => b.textContent?.trim());
+    expect(labels).toContain("Install from file");
+    for (const old of ["Upload archive", "Upload folder", "Reset to bundled", "Make full-featured"]) {
+      expect(labels).not.toContain(old);
+    }
+    expect(all(p).some((r) => r.querySelector(".sdk-list"))).toBe(true);
+  });
+
+  it("Use on an SDK while the emulator is still booting relaunches it on the new SDK", async () => {
+    // Live check: a boot in flight is not "live", but sdk:use cancels and tears it
+    // down all the same, so the list must still ask for a relaunch.
+    const rows = [
+      { version: "4.44", state: "active", bundled: true, fullLauncher: true },
+      { version: "4.33.1", state: "downloaded", bundled: false, fullLauncher: false },
+    ];
+    Object.assign(studio, {
+      sdkList: vi.fn(async () => ({ rows, offline: false })),
+      sdkUse: vi.fn(async (v: string) => ({ version: v, source: "custom", fullLauncher: false })),
+      onSdkDownloadProgress: () => () => {},
+    });
+    const onSdkRelaunch = vi.fn();
+    const pane = new SettingsPane("dark", "emery", () => {}, {
+      initialBootMode: "manual",
+      onBootModeChange: () => {},
+      onDiagnosticsChange: () => {},
+      isEmuLive: () => false,
+      isEmuActive: () => true,
+      onSdkRelaunch,
+    });
+    document.body.append(pane.el, pane.emulatorEl, pane.capturesEl);
+    let use: HTMLButtonElement | undefined;
+    for (let i = 0; i < 50 && !use; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+      use = q<HTMLButtonElement>(pane.el, '.sdk-row[data-sdk="4.33.1"] button').find((b) => b.textContent?.trim() === "Use");
+    }
+    use!.click();
+    for (let i = 0; i < 50 && onSdkRelaunch.mock.calls.length === 0; i++) await new Promise((r) => setTimeout(r, 0));
+    expect(studio.sdkUse).toHaveBeenCalledWith("4.33.1");
+    expect(onSdkRelaunch).toHaveBeenCalledTimes(1);
+  });
+
+  it("Full-featured on/off while the emulator is still booting relaunches it, inside an SDK-change bracket", async () => {
+    // Fix round 1, item 3: sdk:applyFullLauncher / sdk:revertFullLauncher cancel
+    // an in-flight boot like sdk:use, so the toggle must relaunch an active
+    // (booting) emulator, not only a live one, and block Launch meanwhile.
+    let full = false;
+    const order: string[] = [];
+    const rows = () => [
+      { version: "4.44", state: "downloaded", bundled: true, fullLauncher: true },
+      { version: "4.33.1", state: "active", bundled: false, fullLauncher: full },
+    ];
+    const info = () => ({ version: "4.33.1", source: "custom", fullLauncher: full });
+    Object.assign(studio, {
+      sdkInfo: vi.fn(async () => info()),
+      sdkList: vi.fn(async () => ({ rows: rows(), offline: false })),
+      sdkPreviewFullLauncher: vi.fn(async () => ({ report: { applied: ["emery"], skippedNewer: [], skippedMissing: [] }, info: info() })),
+      sdkApplyFullLauncher: vi.fn(async () => { order.push("apply"); full = true; return { report: { applied: ["emery"], skippedNewer: [], skippedMissing: [] }, info: info(), changed: true }; }),
+      sdkRevertFullLauncher: vi.fn(async () => { order.push("revert"); full = false; return { reverted: ["emery"], info: info(), changed: true }; }),
+      onSdkDownloadProgress: () => () => {},
+    });
+    const pane = new SettingsPane("dark", "emery", () => {}, {
+      initialBootMode: "manual",
+      onBootModeChange: () => {},
+      onDiagnosticsChange: () => {},
+      isEmuLive: () => false,
+      isEmuActive: () => true,
+      onSdkRelaunch: () => { order.push("relaunch"); },
+      onSdkChangeBegin: () => order.push("begin"),
+      onSdkChangeEnd: () => order.push("end"),
+    });
+    document.body.append(pane.el, pane.emulatorEl, pane.capturesEl);
+    const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    const fullSwitch = (): HTMLButtonElement | undefined =>
+      pane.el.querySelector<HTMLButtonElement>('.sdk-row[data-sdk="4.33.1"] [role=switch]') ?? undefined;
+    for (let i = 0; i < 50 && !fullSwitch(); i++) await tick();
+    fullSwitch()!.click();
+    for (let i = 0; i < 100 && !order.includes("relaunch"); i++) await tick();
+    expect(order).toEqual(["begin", "apply", "end", "relaunch"]);
+
+    order.length = 0;
+    for (let i = 0; i < 50 && fullSwitch()?.getAttribute("aria-checked") !== "true"; i++) await tick();
+    fullSwitch()!.click();
+    for (let i = 0; i < 100 && !order.includes("relaunch"); i++) await tick();
+    expect(order).toEqual(["begin", "revert", "end", "relaunch"]);
+  });
+
+  it("passes the SDK-change bracket to the list's Use", async () => {
+    const rows = [
+      { version: "4.44", state: "active", bundled: true, fullLauncher: true },
+      { version: "4.33.1", state: "downloaded", bundled: false, fullLauncher: false },
+    ];
+    const order: string[] = [];
+    Object.assign(studio, {
+      sdkList: vi.fn(async () => ({ rows, offline: false })),
+      sdkUse: vi.fn(async (v: string) => { order.push("use"); return { version: v, source: "custom", fullLauncher: false }; }),
+      onSdkDownloadProgress: () => () => {},
+    });
+    const pane = new SettingsPane("dark", "emery", () => {}, {
+      initialBootMode: "manual",
+      onBootModeChange: () => {},
+      onDiagnosticsChange: () => {},
+      isEmuActive: () => false,
+      onSdkChangeBegin: () => order.push("begin"),
+      onSdkChangeEnd: () => order.push("end"),
+    });
+    document.body.append(pane.el, pane.emulatorEl, pane.capturesEl);
+    let use: HTMLButtonElement | undefined;
+    for (let i = 0; i < 50 && !use; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+      use = q<HTMLButtonElement>(pane.el, '.sdk-row[data-sdk="4.33.1"] button').find((b) => b.textContent?.trim() === "Use");
+    }
+    use!.click();
+    for (let i = 0; i < 50 && !order.includes("end"); i++) await new Promise((r) => setTimeout(r, 0));
+    expect(order).toEqual(["begin", "use", "end"]);
+  });
 });

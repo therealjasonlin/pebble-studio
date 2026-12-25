@@ -74,6 +74,13 @@ interface StudioApi {
   // sdkInstall opens a picker then installs ("Replace & persist", null = cancel);
   // sdkReset returns to the bundled SDK.
   sdkInfo(): Promise<{ version: string; source: "custom" | "bundled"; fullLauncher: boolean }>;
+  // SDK picker (v3.3.0): list = remote index merged with downloaded SDKs.
+  sdkList(): Promise<import("../main/backend/sdkCatalog.js").SdkListResult>;
+  sdkDownload(version: string): Promise<import("../main/backend/sdkCatalog.js").SdkListResult>;
+  sdkCancelDownload(): Promise<void>;
+  sdkUse(version: string): Promise<{ version: string; source: "custom" | "bundled"; fullLauncher: boolean }>;
+  sdkRemove(version: string): Promise<import("../main/backend/sdkCatalog.js").SdkListResult>;
+  onSdkDownloadProgress(cb: (p: import("../main/backend/sdkDownload.js").DownloadProgress) => void): () => void;
   sdkInstall(mode?: "file" | "folder"): Promise<{ version: string; source: "custom" | "bundled"; fullLauncher: boolean } | null>;
   sdkReset(): Promise<{ version: string; source: "custom" | "bundled"; fullLauncher: boolean }>;
   sdkPreviewFullLauncher(): Promise<{
@@ -233,7 +240,13 @@ const settings = new SettingsPane(themeMode, initialPlatform, (id: PlatformId) =
   // SDK upload/reset swaps the active SDK; if the emulator is live the backend
   // tears it down, so relaunch it here to pick up the new SDK automatically.
   isEmuLive: () => view.isLive(),
-  onSdkRelaunch: () => view.relaunch(),
+  // A boot in flight counts too: sdk:use cancels it, and relaunchAfterSdkChange
+  // boots the board again on the new SDK instead of leaving a BootAborted error.
+  isEmuActive: () => view.isActive(),
+  onSdkRelaunch: () => view.relaunchAfterSdkChange(),
+  // Launch stays blocked while the backend swaps the SDK (no boot mid-swap).
+  onSdkChangeBegin: () => view.beginSdkChange(),
+  onSdkChangeEnd: () => view.endSdkChange(),
   // Task 11: the Language section scopes pack calls to the live board.
   getBoard: () => switcher.value,
 });

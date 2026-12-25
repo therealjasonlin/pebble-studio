@@ -8,12 +8,19 @@ import { winPath } from "./winPath.js";
 import { winHostPaths } from "./hostPaths.js";
 import { winSetTzOffsetArgv } from "./pebbleCli.js";
 import * as cli from "./pebbleCli.js";
-import type { WinInputChannel } from "./winInputChannel.js";
+import { readPypkjsPort, type WinInputChannel } from "./winInputChannel.js";
 import { writeWinFakeTime } from "./winTimeShim.js";
 import { spawnLineStream } from "./lineStream.js";
 
-/** Fixed id for the demo pin the Timeline button inserts so the peek is visible. */
-const SAMPLE_PIN_ID = "studio-sample-pin";
+/** Prefix of the demo pin ids. Each insert gets a NEW id: pypkjs keeps a deleted
+ * pin's guid in timeline.db (deleted=1) and ignores any later insert of it ("Pin
+ * was already deleted"), across app sessions too, so a fixed id made every peek
+ * after the first toggle-off show nothing. */
+const SAMPLE_PIN_PREFIX = "studio-sample-pin";
+let samplePinSeq = 0;
+function nextSamplePinId(): string {
+  return `${SAMPLE_PIN_PREFIX}-${Date.now().toString(36)}-${(++samplePinSeq).toString(36)}`;
+}
 
 export interface WinTimeHelper {
   /** Python interpreter that has pebble-tool's libpebble2. */
@@ -49,6 +56,15 @@ export interface WindowsNativeDriverDeps {
    * own pb-activate-health.py next to helperPath. Absent → activation is a no-op
    * ("python helper not provisioned"). */
   healthHelper?: WinTimeHelper;
+  /** Resolved python + the deployed pb-sync-clock.py (winHelpers). When set,
+   * timeFormat follows `emu-time-format` with one SetUTC push of the (faked) clock:
+   * pebble-tool 5.5.1's post_connect no longer sends it on every command, which is
+   * what used to carry a live custom/system time change onto the running watch.
+   * Absent → timeFormat only sets the 12/24h style. Skipped silently when no
+   * emulator is running or the running board has no pypkjs port yet. readPort
+   * (injectable for tests) defaults to the native state file, filtered to the
+   * running board. */
+  clockSync?: WinTimeHelper & { readPort?: (platform: PlatformId) => number | null };
   /** Persistent input channel. When set, button/accelTap go through the long-lived
    * helper (a stdin write, ~0ms) instead of a per-press `pebble emu-button` spawn.
    * Falls back to the inner CLI path when the channel is unavailable (not booted,
@@ -135,6 +151,14 @@ export function healthRetryDecision(
 export class WindowsNativeDriver implements BackendDriver {
   private readonly inner: NativeDriver;
 
+  /** The board start() brought up, until stop()/stopFast(). Null when no emulator runs. */
+  private running: PlatformId | null = null;
+  /** One-shot clock-sync helper in flight: a sync while one runs is skipped (not
+   * queued), so a hung bridge can't pile up helpers under the 5 s keepalive. */
+  private clockSyncInFlight = false;
+  /** Id of the demo pin insertSamplePin last added, until deleteSamplePin. */
+  private samplePinId: string | null = null;
+
   constructor(private readonly deps: WindowsNativeDriverDeps) {
     // The inner NativeDriver builds VNC-agnostic `pebble` commands (cmd "pebble").
     // We wrap its runner so every such command is rewritten to the bundled
@@ -153,7 +177,11 @@ export class WindowsNativeDriver implements BackendDriver {
 
   setPlatform(id: PlatformId): void { this.inner.setPlatform(id); }
 
+  /** The board start() brought up and that is still running, else null. */
+  runningBoard(): PlatformId | null { return this.running; }
+
   async start(id: PlatformId, token?: BootToken, onStep?: OnStep): Promise<VncEndpoint> {
+    this.running = null; // until this boot is live
     const ts = this.deps.timeShim;
     if (ts) {
       // Reset the fake-clock control file to real time BEFORE qemu spawns/realizes.
@@ -178,6 +206,9 @@ export class WindowsNativeDriver implements BackendDriver {
     // on the FIRST button press and the ~300–700ms python-start + connect window
     // swallows those early presses ("takes a few presses to get going"). Best-
     // effort + non-blocking: never delays returning the endpoint.
+    // Mark the board running BEFORE warming: the channel's readPort follows
+    // runningBoard() (createDriver), so it can only find this board's port now.
+    this.running = id;
     this.deps.inputChannel?.warm();
     return { ...endpoint, host: "localhost" };
   }
@@ -185,6 +216,7 @@ export class WindowsNativeDriver implements BackendDriver {
   async stop(): Promise<void> {
     // Terminate the persistent input helper alongside the emulator so it doesn't
     // linger holding a dead pypkjs connection (the next boot respawns it).
+    this.running = null;
     this.deps.inputChannel?.stop();
     return this.inner.stop();
   }
@@ -196,6 +228,7 @@ export class WindowsNativeDriver implements BackendDriver {
    * scenario). Skip the niceties and reap directly: kill sweep first, port
    * settle after. Falls back to stop() when no reaper is wired. */
   async stopFast(): Promise<void> {
+    this.running = null;
     this.deps.inputChannel?.stop();
     if (this.deps.reap) await this.deps.reap();
     else await this.inner.stop();
@@ -261,7 +294,37 @@ export class WindowsNativeDriver implements BackendDriver {
     await writeWinFakeTime(ts.ctlPath, targetUnix, rate);
   }
 
-  async timeFormat(hour24: boolean): Promise<void> { return this.inner.timeFormat(hour24); }
+  async timeFormat(hour24: boolean): Promise<void> {
+    try {
+      await this.inner.timeFormat(hour24);
+    } finally {
+      await this.syncClock();
+    }
+  }
+
+  /** Push SetUTC(fake-or-real now) so a live time change reaches the watch (see
+   * deps.clockSync), and for timeController's CLOCK_KEEPALIVE. Uses the
+   * persistent input channel when it is live (a stdin write), else the one-shot
+   * helper. Best-effort and bounded; never throws. */
+  async syncClock(): Promise<void> {
+    const board = this.running;
+    if (board === null) return; // nothing running → nothing to sync, no log noise
+    if (this.deps.inputChannel?.syncClock()) return;
+    const h = this.deps.clockSync;
+    if (!h) return;
+    const port = h.readPort ? h.readPort(board) : readPypkjsPort(winHostPaths().emuInfo, undefined, board);
+    if (port === null) return; // bridge not up yet; the next boot's post_connect sets the clock
+    if (this.clockSyncInFlight) return; // one already running: skip, don't queue
+    this.clockSyncInFlight = true;
+    try {
+      const r = await (this.deps.run as TimedRunner)(h.pythonExe, [h.helperPath, String(port)], undefined, TZ_PUSH_TIMEOUT_MS);
+      if (r.code !== 0) console.warn(`[time] clock sync exit ${r.code}: ${(r.stderr || r.stdout).trim()}`);
+    } catch (e) {
+      console.warn(`[time] clock sync failed to spawn: ${String(e)}`);
+    } finally {
+      this.clockSyncInFlight = false;
+    }
+  }
   async bluetooth(connected: boolean): Promise<void> { return this.inner.bluetooth(connected); }
   async battery(percent: number, charging: boolean): Promise<void> {
     // Retry past the first-boot bridge-readiness race (see BATTERY_PUSH_* above):
@@ -337,13 +400,18 @@ export class WindowsNativeDriver implements BackendDriver {
   async insertSamplePin(pinTimeUnix: number, title: string): Promise<void> {
     const ch = this.deps.inputChannel;
     if (!ch) throw new Error("input channel unavailable — cannot insert sample pin");
-    const ok = await ch.insertPin(SAMPLE_PIN_ID, pinTimeUnix, title);
+    const id = nextSamplePinId();
+    const ok = await ch.insertPin(id, pinTimeUnix, title);
     if (!ok) throw new Error("failed to insert sample pin");
+    this.samplePinId = id;
   }
 
   async deleteSamplePin(): Promise<void> {
+    const id = this.samplePinId;
+    if (id === null) return; // nothing inserted (this session)
+    this.samplePinId = null;
     // Best-effort: nothing to remove if the channel is gone (emulator stopped).
-    await this.deps.inputChannel?.deletePin(SAMPLE_PIN_ID);
+    await this.deps.inputChannel?.deletePin(id);
   }
 
   /** Create a QEMU snapshot bundle for the board after a cold boot reached Live.

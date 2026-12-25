@@ -1,6 +1,6 @@
 {
   "name": "pebble-studio",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Modern GUI for the qemu-pebble emulator",
   "author": "Jason Lin",
   "main": "dist/main/index.cjs",
@@ -18,7 +18,8 @@
     "start": "electron .",
     "dist": "npm run build && electron-builder --win && node scripts/set-exe-icon.mjs",
     "gen:icon": "node scripts/gen-icon.mjs",
-    "fetch:arm64-qemu": "node scripts/fetch-arm64-qemu.mjs"
+    "fetch:arm64-qemu": "node scripts/fetch-arm64-qemu.mjs",
+    "stage:sdk": "node scripts/stage-bundled-sdk.mjs"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",

@@ -139,6 +139,9 @@ interface TimeDriver {
   /** Deploy + self-test the LD_PRELOAD time shim (cached after first success). */
   ensureTimeShim(): Promise<boolean>;
   timeFormat(hour24: boolean): Promise<void>;
+  /** Push SetUTC carrying the (faked) current time to the running watch. Optional:
+   * drives the CLOCK_KEEPALIVE re-push where the driver supports it. */
+  syncClock?(): Promise<void>;
 }
 
 export interface TimeController {
@@ -188,6 +191,24 @@ const VCLOCK_TICK_MS = 1000;
  */
 const FROZEN_HEAL_DELAYS_MS = [1500, 3500];
 
+/**
+ * CLOCK KEEPALIVE for a custom clock at any rate other than 1x.
+ *
+ * WHY (PebbleOS v4.48.3, verified live on emery and in its source): the firmware
+ * reads the RTC ONCE at boot (services/clock/rtc_sync.c clock_restore_time →
+ * pbl_realtime_set) and then keeps wall time as uptime + offset
+ * (kernel/timekeeping.c), only writing the RTC back periodically. So qemu's
+ * frozen/accelerated fake RTC no longer moves the displayed time on the
+ * emery/gabbro/flint boards: Frozen advanced 1 min/min, where v3.2.0 (fw 4.13,
+ * which follows the RTC) held. SetUTC is the only lever, so re-push the faked
+ * clock on an interval. Frozen: under a minute, so the displayed minute never
+ * ticks over. Accelerated: more often, so the rate reads smoothly at minute
+ * granularity. Harmless on the older boards, whose RTC re-jam carries the same
+ * fake time.
+ */
+export const CLOCK_KEEPALIVE_FROZEN_MS = 20_000;
+export const CLOCK_KEEPALIVE_RATE_MS = 5_000;
+
 export function makeTimeController(
   getDriver: () => TimeDriver | null,
   deps: { now?: () => number; hostTz?: () => string } = {},
@@ -220,9 +241,12 @@ export function makeTimeController(
   // the start of every apply() and on stop() so they never fire after a newer
   // config is applied or after teardown.
   let healTimers: ReturnType<typeof setTimeout>[] = [];
+  // CLOCK_KEEPALIVE interval (see that constant); cleared with the heal timers.
+  let keepalive: ReturnType<typeof setInterval> | null = null;
   function clearHealTimers(): void {
     for (const t of healTimers) clearTimeout(t);
     healTimers = [];
+    if (keepalive) { clearInterval(keepalive); keepalive = null; }
   }
   // In-flight guard for the apply()/reassert host-offset push. setTzOffset opens a
   // connection to the single-client pypkjs bridge; without this, a slow/contended
@@ -397,6 +421,13 @@ export function makeTimeController(
           if (dd) void dd.timeFormat(cfg.hour24).catch(() => { /* emulator gone — non-fatal */ });
         }, delayMs));
       }
+    }
+    if (cfg.source === "custom" && shimReady && RATE_MULT[cfg.rate] !== 1) {
+      const everyMs = RATE_MULT[cfg.rate] === 0 ? CLOCK_KEEPALIVE_FROZEN_MS : CLOCK_KEEPALIVE_RATE_MS;
+      keepalive = setInterval(() => {
+        const dd = getDriver();
+        if (dd?.syncClock) void dd.syncClock().catch(() => { /* emulator gone — non-fatal */ });
+      }, everyMs);
     }
   }
 
