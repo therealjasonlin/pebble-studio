@@ -7,10 +7,19 @@ import { join } from "node:path";
 // The copy step can be made to fail part-way (after landing some files), the way
 // a full disk or a quit mid-copy does. Everything else is the real fs.
 const copyFail: { next: NodeJS.ErrnoException | null; dests: string[] } = { next: null, dests: [] };
+// rename can be made to fail (as AV or the indexer holding a file does) for any
+// (from, to) the predicate picks, on every retry.
+const renameFail: { when: ((from: string, to: string) => boolean) | null } = { when: null };
 vi.mock("node:fs/promises", async (orig) => {
   const real = await orig<typeof import("node:fs/promises")>();
   return {
     ...real,
+    rename: async (from: string, to: string) => {
+      if (renameFail.when?.(from, to)) {
+        throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: "EPERM" });
+      }
+      return real.rename(from, to);
+    },
     cp: async (src: string, dst: string, opts?: Parameters<typeof real.cp>[2]) => {
       copyFail.dests.push(dst);
       await real.cp(src, dst, opts);
@@ -23,7 +32,7 @@ vi.mock("node:fs/promises", async (orig) => {
   };
 });
 
-const { importSdkCore } = await import("../../src/main/backend/sdkController.js");
+const { importSdkCore, restorePendingSdks } = await import("../../src/main/backend/sdkController.js");
 
 const manifest = (ver: string): string => JSON.stringify({ type: "sdk-core", version: ver });
 const noRun = async () => ({ code: 1, stdout: "", stderr: "" });
@@ -45,6 +54,7 @@ const enospc = (): NodeJS.ErrnoException =>
 beforeEach(() => {
   copyFail.next = null;
   copyFail.dests.length = 0;
+  renameFail.when = null;
 });
 
 describe("importSdkCore is atomic (spec: stage in the persist root, then rename into SDKs\\<ver>)", () => {
@@ -140,6 +150,92 @@ describe("importSdkCore is atomic (spec: stage in the persist root, then rename 
       await expect(importSdkCore(t.ctx, archive, { run })).rejects.toThrow(
         "Couldn't extract the SDK archive: tarfile.ReadError: file could not be opened successfully",
       );
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+});
+
+describe("the previous SDK survives a swap that can't finish (re-review fix)", () => {
+  async function withPrevious() {
+    const t = await setup();
+    const verDir = join(t.persist, "SDKs", "4.33.1");
+    await mkdir(join(verDir, "sdk-core"), { recursive: true });
+    await writeFile(join(verDir, "sdk-core", "manifest.json"), manifest("4.33.1"));
+    await writeFile(join(verDir, "sdk-core", ".complete"), "4.33.1");
+    await writeFile(join(verDir, "sdk-core", "old.txt"), "previous build");
+    await writeFile(join(verDir, ".full-launcher"), "1");
+    return { ...t, verDir };
+  }
+
+  it("keeps the previous files when the forward rename and a restore rename both fail, and restores them at init", async () => {
+    const t = await withPrevious();
+    try {
+      const target = join(t.verDir, "sdk-core");
+      // Forward rename (staged copy -> SDKs\<ver>\sdk-core) fails, and so does
+      // putting the old sdk-core back.
+      renameFail.when = (from, to) => to === target;
+      const err = await importSdkCore(t.ctx, t.pick, { run: noRun }).catch((e: Error) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toBe(
+        "Couldn't finish installing SDK 4.33.1, and its previous copy couldn't be put back yet. " +
+          "It is kept and will be restored the next time Pebble Studio starts.",
+      );
+      // The previous files still exist on disk, outside the swept .download-tmp.
+      const pending = join(t.persist, ".sdk-restore");
+      const [entry] = await readdir(pending);
+      expect(await readFile(join(pending, entry, "sdk-core", "old.txt"), "utf8")).toBe("previous build");
+      // The marker, whose restore succeeded, is back in place.
+      expect(existsSync(join(t.verDir, ".full-launcher"))).toBe(true);
+
+      // Next launch: the init restore puts the previous sdk-core back.
+      renameFail.when = null;
+      await restorePendingSdks(t.persist);
+      expect(await readFile(join(target, "old.txt"), "utf8")).toBe("previous build");
+      expect(existsSync(join(target, ".complete"))).toBe(true);
+      expect(await readdir(pending).catch(() => [])).toEqual([]);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  }, 20000);
+
+  it("init restores a previous tree left aside by a quit mid-swap", async () => {
+    const t = await setup();
+    try {
+      const aside = join(t.persist, ".sdk-restore", "4.17-0a1b2c3d4e5f");
+      await mkdir(join(aside, "sdk-core"), { recursive: true });
+      await writeFile(join(aside, "sdk-core", ".complete"), "4.17");
+      await writeFile(join(aside, ".full-launcher"), "1");
+      await mkdir(join(t.persist, "SDKs", "4.17", "toolchain"), { recursive: true });
+      await restorePendingSdks(t.persist);
+      expect(existsSync(join(t.persist, "SDKs", "4.17", "sdk-core", ".complete"))).toBe(true);
+      expect(existsSync(join(t.persist, "SDKs", "4.17", ".full-launcher"))).toBe(true);
+      expect(existsSync(aside)).toBe(false);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("init drops a previous tree once the new copy did land", async () => {
+    const t = await setup();
+    try {
+      const aside = join(t.persist, ".sdk-restore", "4.17-0a1b2c3d4e5f");
+      await mkdir(join(aside, "sdk-core"), { recursive: true });
+      await writeFile(join(aside, "sdk-core", "old.txt"), "old");
+      await writeFile(join(aside, ".full-launcher"), "1");
+      const core = join(t.persist, "SDKs", "4.17", "sdk-core");
+      await mkdir(core, { recursive: true });
+      await writeFile(join(core, ".complete"), "4.17");
+      await restorePendingSdks(t.persist);
+      expect(existsSync(join(core, "old.txt"))).toBe(false);
+      // The new import loads stock, so the old overlay marker stays gone.
+      expect(existsSync(join(t.persist, "SDKs", "4.17", ".full-launcher"))).toBe(false);
+      expect(existsSync(aside)).toBe(false);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("init ignores entries that aren't a version-id name", async () => {
+    const t = await setup();
+    try {
+      const odd = join(t.persist, ".sdk-restore", "..-x");
+      await mkdir(join(t.persist, ".sdk-restore", "notes"), { recursive: true });
+      await restorePendingSdks(t.persist);
+      expect(existsSync(join(t.persist, ".sdk-restore", "notes"))).toBe(true);
+      expect(existsSync(odd)).toBe(false);
     } finally { await rm(t.root, { recursive: true, force: true }); }
   });
 });

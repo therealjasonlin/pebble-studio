@@ -24,7 +24,7 @@ import { deployWinHelpers } from "./backend/winHelpers.js";
 import { makeLanguageController, type LanguageController, type PackRef, type Selection } from "./backend/languageController.js";
 import { makeLangHandlers, kickLangReassert } from "./langIpc.js";
 import { ensureWinSdkProvisioned, pickSdkVersion, realProvisionFs, readActiveSdkOverride } from "./backend/winSdkProvision.js";
-import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherToActiveSdk, revertFullLauncherOnActiveSdk, importSdkCore, listLocalSdks, useSdk, removeSdk, reapplyOverlayIfStale } from "./backend/sdkController.js";
+import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherToActiveSdk, revertFullLauncherOnActiveSdk, importSdkCore, listLocalSdks, useSdk, removeSdk, reapplyOverlayIfStale, restorePendingSdks } from "./backend/sdkController.js";
 import { mergeSdkRows, parseSdkIndex, classifyRemoteRow, BUNDLED_PEBBLE_TOOL_VERSION, type SdkListResult, type SdkRow } from "./backend/sdkCatalog.js";
 import { downloadSdk, cancelInFlightDownload, isDownloadInFlight, sweepDownloadTmp } from "./backend/sdkDownload.js";
 import { electronHttpGet } from "./backend/sdkHttp.js";
@@ -580,6 +580,10 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     if (process.platform === "win32" && kind === "windows-native") {
       try {
         const ctx = await defaultCtx();
+        // First, put back any previous SDK copy an import moved aside and never
+        // finished swapping (a quit mid-swap, or a failed put-back), before
+        // anything reads SDKs and before the download-tmp sweep.
+        await restorePendingSdks(path.win32.join(pebbleDataDir(ctx), "pebble-sdk")).catch(() => {});
         // An upgrading user's active override may carry an older full-launcher
         // overlay; provisioning skips the firmware refresh under an override, so
         // refresh it here, before provisioning or any pre-boot.

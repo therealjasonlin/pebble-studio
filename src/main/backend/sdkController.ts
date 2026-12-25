@@ -597,26 +597,42 @@ export async function importSdkCore(
     //     firmware, and Revert would restore the PREVIOUS build's blobs. They are
     //     moved aside, not deleted, so a failed final rename can put them back.
     //     Other siblings (toolchain) stay.
+    //     The aside dir is under .sdk-restore, NOT the swept work dir: if a
+    //     put-back fails, or the app quits mid-swap, the previous copy survives
+    //     and restorePendingSdks puts it back at the next launch.
     const versionDir = winPath.join(persistSdkRoot, "SDKs", version);
     const createdVersionDir = !(await exists(versionDir));
     await mkdir(versionDir, { recursive: true });
-    const aside = winPath.join(workDir, "previous");
+    const aside = winPath.join(persistSdkRoot, SDK_RESTORE_DIR, `${version}-${randomBytes(6).toString("hex")}`);
     await mkdir(aside, { recursive: true });
     const moved: string[] = [];
     try {
-      for (const name of ["sdk-core", FULL_LAUNCHER_MARKER, STOCK_FW_STASH]) {
+      for (const name of SWAPPED_ENTRIES) {
         if (!(await exists(winPath.join(versionDir, name)))) continue;
         await renameRetry(winPath.join(versionDir, name), winPath.join(aside, name));
         moved.push(name);
       }
       await renameRetry(staged, target);
     } catch (e) {
+      let restored = true;
       for (const name of moved.reverse()) {
-        await renameRetry(winPath.join(aside, name), winPath.join(versionDir, name)).catch(() => {});
+        await renameRetry(winPath.join(aside, name), winPath.join(versionDir, name)).catch(() => { restored = false; });
       }
+      if (!restored) {
+        // Keep the aside dir: it holds the user's previous copy.
+        console.warn(`[sdk] previous SDK ${version} kept at ${aside} after a failed swap: ${String(e)}`);
+        throw new Error(
+          `Couldn't finish installing SDK ${version}, and its previous copy couldn't be put back yet. ` +
+            "It is kept and will be restored the next time Pebble Studio starts.",
+        );
+      }
+      await rm(aside, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
       if (createdVersionDir) await rm(versionDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
       throw e;
     }
+    // The new copy is in place; the previous one is no longer needed. A failed
+    // delete is harmless: restorePendingSdks drops it once it sees the new copy.
+    await rm(aside, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
 
     // Drop any QEMU snapshot bundles for this version: they may hold a restore
     // image of DIFFERENT firmware bytes under the same key, and an instant-launch
@@ -627,8 +643,53 @@ export async function importSdkCore(
     if ((e as NodeJS.ErrnoException)?.code === "ENOSPC") throw await diskFullError(persistSdkRoot, "install the SDK");
     throw e;
   } finally {
-    // The extract, the staged copy (on failure) and the previous sdk-core.
+    // The extract and (on failure) the staged copy.
     await rm(workDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  }
+}
+
+/** Under `<persist>\pebble-sdk`: where an import moves the previous copy aside
+ * during its swap. Kept outside .download-tmp so the init sweep never deletes it. */
+export const SDK_RESTORE_DIR = ".sdk-restore";
+/** What an import's swap moves aside from `SDKs\<ver>`. */
+const SWAPPED_ENTRIES = ["sdk-core", FULL_LAUNCHER_MARKER, STOCK_FW_STASH] as const;
+
+/**
+ * At init, before the download-tmp sweep: settle every swap an import left
+ * unfinished (a quit mid-swap, or a put-back that failed). For each
+ * `.sdk-restore\<ver>-<id>`: if `SDKs\<ver>\sdk-core` is complete, the new copy
+ * landed and the previous one is dropped; otherwise the previous entries are
+ * moved back where nothing has taken their place. The dir is removed only once
+ * it is empty of anything still needed. Never throws.
+ */
+export async function restorePendingSdks(persistSdkRoot: string): Promise<void> {
+  const root = winPath.join(persistSdkRoot, SDK_RESTORE_DIR);
+  for (const name of await readdir(root).catch(() => [] as string[])) {
+    const m = /^(\d+(?:\.\d+)+)-[0-9a-f]+$/.exec(name);
+    if (!m) continue;
+    const aside = winPath.join(root, name);
+    const versionDir = winPath.join(persistSdkRoot, "SDKs", m[1]);
+    try {
+      if (!(await exists(winPath.join(versionDir, "sdk-core", SDK_COMPLETE_MARKER)))) {
+        await mkdir(versionDir, { recursive: true });
+        let all = true;
+        for (const entry of SWAPPED_ENTRIES) {
+          const from = winPath.join(aside, entry);
+          if (!(await exists(from))) continue;
+          const to = winPath.join(versionDir, entry);
+          // A half-landed sdk-core without .complete is not a usable SDK; the
+          // complete previous copy wins.
+          if (entry === "sdk-core") await rm(to, { recursive: true, force: true, maxRetries: 3 });
+          else if (await exists(to)) continue;
+          await renameRetry(from, to).catch(() => { all = false; });
+        }
+        if (!all) continue; // try again next launch
+        console.log(`[sdk] restored the previous SDK ${m[1]} after an unfinished install`);
+      }
+      await rm(aside, { recursive: true, force: true, maxRetries: 3 });
+    } catch (err) {
+      console.warn(`[sdk] couldn't settle ${aside}: ${String(err)}`);
+    }
   }
 }
 
