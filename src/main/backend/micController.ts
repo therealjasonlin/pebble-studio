@@ -82,6 +82,9 @@ export class MicController {
     return this.set({ running: true, source: clean });
   }
 
+  /** Surface a non-fatal problem (e.g. a failed permission re-apply) through status.error. */
+  noteError(error: string): void { this.set({ ...this.st, error }); }
+
   stop(): MicStatus {
     const was = this.child !== null || this.st.running;
     this.killChild();

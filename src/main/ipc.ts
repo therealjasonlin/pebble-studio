@@ -51,7 +51,7 @@ import { PluginLibrary } from "./pluginLibrary.js";
 import { PluginController, kickPluginReassert } from "./backend/pluginController.js";
 import { MicController } from "./backend/micController.js";
 import { PhonePrefs } from "./phonePrefs.js";
-import { permissionArgs } from "./backend/pebbleCli.js";
+import { applyMicPermission, reapplyMicPermissions, normalizeUuid } from "./micPermissions.js";
 import { boardHasMic, type MicPermission, type MicPermissionRow, type MicSource } from "../shared/phone.js";
 
 let driver: BackendDriver | null = null;
@@ -380,6 +380,14 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     board: () => (emuLive ? currentPlatform : null),
     emit: (s) => { getMainWindow()?.webContents.send("mic:status", s); },
   });
+  // Re-apply saved non-default mic permissions after EVERY successful start (runPostLive,
+  // sim:set reboot, install bridge recovery, loaded:clear). Fire-and-forget; failures log + surface in mic status.
+  const kickMicPermissions = (id: PlatformId, token?: BootToken): void => {
+    if (token?.cancelled) return;
+    void reapplyMicPermissions(driver?.runPebble?.bind(driver), id, phonePrefs.nonDefault()).then((err) => {
+      if (err) { console.error(`[mic] permission re-apply: ${err}`); mic.noteError(err); }
+    }).catch(() => { /* non-fatal */ });
+  };
   const teardownEmulator = async (opts?: { quit?: boolean }): Promise<void> => {
     if (opts?.quit) quitting = true;
     teardownGen++;
@@ -585,6 +593,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // the clean reboot below via bridgeMonitor.start(platformId).
     bridgeMonitor.stop();
     // 1. Stop the running emulator so wipe can safely delete its files.
+    mic.stop();
     try { await driver!.stop(); } catch { /* ignore — may already be stopped */ }
     loaded.clear();
     // 2. Wipe all emulator data (all platforms for the current SDK version).
@@ -592,6 +601,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // 3. Reboot the current platform clean — WITHOUT reinstalling library apps
     //    (that's what "clear" means: the watch starts fresh with no user apps).
     await driver!.start(platformId);
+    kickMicPermissions(platformId);
     await battery.reassert(); // re-assert the chosen battery level on the clear-rebooted emulator (before the time push: emu-battery's connect re-syncs host time)
     applyTimeAndCalendar(); // re-assert time settings on the clear-rebooted emulator (fire-and-forget)
     bridgeMonitor.start(platformId);
@@ -733,12 +743,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // (the controller caps its own retries and never throws). No-op on non-native
     // backends and when no language is selected. runPostLive runs exactly once per
     // launch (cold boot + warm-standby claim), so this reassert does too.
-    // Re-apply per-app mic permissions (they live in the emulator's pypkjs state). Fire-and-forget.
-    if (boardHasMic(id) && !token.cancelled) {
-      for (const [uuid, p] of phonePrefs.nonDefault()) {
-        void driver?.runPebble?.(permissionArgs(uuid, p)).catch(() => { /* non-fatal */ });
-      }
-    }
+    kickMicPermissions(id, token); // saved mic permissions live in the emulator: re-apply after every boot
     kickLangReassert(getLang, id, (m) => console.error(m));
     // Same for plugins: they live in the emulator's pypkjs cache, so reinstall the library after every boot.
     if (!token.cancelled) kickPluginReassert(() => plugins, (m) => console.error(m), () => token.cancelled);
@@ -945,6 +950,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           const token: BootToken = { cancelled: false };
           currentBootToken = token;
           await driver!.start(currentPlatform!, token);
+          kickMicPermissions(currentPlatform!, token);
           applyTimeAndCalendar();
           if (!token.cancelled) bridgeMonitor.start(currentPlatform!);
           if (!token.cancelled) { emuLive = true; startAppLog(currentPlatform!); }
@@ -1008,21 +1014,25 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     for (const p of library.list()) {
       try {
         const info = await pbwCache.get(p);
-        if (!info.usesMicrophone || !info.uuid || seen.has(info.uuid)) continue;
-        seen.add(info.uuid);
-        rows.push({ uuid: info.uuid, name: info.name, permission: phonePrefs.micPermission(info.uuid) });
+        const u = normalizeUuid(info.uuid);
+        if (!info.usesMicrophone || !u || seen.has(u)) continue;
+        seen.add(u);
+        rows.push({ uuid: u, name: info.name, permission: phonePrefs.micPermission(u) });
       } catch { /* unreadable pbw: skip */ }
     }
     return rows;
   });
   ipcMain.handle("mic:setPermission", async (e, uuid: unknown, p: unknown) => {
     assertMainSender(e);
-    if (typeof uuid !== "string" || !uuid || (p !== "grant" && p !== "deny" && p !== "default")) throw new Error("invalid mic:setPermission arguments");
+    const u = normalizeUuid(uuid);
+    if (!u || (p !== "grant" && p !== "deny" && p !== "default")) throw new Error("invalid mic:setPermission arguments");
     const perm: MicPermission = p;
-    phonePrefs.setMicPermission(uuid, perm);
-    if (emuLive && boardHasMic(currentPlatform) && driver?.runPebble) {
-      try { await driver.runPebble(permissionArgs(uuid, perm)); } catch (err) { console.error(`[mic] emu-permission failed: ${String(err)}`); }
+    // Live mic board: apply first; on failure throw and DON'T save (the renderer shows the error).
+    if (emuLive && boardHasMic(currentPlatform)) {
+      const err = await applyMicPermission(driver?.runPebble?.bind(driver), currentPlatform, u, perm);
+      if (err) throw new Error(err);
     }
+    phonePrefs.setMicPermission(u, perm);
   });
   ipcMain.handle("plugins:list", async (e) => {
     assertMainSender(e);
@@ -1064,6 +1074,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           currentBootToken = token;
           await requireDriver().start(platform, token);
           if (token.cancelled) throw new Error("Bridge recovery boot was cancelled.");
+          kickMicPermissions(platform, token);
 
           applyTimeAndCalendar();
           bridgeMonitor.start(platform);
