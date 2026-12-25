@@ -92,6 +92,12 @@ describe("PhoneDataView", () => {
     expect(api.fixturesSaveForm).toHaveBeenLastCalledWith("phone", expect.objectContaining({ battery: 55 }), 3, true);
   });
 
+  it("music form explains which watch app shows what", async () => {
+    await mount();
+    expect(form("music").textContent).toContain(
+      "Watch apps that use the Music plugin show this track. The watch's Music app shows music only from \u201CUse music playing on this PC\u201D.");
+  });
+
   it("pc music switch disables music fields and shows live track", async () => {
     await mount(state(), { enabled: true, running: true, track: { title: "Live", artist: "Band", album: "LP", playing: true } });
     expect(field("music", "title").disabled).toBe(true);

@@ -372,7 +372,8 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
       const album = textField(ctx, "album", "Album", d.album);
       const playing = checkField(ctx, "playing", "Playing", d.playing);
       const nothing = h("p", "pd-empty", "Nothing playing");
-      body.append(sw.el, sub, title.row, artist.row, album.row, playing.row, nothing);
+      const note = h("p", "pd-hint", "Watch apps that use the Music plugin show this track. The watch's Music app shows music only from \u201CUse music playing on this PC\u201D.");
+      body.append(sw.el, sub, title.row, artist.row, album.row, playing.row, nothing, note);
       function applyLive(): void {
         const on = music.enabled;
         sw.set(on);
