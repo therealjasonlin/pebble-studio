@@ -630,8 +630,10 @@ export async function importSdkCore(
       if (createdVersionDir) await rm(versionDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
       throw e;
     }
-    // The new copy is in place; the previous one is no longer needed. A failed
-    // delete is harmless: restorePendingSdks drops it once it sees the new copy.
+    // The new copy is in place; the previous one is no longer needed. Record
+    // that first, so a failed delete (or a quit) leaves an aside dir that
+    // restorePendingSdks knows to drop rather than restore.
+    await writeFile(winPath.join(aside, SWAP_LANDED_MARKER), version).catch(() => {});
     await rm(aside, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
 
     // Drop any QEMU snapshot bundles for this version: they may hold a restore
@@ -651,16 +653,19 @@ export async function importSdkCore(
 /** Under `<persist>\pebble-sdk`: where an import moves the previous copy aside
  * during its swap. Kept outside .download-tmp so the init sweep never deletes it. */
 export const SDK_RESTORE_DIR = ".sdk-restore";
+/** Written into an aside dir once the new copy has been renamed into place. */
+const SWAP_LANDED_MARKER = ".landed";
 /** What an import's swap moves aside from `SDKs\<ver>`. */
 const SWAPPED_ENTRIES = ["sdk-core", FULL_LAUNCHER_MARKER, STOCK_FW_STASH] as const;
 
 /**
  * At init, before the download-tmp sweep: settle every swap an import left
  * unfinished (a quit mid-swap, or a put-back that failed). For each
- * `.sdk-restore\<ver>-<id>`: if `SDKs\<ver>\sdk-core` is complete, the new copy
- * landed and the previous one is dropped; otherwise the previous entries are
- * moved back where nothing has taken their place. The dir is removed only once
- * it is empty of anything still needed. Never throws.
+ * `.sdk-restore\<ver>-<id>`: when it carries `.landed`, the new copy is in place
+ * and the previous one is dropped. Otherwise every entry the version dir lacks
+ * is moved back (the marker and stash, and sdk-core unless a complete one is
+ * already there: a half-landed one is replaced). The dir is removed only when
+ * nothing in it is still needed. Never throws.
  */
 export async function restorePendingSdks(persistSdkRoot: string): Promise<void> {
   const root = winPath.join(persistSdkRoot, SDK_RESTORE_DIR);
@@ -670,21 +675,27 @@ export async function restorePendingSdks(persistSdkRoot: string): Promise<void> 
     const aside = winPath.join(root, name);
     const versionDir = winPath.join(persistSdkRoot, "SDKs", m[1]);
     try {
-      if (!(await exists(winPath.join(versionDir, "sdk-core", SDK_COMPLETE_MARKER)))) {
+      if (!(await exists(winPath.join(aside, SWAP_LANDED_MARKER)))) {
         await mkdir(versionDir, { recursive: true });
         let all = true;
+        let restored = 0;
         for (const entry of SWAPPED_ENTRIES) {
           const from = winPath.join(aside, entry);
           if (!(await exists(from))) continue;
           const to = winPath.join(versionDir, entry);
-          // A half-landed sdk-core without .complete is not a usable SDK; the
-          // complete previous copy wins.
-          if (entry === "sdk-core") await rm(to, { recursive: true, force: true, maxRetries: 3 });
-          else if (await exists(to)) continue;
-          await renameRetry(from, to).catch(() => { all = false; });
+          if (entry === "sdk-core") {
+            // A complete sdk-core is already back (its put-back worked); a
+            // half-landed one without .complete is not a usable SDK, so the
+            // complete previous copy replaces it.
+            if (await exists(winPath.join(to, SDK_COMPLETE_MARKER))) continue;
+            await rm(to, { recursive: true, force: true, maxRetries: 3 });
+          } else if (await exists(to)) {
+            continue;
+          }
+          await renameRetry(from, to).then(() => { restored++; }, () => { all = false; });
         }
         if (!all) continue; // try again next launch
-        console.log(`[sdk] restored the previous SDK ${m[1]} after an unfinished install`);
+        if (restored > 0) console.log(`[sdk] restored the previous SDK ${m[1]} after an unfinished install`);
       }
       await rm(aside, { recursive: true, force: true, maxRetries: 3 });
     } catch (err) {

@@ -210,6 +210,32 @@ describe("the previous SDK survives a swap that can't finish (re-review fix)", (
     } finally { await rm(t.root, { recursive: true, force: true }); }
   });
 
+  it("keeps the marker and stash when only their put-back fails, and restores them at init", async () => {
+    const t = await withPrevious();
+    try {
+      await mkdir(join(t.verDir, ".stock-fw", "emery"), { recursive: true });
+      await writeFile(join(t.verDir, ".stock-fw", "emery", "qemu_micro_flash.bin"), "STOCK");
+      const target = join(t.verDir, "sdk-core");
+      // The forward rename fails, the sdk-core put-back succeeds, and the
+      // marker and stash put-backs fail.
+      renameFail.when = (from, to) =>
+        (to === target && from.includes(".download-tmp")) ||
+        to === join(t.verDir, ".full-launcher") ||
+        to === join(t.verDir, ".stock-fw");
+      await expect(importSdkCore(t.ctx, t.pick, { run: noRun })).rejects.toThrow(/will be restored the next time/);
+      expect(await readFile(join(target, "old.txt"), "utf8")).toBe("previous build");
+      expect(existsSync(join(target, ".complete"))).toBe(true);
+      expect(existsSync(join(t.verDir, ".full-launcher"))).toBe(false);
+
+      renameFail.when = null;
+      await restorePendingSdks(t.persist);
+      expect(existsSync(join(t.verDir, ".full-launcher"))).toBe(true);
+      expect(await readFile(join(t.verDir, ".stock-fw", "emery", "qemu_micro_flash.bin"), "utf8")).toBe("STOCK");
+      expect(await readFile(join(target, "old.txt"), "utf8")).toBe("previous build");
+      expect(await readdir(join(t.persist, ".sdk-restore")).catch(() => [])).toEqual([]);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  }, 20000);
+
   it("init drops a previous tree once the new copy did land", async () => {
     const t = await setup();
     try {
@@ -217,6 +243,7 @@ describe("the previous SDK survives a swap that can't finish (re-review fix)", (
       await mkdir(join(aside, "sdk-core"), { recursive: true });
       await writeFile(join(aside, "sdk-core", "old.txt"), "old");
       await writeFile(join(aside, ".full-launcher"), "1");
+      await writeFile(join(aside, ".landed"), "4.17");
       const core = join(t.persist, "SDKs", "4.17", "sdk-core");
       await mkdir(core, { recursive: true });
       await writeFile(join(core, ".complete"), "4.17");
