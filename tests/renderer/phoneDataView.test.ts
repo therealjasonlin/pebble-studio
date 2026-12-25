@@ -165,3 +165,46 @@ describe("PhoneDataView", () => {
     expect(panel.phoneDataEl.querySelector('[data-form="phone"]')).not.toBeNull();
   });
 });
+
+describe("PhoneDataView: base rev after watch changes", () => {
+  it("dirty form saves with the load-time rev, conflict offers Save anyway", async () => {
+    await mount(state({ rev: 3 }));
+    type(field("music", "title"), "Mine");
+    fixturesCb(state({ rev: 9, watchChanged: ["music/track"] }));
+    await settle();
+    api.fixturesSaveForm.mockResolvedValueOnce({ ok: false, conflict: ["music/track"] });
+    btn(form("music"), "Save").click();
+    await settle();
+    expect(api.fixturesSaveForm).toHaveBeenLastCalledWith("music", expect.objectContaining({ title: "Mine" }), 3, undefined);
+    btn(form("music"), "Save anyway").click();
+    await settle();
+    expect(api.fixturesSaveForm).toHaveBeenLastCalledWith("music", expect.objectContaining({ title: "Mine" }), 3, true);
+  });
+
+  it("dirty JSON gets the banner, keeps text, saves with load-time rev", async () => {
+    await mount(state({ rev: 3 }));
+    const ta = document.querySelector<HTMLTextAreaElement>(".pd-json textarea")!;
+    ta.value = '{"a":[]}';
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    fixturesCb(state({ rev: 9, watchChanged: ["music/track"] }));
+    await settle();
+    expect(document.querySelector(".pd-json .pd-banner")!.textContent).toContain("Changed on the watch");
+    expect(ta.value).toBe('{"a":[]}');
+    btn(document.querySelector<HTMLElement>(".pd-json")!, "Save").click();
+    await settle();
+    expect(api.fixturesSaveAll).toHaveBeenLastCalledWith('{"a":[]}', 3, undefined);
+  });
+
+  it("a failed forced JSON save shows the error inline", async () => {
+    await mount(state({ rev: 3 }));
+    const json = document.querySelector<HTMLElement>(".pd-json")!;
+    api.fixturesSaveAll.mockResolvedValueOnce({ ok: false, conflict: ["music/track"] });
+    btn(json, "Save").click();
+    await settle();
+    api.fixturesSaveAll.mockResolvedValueOnce({ ok: false, error: "Disk full" });
+    btn(json, "Save anyway").click();
+    await settle();
+    expect(api.fixturesSaveAll).toHaveBeenLastCalledWith(expect.any(String), 3, true);
+    expect(json.querySelector(".pd-error")!.textContent).toBe("Disk full");
+  });
+});

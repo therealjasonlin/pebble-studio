@@ -182,7 +182,7 @@ interface FormDef {
 }
 interface FormRuntime {
   def: FormDef; el: HTMLElement; body: HTMLElement; bannerHost: HTMLElement; err: HTMLElement;
-  built: FormBuilt | null; dirty: boolean; saveBtn: ReturnType<typeof button>; resetBtn: ReturnType<typeof button>;
+  built: FormBuilt | null; dirty: boolean; loadedRev: number; saveBtn: ReturnType<typeof button>; resetBtn: ReturnType<typeof button>;
 }
 
 export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?: () => void } = {}): PhoneDataView {
@@ -229,6 +229,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     rt.built = rt.def.build(rt.body, ctx);
     rt.built.live?.();
     rt.dirty = false;
+    rt.loadedRev = st.rev;
     clearBanner(rt);
     showError(rt, null);
     const ro = rt.def.readOnly?.() ?? false;
@@ -243,7 +244,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     if (!rt.built) return;
     const draft = reset ? null : rt.built.read();
     let res: FixturesSaveResult;
-    try { res = await api.fixturesSaveForm(rt.def.id, draft as never, st.rev, force ? true : undefined); }
+    try { res = await api.fixturesSaveForm(rt.def.id, draft as never, rt.loadedRev, force ? true : undefined); }
     catch (e) { res = { ok: false, error: e instanceof Error ? e.message : String(e) }; }
     if (disposed) return;
     if (res.ok) {
@@ -460,7 +461,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     const resetBtn = button({ label: "Reset to defaults", variant: "quiet", onClick: () => save(rt, false, true) });
     foot.append(saveBtn.el, resetBtn.el);
     el.append(head, bannerHost, body, err, foot);
-    rt = { def, el, body, bannerHost, err, built: null, dirty: false, saveBtn, resetBtn };
+    rt = { def, el, body, bannerHost, err, built: null, dirty: false, loadedRev: 0, saveBtn, resetBtn };
     runtimes.set(def.id, rt);
     root.append(el);
   }
@@ -479,9 +480,29 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
   jsonErr.hidden = true;
   let jsonDirty = false;
   jsonText.addEventListener("input", () => { jsonDirty = true; });
-  const jsonSave = button({ label: "Save", variant: "primary", onClick: async () => {
+  let jsonLoadedRev = 0;
+  const jsonShowBanner = (withForce: boolean): void => {
+    const b = h("div", "pd-banner");
+    b.setAttribute("role", "status");
+    b.append(h("span", "pd-banner__text", "Changed on the watch"));
+    const reload = h("button", "pd-link", "Reload"); reload.type = "button";
+    reload.addEventListener("click", () => {
+      api.fixturesGet().then((s) => {
+        if (disposed) return;
+        st = s; jsonBanner.replaceChildren(); jsonErr.hidden = true; paintJson(true);
+      }).catch((e) => { jsonErr.hidden = false; jsonErr.textContent = e instanceof Error ? e.message : "Couldn't reload"; });
+    });
+    b.append(reload);
+    if (withForce) {
+      const force = h("button", "pd-link", "Save anyway"); force.type = "button";
+      force.addEventListener("click", () => { void saveJson(true); });
+      b.append(force);
+    }
+    jsonBanner.replaceChildren(b);
+  };
+  async function saveJson(force: boolean): Promise<void> {
     let res: FixturesSaveResult;
-    try { res = await api.fixturesSaveAll(jsonText.value, st.rev, undefined); }
+    try { res = await api.fixturesSaveAll(jsonText.value, jsonLoadedRev, force ? true : undefined); }
     catch (e) { res = { ok: false, error: e instanceof Error ? e.message : String(e) }; }
     if (disposed) return;
     if (res.ok) {
@@ -490,19 +511,14 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
       paintJson(true);
       for (const rt of runtimes.values()) paintForm(rt);
     } else if (res.conflict) {
-      const b = h("div", "pd-banner");
-      b.append(h("span", "pd-banner__text", "Changed on the watch"));
-      const reload = h("button", "pd-link", "Reload"); reload.type = "button";
-      reload.addEventListener("click", () => { void api.fixturesGet().then((s) => { st = s; paintJson(true); }); });
-      const force = h("button", "pd-link", "Save anyway"); force.type = "button";
-      force.addEventListener("click", () => { void api.fixturesSaveAll(jsonText.value, st.rev, true).then((r) => { if (r.ok && r.state) { st = r.state; paintJson(true); } }); });
-      b.append(reload, force);
-      jsonBanner.replaceChildren(b);
+      jsonErr.hidden = true;
+      jsonShowBanner(true);
     } else {
       jsonErr.hidden = false;
       jsonErr.textContent = res.error || "Couldn't save";
     }
-  } });
+  }
+  const jsonSave = button({ label: "Save", variant: "primary", onClick: () => saveJson(false) });
   jsonDetails.append(
     h("p", "pd-hint", "Keys you remove go back to the emulator's defaults."),
     jsonBanner, jsonText, jsonErr, jsonSave.el,
@@ -514,6 +530,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     if (!force && jsonDirty) return;
     jsonText.value = JSON.stringify(st.fixtures ?? {}, null, 2);
     jsonDirty = false;
+    jsonLoadedRev = st.rev;
   }
 
   const paintLoadError = (): void => {
@@ -548,6 +565,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
       if (!rt.dirty) { paintForm(rt); continue; }
       if (FORM_KEYS[rt.def.id].some((k) => s.watchChanged.includes(k))) showBanner(rt, false);
     }
+    if (jsonDirty && s.watchChanged.length > 0) jsonShowBanner(false);
     paintJson();
     void api.simGet().then((c) => { if (!disposed) sim = c; }).catch(() => {});
   }));
