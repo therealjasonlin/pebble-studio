@@ -327,6 +327,12 @@ function showPane(id: string): void {
   if (!next) return;
   pane.replaceChildren(next);
   if (id === "plugins") void pluginsPanel.refresh();
+  if (id === "settings") {
+    // Opening Settings acknowledges the update flags: clear the dot now; the
+    // resulting updates event confirms it.
+    navRail.setDot("settings", false);
+    void window.studio.updatesSeen().catch(() => {});
+  }
 }
 
 const navRail = new NavRail(
@@ -336,6 +342,15 @@ const navRail = new NavRail(
 );
 document.getElementById("nav-rail-host")!.appendChild(navRail.el);
 showPane(navRail.value);
+
+// Update flags: the dot on the Settings rail icon, the "New" SDK row and the
+// Language panel's Update button.
+function applyUpdateFlags(f: UpdateFlags): void {
+  navRail.setDot("settings", f.settingsDot && navRail.value !== "settings");
+  settings.setUpdateFlags(f);
+}
+window.studio.onUpdates(applyUpdateFlags);
+void window.studio.updatesGet().then(applyUpdateFlags).catch(() => {});
 
 // First paint: the `app-enter` class gives the shell one plain opacity fade
 // (see app.css); `prefers-reduced-motion` makes it instant. The class is dropped

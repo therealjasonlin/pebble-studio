@@ -300,3 +300,34 @@ describe("LanguagePanel (mounted)", () => {
     expect(api.catalog).toHaveBeenCalledWith("emery");
   });
 });
+
+describe("LanguagePanel coverage and updates", () => {
+  it("language panel shows coverage and Update for listed locale", async () => {
+    document.body.replaceChildren();
+    const core: CatalogEntry[] = [
+      { isoLocal: "fr_FR", name: "French", localName: "Français", version: 3, file: "fr.pbl", source: "core", translated: 748, total: 849 },
+      { isoLocal: "de_DE", name: "German", localName: "Deutsch", version: 2, file: "de.pbl" },
+    ];
+    const api = makeApi({ catalog: vi.fn().mockResolvedValue({ entries: core }) });
+    const panel = new LanguagePanel(() => "basalt", api);
+    document.body.append(panel.el);
+    await panel.refresh();
+    const sel = panel.el.querySelector<HTMLSelectElement>(".lang-select")!;
+    sel.value = "fr_FR";
+    sel.dispatchEvent(new Event("change"));
+    expect(panel.el.querySelector(".lang-coverage")!.textContent).toBe("748 of 849 strings");
+    const upd = panel.el.querySelector<HTMLButtonElement>(".lang-update")!;
+    expect(upd.hidden).toBe(true);
+    panel.setPackUpdates({ basalt: ["fr_FR"] });
+    expect(upd.hidden).toBe(false);
+    expect(api.install).not.toHaveBeenCalled();
+    upd.click();
+    await panel.whenIdle();
+    expect(api.install).toHaveBeenCalledWith("basalt", { source: "catalog", entry: core[0] });
+    sel.value = "de_DE";
+    sel.dispatchEvent(new Event("change"));
+    expect(upd.hidden).toBe(true);
+    expect((panel.el.querySelector(".lang-coverage") as HTMLElement).hidden).toBe(true);
+    panel.dispose();
+  });
+});

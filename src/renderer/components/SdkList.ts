@@ -52,7 +52,7 @@ function reason(err: unknown): string {
   return (err instanceof Error ? err.message : String(err)).split("\n")[0].trim() || "see console";
 }
 
-export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HTMLElement; refresh(): Promise<void> } {
+export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HTMLElement; refresh(): Promise<void>; setNewSdk(version: string | null): void } {
   const el = document.createElement("div");
   el.className = "sdk-list";
 
@@ -98,6 +98,7 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
   let downloadRowEl: HTMLElement | null = null;
   let cancelDownload: (() => void) | null = null;
   let busy = false; // a use/install is running
+  let newSdk: string | null = null; // the version flagged "New" by the update check
 
   const setStatus = (msg: string): void => { statusEl.textContent = msg; };
   /** Install from file waits for a running download (both import into the SDK
@@ -246,6 +247,12 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
     const name = document.createElement("span");
     name.className = "settings-row-label type-body";
     name.textContent = `SDK ${r.version}`;
+    if (newSdk !== null && r.version === newSdk) {
+      const tag = document.createElement("span");
+      tag.className = "sdk-new-tag type-caption";
+      tag.textContent = "New";
+      name.append(tag);
+    }
     const desc = document.createElement("span");
     desc.className = "settings-row-desc type-caption";
     desc.textContent = statusText(r);
@@ -328,5 +335,11 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
     if (e.key === "Escape" && cancelDownload) cancelDownload();
   });
 
-  return { el, refresh };
+  function setNewSdk(version: string | null): void {
+    if (version === newSdk) return;
+    newSdk = version;
+    render();
+  }
+
+  return { el, refresh, setNewSdk };
 }

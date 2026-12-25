@@ -4,7 +4,7 @@ import { icon, type IconName } from "../ui/icons.js";
  * Left navigation rail. A vertical list of nav items (SVG icon over a label);
  * one 3 px accent indicator slides (transform, --t-enter) to the selected item.
  * Selecting an item invokes `onSelect` with the item's id so the shell can swap
- * the right inspector pane. No badges. Settings is pinned to the bottom (CSS).
+ * the right inspector pane. Only an optional update dot (setDot). Settings is pinned to the bottom (CSS).
  *
  * Pure presentation + selection state; owns no app data. The shell (main.ts)
  * wires the panes.
@@ -54,7 +54,11 @@ export class NavRail {
       const label = document.createElement("span");
       label.className = "nav-rail-label";
       label.textContent = item.label;
-      btn.append(icon(item.icon, { size: 22 }), label);
+      const dot = document.createElement("span");
+      dot.className = "nav-dot";
+      dot.setAttribute("aria-hidden", "true");
+      dot.hidden = true;
+      btn.append(icon(item.icon, { size: 22 }), label, dot);
       btn.addEventListener("click", () => this.select(item.id));
       this.buttons.set(item.id, btn);
       this.el.appendChild(btn);
@@ -66,6 +70,16 @@ export class NavRail {
     if (typeof ResizeObserver !== "undefined") {
       new ResizeObserver(() => this.placeIndicator()).observe(this.el);
     }
+  }
+
+  /** Show or hide the update dot on an item. */
+  setDot(id: string, on: boolean): void {
+    const btn = this.buttons.get(id);
+    const dot = btn?.querySelector<HTMLElement>(".nav-dot");
+    if (!btn || !dot) return;
+    dot.hidden = !on;
+    const base = this.items.find((i) => i.id === id)?.label ?? id;
+    btn.setAttribute("aria-label", on ? `${base}, updates available` : base);
   }
 
   /** Currently selected nav item id. */
