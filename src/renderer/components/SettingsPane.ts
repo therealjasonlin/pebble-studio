@@ -109,6 +109,10 @@ interface SettingsOptions {
   /** Live OR still booting. The SDK list relaunches after a switch when this is
    * true, because sdk:use cancels an in-flight boot too. Falls back to isEmuLive. */
   isEmuActive?: () => boolean;
+  /** Bracket an SDK swap (Use, install, Full-featured apply/revert): the backend
+   * tears the emulator down meanwhile, so the view blocks Launch until End. */
+  onSdkChangeBegin?: () => void;
+  onSdkChangeEnd?: () => void;
   /** Relaunch the live emulator (used after an SDK upload/reset so the new SDK is
    * picked up). The backend tears the emulator down during the swap; this brings
    * it back on the newly-active SDK. */
@@ -326,6 +330,8 @@ export class SettingsPane {
   private readonly onWeatherRefreshReconnect?: () => void | Promise<void>;
   private readonly isEmuLive?: () => boolean;
   private readonly isEmuActive?: () => boolean;
+  private readonly onSdkChangeBegin?: () => void;
+  private readonly onSdkChangeEnd?: () => void;
   private readonly onSdkRelaunch?: () => void | Promise<void>;
   private readonly onWeatherRefreshBegin?: () => void;
   private readonly onWeatherRefreshEnd?: () => void;
@@ -385,6 +391,8 @@ export class SettingsPane {
     this.onWeatherRefreshReconnect = options.onWeatherRefreshReconnect;
     this.isEmuLive = options.isEmuLive;
     this.isEmuActive = options.isEmuActive;
+    this.onSdkChangeBegin = options.onSdkChangeBegin;
+    this.onSdkChangeEnd = options.onSdkChangeEnd;
     this.onSdkRelaunch = options.onSdkRelaunch;
     this.onWeatherRefreshBegin = options.onWeatherRefreshBegin;
     this.onWeatherRefreshEnd = options.onWeatherRefreshEnd;
@@ -1142,7 +1150,9 @@ export class SettingsPane {
     // component; the Full-featured preview/apply/revert flow stays here.
     this.sdkList = createSdkList(window.studio, {
       onRelaunch: () => this.onSdkRelaunch?.(),
-      isLive: () => (this.isEmuActive ?? this.isEmuLive)?.() ?? false,
+      isLive: () => this.emuActive(),
+      onChangeBegin: () => this.onSdkChangeBegin?.(),
+      onChangeEnd: () => this.onSdkChangeEnd?.(),
       onToggleFull: async (on) => {
         await this.refreshSdkInfo(); // pick up the active SDK's current state
         if (this.sdkFull === on) return;
@@ -1673,6 +1683,11 @@ export class SettingsPane {
   /** If the emulator was live when an SDK swap ran, the backend tore it down — so
    * relaunch it to pick up the new SDK (and to restore a working emulator even if
    * the swap failed). No-op when it wasn't running. */
+  /** Live or still booting: an SDK swap cancels a boot too, so both relaunch. */
+  private emuActive(): boolean {
+    return (this.isEmuActive ?? this.isEmuLive)?.() ?? false;
+  }
+
   private async maybeRelaunchAfterSdk(wasLive: boolean): Promise<void> {
     if (!wasLive) return;
     try {

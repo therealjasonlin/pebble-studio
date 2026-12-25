@@ -152,6 +152,26 @@ describe("SdkList use / remove / install / offline", () => {
     expect(document.querySelector(".toast")?.textContent).toContain("Switched to SDK 4.17");
     expect(onRelaunch).toHaveBeenCalled();
   });
+  it("brackets Use and Install from file with onChangeBegin / onChangeEnd, also on failure", async () => {
+    const order: string[] = [];
+    const api = makeApi({
+      sdkUse: vi.fn(async (v: string) => { order.push("use"); return { version: v, source: "custom" as const, fullLauncher: false }; }),
+      sdkInstall: vi.fn(async () => { order.push("install"); throw new Error("bad archive"); }),
+    });
+    const { el } = await mount(api, {
+      onChangeBegin: () => order.push("begin"),
+      onChangeEnd: () => order.push("end"),
+      onRelaunch: () => { order.push("relaunch"); },
+    });
+    btn(rowEl(el, "4.17"), "Use")!.click();
+    await flush();
+    expect(order).toEqual(["begin", "use", "end", "relaunch"]);
+    order.length = 0;
+    btn(el, "Install from file")!.click();
+    [...document.querySelectorAll<HTMLElement>(".ui-menu__item")].find((b) => b.textContent?.includes("Archive"))!.click();
+    await flush();
+    expect(order).toEqual(["begin", "install", "end", "relaunch"]);
+  });
   it("does not relaunch when the emulator was not live", async () => {
     const onRelaunch = vi.fn();
     const { el } = await mount(makeApi(), { onRelaunch, isLive: () => false });

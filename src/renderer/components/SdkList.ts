@@ -30,6 +30,10 @@ export interface SdkListOpts {
   onRelaunch?: () => void | Promise<void>;
   /** Was the emulator live? When given, relaunch only if so. Defaults to always. */
   isLive?: () => boolean;
+  /** Brackets each SDK swap (Use, Install from file): the backend tears the
+   * emulator down meanwhile, so the view blocks Launch until onChangeEnd. */
+  onChangeBegin?: () => void;
+  onChangeEnd?: () => void;
   /** Drives the existing Full-featured preview, apply and revert flow. */
   onToggleFull?: (on: boolean) => void | Promise<void>;
 }
@@ -117,7 +121,9 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
     render();
     const wasLive = opts.isLive ? opts.isLive() : true;
     try {
-      const info = await api.sdkUse(version);
+      opts.onChangeBegin?.();
+      let info: SdkInfo;
+      try { info = await api.sdkUse(version); } finally { opts.onChangeEnd?.(); }
       showToast({ message: `Switched to SDK ${info.version}` });
       await afterChange(wasLive);
     } catch (err) {
@@ -136,7 +142,9 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
     render();
     const wasLive = opts.isLive ? opts.isLive() : true;
     try {
-      const info = await api.sdkInstall(mode);
+      opts.onChangeBegin?.();
+      let info: SdkInfo | null;
+      try { info = await api.sdkInstall(mode); } finally { opts.onChangeEnd?.(); }
       if (info) {
         showToast({ message: `Installed SDK ${info.version}` });
         await afterChange(wasLive);

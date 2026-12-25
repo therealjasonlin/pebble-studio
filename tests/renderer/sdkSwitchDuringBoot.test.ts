@@ -76,20 +76,52 @@ describe("SDK switch during a boot", () => {
     expect(view.isLive()).toBe(true);
   });
 
-  it("relaunchAfterSdkChange supersedes a boot whose rejection has not arrived yet", async () => {
-    let rejectFirst!: (e: unknown) => void;
-    start
-      .mockImplementationOnce(() => new Promise((_, rej) => { rejectFirst = rej; }))
-      .mockImplementation(() => Promise.resolve(EP));
+  it("a boot still in flight when the change ends is force-closed (abort, stop) before booting again", async () => {
+    // Defensive: in the real order the cancelled boot rejects before sdk:use
+    // resolves (teardown awaits it). If it hasn't, it must be stopped first, as
+    // forceClose does, so two boots never race for the ports.
+    const order: string[] = [];
+    let n = 0;
+    start.mockImplementation(() => { order.push(`start#${++n}`); return n === 1 ? new Promise(() => {}) : Promise.resolve(EP); });
+    const known = (window as unknown as { studio: Record<string, unknown> }).studio;
+    Object.assign(window, { studio: new Proxy({}, { get: (_t, k: string) => {
+      if (k === "abort") return async () => { order.push("abort"); };
+      if (k === "stop") return async () => { order.push("stop"); };
+      return known[k];
+    } }) });
     const view = makeView();
     void view.show("emery", { boot: true });
     await flush();
+    view.beginSdkChange();
+    view.endSdkChange();
     await view.relaunchAfterSdkChange();
-    rejectFirst(ABORTED); // the stale boot's failure must not clobber the new run
-    await flush();
-    expect(start).toHaveBeenCalledTimes(2);
+    expect(order).toEqual(["start#1", "abort", "stop", "start#2"]);
     expect(view.isLive()).toBe(true);
-    expect(view.el.querySelector<HTMLElement>(".emu-notice")!.hidden).toBe(true);
+  });
+
+  it("blocks Launch while an SDK change is in flight", async () => {
+    start.mockImplementation(() => Promise.reject(ABORTED));
+    const view = makeView();
+    await view.show("emery", { boot: true }); // cancelled by the change -> stopped
+    view.beginSdkChange();
+    const launchBtn = view.el.querySelector<HTMLButtonElement>("#emu-relaunch")!;
+    expect(launchBtn.disabled).toBe(true);
+    await view.launch();
+    expect(start).toHaveBeenCalledTimes(1);
+    view.endSdkChange();
+    expect(launchBtn.disabled).toBe(false);
+  });
+
+  it("leaves alone a boot that started during the change (it already boots the new SDK)", async () => {
+    start.mockImplementationOnce(() => Promise.reject(ABORTED)).mockImplementation(() => new Promise(() => {}));
+    const view = makeView();
+    await view.show("emery", { boot: true });
+    view.beginSdkChange();
+    void view.show("basalt", { boot: true }); // e.g. auto-boot on a model switch; main waits out the swap
+    await flush();
+    view.endSdkChange();
+    await view.relaunchAfterSdkChange();
+    expect(start).toHaveBeenCalledTimes(2);
   });
 
   it("relaunchAfterSdkChange still relaunches a live emulator, and leaves a stopped one alone", async () => {

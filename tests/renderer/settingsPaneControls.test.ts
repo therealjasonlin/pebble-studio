@@ -202,4 +202,34 @@ describe("SettingsPane on the shared controls", () => {
     expect(studio.sdkUse).toHaveBeenCalledWith("4.33.1");
     expect(onSdkRelaunch).toHaveBeenCalledTimes(1);
   });
+
+  it("passes the SDK-change bracket to the list's Use", async () => {
+    const rows = [
+      { version: "4.44", state: "active", bundled: true, fullLauncher: true },
+      { version: "4.33.1", state: "downloaded", bundled: false, fullLauncher: false },
+    ];
+    const order: string[] = [];
+    Object.assign(studio, {
+      sdkList: vi.fn(async () => ({ rows, offline: false })),
+      sdkUse: vi.fn(async (v: string) => { order.push("use"); return { version: v, source: "custom", fullLauncher: false }; }),
+      onSdkDownloadProgress: () => () => {},
+    });
+    const pane = new SettingsPane("dark", "emery", () => {}, {
+      initialBootMode: "manual",
+      onBootModeChange: () => {},
+      onDiagnosticsChange: () => {},
+      isEmuActive: () => false,
+      onSdkChangeBegin: () => order.push("begin"),
+      onSdkChangeEnd: () => order.push("end"),
+    });
+    document.body.append(pane.el, pane.emulatorEl, pane.capturesEl);
+    let use: HTMLButtonElement | undefined;
+    for (let i = 0; i < 50 && !use; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+      use = q<HTMLButtonElement>(pane.el, '.sdk-row[data-sdk="4.33.1"] button').find((b) => b.textContent?.trim() === "Use");
+    }
+    use!.click();
+    for (let i = 0; i < 50 && !order.includes("end"); i++) await new Promise((r) => setTimeout(r, 0));
+    expect(order).toEqual(["begin", "use", "end"]);
+  });
 });

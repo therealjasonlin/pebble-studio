@@ -244,6 +244,9 @@ const settings = new SettingsPane(themeMode, initialPlatform, (id: PlatformId) =
   // boots the board again on the new SDK instead of leaving a BootAborted error.
   isEmuActive: () => view.isActive(),
   onSdkRelaunch: () => view.relaunchAfterSdkChange(),
+  // Launch stays blocked while the backend swaps the SDK (no boot mid-swap).
+  onSdkChangeBegin: () => view.beginSdkChange(),
+  onSdkChangeEnd: () => view.endSdkChange(),
   // Task 11: the Language section scopes pack calls to the live board.
   getBoard: () => switcher.value,
 });

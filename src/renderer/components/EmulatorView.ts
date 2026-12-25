@@ -210,6 +210,10 @@ export class EmulatorView {
   /** The last boot was cancelled by the main process (BootAborted, e.g. an SDK
    * switch), not a failure: relaunchAfterSdkChange() boots it again. */
   private bootAborted = false;
+  /** SDK changes in flight (begin/endSdkChange). Launch is blocked meanwhile. */
+  private sdkChangeDepth = 0;
+  /** bootGen when the current SDK change began: a later boot already targets the new SDK. */
+  private sdkChangeBootGen = 0;
   /** Boot stepper overlay (inside the glass): the four step rows, the bar and their bookkeeping. */
   private readonly bootEl: HTMLElement;
   private readonly bootRows: HTMLElement[] = [];
@@ -1091,7 +1095,8 @@ export class EmulatorView {
             : "stopped",
     );
     this.syncBootOverlay();
-    this.relaunchBtn.disabled = !((s === "stopped" && this.currentPlatform) || s === "live" || s === "unresponsive");
+    this.relaunchBtn.disabled = this.sdkChangeDepth > 0
+      || !((s === "stopped" && this.currentPlatform) || s === "live" || s === "unresponsive");
     // Force-close enabled while booting, live, or unresponsive (something to kill).
     this.forceCloseBtn.disabled = !(s === "booting" || s === "live" || s === "unresponsive");
 
@@ -1820,14 +1825,32 @@ export class EmulatorView {
    * one whose boot was cancelled. A plainly stopped emulator is left alone.
    */
   async relaunchAfterSdkChange(): Promise<void> {
-    if (!this.currentPlatform) return;
+    const id = this.currentPlatform;
+    if (!id) return;
     if (this.state === "live" || this.state === "unresponsive") return this.relaunch();
     if (this.state === "booting") {
-      this.bootGen++; // the cancelled boot's late rejection now bails silently
+      // Started during the change (main waited out the swap): it boots the new SDK.
+      if (this.bootGen > this.sdkChangeBootGen) return;
+      // A stale boot still settling: stop it first, as forceClose does, so two
+      // boots never race for the ports.
+      await this.forceClose();
     } else if (!(this.state === "stopped" && this.bootAborted)) {
       return;
     }
-    await this.boot(this.currentPlatform);
+    await this.boot(id);
+  }
+
+  /** An SDK change is starting: the main process will tear the emulator down.
+   * Launch stays blocked until the matching endSdkChange(). */
+  beginSdkChange(): void {
+    if (this.sdkChangeDepth++ === 0) this.sdkChangeBootGen = this.bootGen;
+    this.updateLifecycleButtons();
+  }
+
+  /** Balance one beginSdkChange() (floored at 0). */
+  endSdkChange(): void {
+    this.sdkChangeDepth = Math.max(0, this.sdkChangeDepth - 1);
+    this.updateLifecycleButtons();
   }
 
   /**
@@ -1835,7 +1858,7 @@ export class EmulatorView {
    * a platform selected; ignored otherwise (spam/re-entrancy guard).
    */
   async launch(): Promise<void> {
-    if (this.state !== "stopped" || !this.currentPlatform) return;
+    if (this.state !== "stopped" || !this.currentPlatform || this.sdkChangeDepth > 0) return;
     await this.boot(this.currentPlatform);
   }
 
