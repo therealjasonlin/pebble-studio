@@ -13,7 +13,7 @@ import { winFakeTimeCtlPath, winQemuFakeTimeLogPath } from "./winTimeShim.js";
 import { simEnvPath } from "./simEnv.js";
 import { winHostPaths } from "./hostPaths.js";
 import { deployWinHelpers } from "./winHelpers.js";
-import { WinInputChannel, readPypkjsPort } from "./winInputChannel.js";
+import { WinInputChannel, readPypkjsPort, runningBoardPortReader } from "./winInputChannel.js";
 import { ensureWinSdkProvisioned } from "./winSdkProvision.js";
 import { SnapshotManager, realSnapFs, realMonitorTransport, type SnapshotContext } from "./snapshotManager.js";
 import { parseMonitorPort } from "./backlight.js";
@@ -229,11 +229,15 @@ export async function createDriver(override?: DriverKind): Promise<{ driver: Bac
     const pyExe = pebblePyExe(ctx);
     const { inputHelperPath, clockSyncHelperPath } = deployWinHelpers(pathJoin(ctx.userDataDir, "helpers"));
     const emuInfoPath = winHostPaths().emuInfo;
+    // Assigned below; the channel's readPort only runs after a boot starts.
+    let winDriver: WindowsNativeDriver | undefined;
     const inputChannel = new WinInputChannel({
       helper: { pythonExe: pyExe, helperPath: inputHelperPath },
-      readPort: () => readPypkjsPort(emuInfoPath),
+      // Follow the RUNNING board, never the state file's first entry (a stale
+      // board's dead port would swallow input and clock pushes).
+      readPort: runningBoardPortReader(emuInfoPath, () => winDriver?.runningBoard() ?? null),
     });
-    driver = new WindowsNativeDriver({
+    driver = winDriver = new WindowsNativeDriver({
       run: spawnRunner,
       pebble,
       boot: (id, token, onStep) => bootEmulator(id, winDeps, token, onStep),

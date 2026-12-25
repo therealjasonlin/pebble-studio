@@ -306,3 +306,21 @@ export function readPypkjsPort(
   }
   return null;
 }
+
+/**
+ * The persistent channel's readPort: the pypkjs port of the board that is
+ * RUNNING (getBoard), re-read on every call so a reboot/board switch is followed.
+ * Null when no board runs. Never falls back to another board's entry: the state
+ * file can still hold a stale entry from a board that ran earlier, whose port is
+ * dead (the helper would connect nowhere and swallow input/clock pushes).
+ */
+export function runningBoardPortReader(
+  emuInfoPath: string,
+  getBoard: () => string | null,
+  readFile?: (p: string) => string,
+): () => number | null {
+  return () => {
+    const board = getBoard();
+    return board === null ? null : readPypkjsPort(emuInfoPath, readFile, board);
+  };
+}

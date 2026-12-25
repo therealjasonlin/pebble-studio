@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { WinInputChannel, readPypkjsPort, type InputChild } from "../../src/main/backend/winInputChannel.js";
+import { WinInputChannel, readPypkjsPort, runningBoardPortReader, type InputChild } from "../../src/main/backend/winInputChannel.js";
 
 /** A fake InputChild that records writes and can be "killed". */
 function makeFakeChild() {
@@ -309,6 +309,28 @@ describe("WinInputChannel.syncClock (fire-and-forget SetUTC keepalive)", () => {
     const ch = new WinInputChannel({ helper: HELPER, readPort: () => null, spawnChild: () => fake.child });
     expect(ch.syncClock()).toBe(false);
     expect(fake.writes).toEqual([]);
+  });
+});
+
+describe("runningBoardPortReader (persistent channel follows the RUNNING board)", () => {
+  const TWO = JSON.stringify({
+    emery: { "4.44": { qemu: { pid: 1, port: 2 }, pypkjs: { pid: 3, port: 50001 } } },
+    flint: { "4.44": { qemu: { pid: 5, port: 6 }, pypkjs: { pid: 7, port: 50002 } } },
+  });
+  it("reads the running board's port, never a stale first entry", () => {
+    const read = runningBoardPortReader("x", () => "flint", () => TWO);
+    expect(read()).toBe(50002);
+  });
+  it("returns null when no board is running", () => {
+    const read = runningBoardPortReader("x", () => null, () => TWO);
+    expect(read()).toBeNull();
+  });
+  it("re-evaluates the board on every call (board switch)", () => {
+    let board: "emery" | "flint" = "emery";
+    const read = runningBoardPortReader("x", () => board, () => TWO);
+    expect(read()).toBe(50001);
+    board = "flint";
+    expect(read()).toBe(50002);
   });
 });
 

@@ -95,6 +95,19 @@ describe("WindowsNativeDriver", () => {
       expect(channel.syncClock).not.toHaveBeenCalled();
       expect(run).not.toHaveBeenCalled();
     });
+    it("runningBoard() is set BEFORE the input channel is warmed (so the channel can find the board's port)", async () => {
+      let seen: string | null = "unset";
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      // eslint-disable-next-line prefer-const
+      let d: WindowsNativeDriver;
+      const channel = { warm: vi.fn(() => { seen = d.runningBoard(); return true; }), stop: vi.fn(), syncClock: vi.fn(() => false) } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
+      d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel });
+      expect(d.runningBoard()).toBeNull();
+      await d.start("flint");
+      expect(seen).toBe("flint");
+      await d.stop();
+      expect(d.runningBoard()).toBeNull();
+    });
     it("running but no pypkjs port for the board: skips the helper silently", async () => {
       const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

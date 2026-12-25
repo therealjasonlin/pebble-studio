@@ -174,6 +174,9 @@ export class WindowsNativeDriver implements BackendDriver {
 
   setPlatform(id: PlatformId): void { this.inner.setPlatform(id); }
 
+  /** The board start() brought up and that is still running, else null. */
+  runningBoard(): PlatformId | null { return this.running; }
+
   async start(id: PlatformId, token?: BootToken, onStep?: OnStep): Promise<VncEndpoint> {
     this.running = null; // until this boot is live
     const ts = this.deps.timeShim;
@@ -200,8 +203,10 @@ export class WindowsNativeDriver implements BackendDriver {
     // on the FIRST button press and the ~300–700ms python-start + connect window
     // swallows those early presses ("takes a few presses to get going"). Best-
     // effort + non-blocking: never delays returning the endpoint.
-    this.deps.inputChannel?.warm();
+    // Mark the board running BEFORE warming: the channel's readPort follows
+    // runningBoard() (createDriver), so it can only find this board's port now.
     this.running = id;
+    this.deps.inputChannel?.warm();
     return { ...endpoint, host: "localhost" };
   }
 
