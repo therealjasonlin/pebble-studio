@@ -83,7 +83,13 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
       ],
     });
   });
-  footer.append(installBtn.el, statusEl);
+  // Why Install from file is off during a download. Its own element, so it
+  // never overwrites an action's error in the status line.
+  const installHint = document.createElement("span");
+  installHint.className = "sdk-list__install-hint settings-row-desc type-caption";
+  installHint.textContent = "Install from file is available once the download finishes.";
+  installHint.hidden = true;
+  footer.append(installBtn.el, installHint, statusEl);
   el.append(offlineEl, rowsEl, footer);
 
   let rows: SdkRow[] = [];
@@ -94,13 +100,11 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
   let busy = false; // a use/install is running
 
   const setStatus = (msg: string): void => { statusEl.textContent = msg; };
-  const INSTALL_WAIT = "Install from file is available once the download finishes.";
   /** Install from file waits for a running download (both import into the SDK
    * store), and says so rather than doing nothing. */
   const syncInstall = (): void => {
     installBtn.el.disabled = busy || downloading !== null;
-    if (downloading !== null) setStatus(INSTALL_WAIT);
-    else if (statusEl.textContent === INSTALL_WAIT) setStatus("");
+    installHint.hidden = downloading === null;
   };
 
   const apply = (res: SdkListResult | undefined): void => {

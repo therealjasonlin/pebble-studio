@@ -144,13 +144,29 @@ describe("SdkList download", () => {
     btn(rowEl(el, "4.33.1"), "Download")!.click();
     await flush();
     expect(btn(el, "Install from file")!.disabled).toBe(true);
-    expect(el.querySelector('.sdk-list__footer [role="status"]')!.textContent).toBe(
-      "Install from file is available once the download finishes.",
-    );
+    const hint = el.querySelector<HTMLElement>(".sdk-list__install-hint")!;
+    expect(hint.hidden).toBe(false);
+    expect(hint.textContent).toBe("Install from file is available once the download finishes.");
     resolve();
     await flush();
     expect(btn(el, "Install from file")!.disabled).toBe(false);
-    expect(el.querySelector('.sdk-list__footer [role="status"]')!.textContent).toBe("");
+    expect(hint.hidden).toBe(true);
+  });
+  it("keeps a failed Use's error visible while a download runs", async () => {
+    const { api, resolve } = pending();
+    api.sdkUse = vi.fn(async () => { throw new Error("SDK 4.17 is not downloaded."); });
+    const { el } = await mount(api);
+    btn(rowEl(el, "4.33.1"), "Download")!.click();
+    await flush();
+    btn(rowEl(el, "4.17"), "Use")!.click();
+    await flush();
+    const status = el.querySelector('.sdk-list__footer [role="status"]')!;
+    expect(status.textContent).toBe("Couldn't switch SDK: SDK 4.17 is not downloaded.");
+    // A progress tick (and the end of the download) must not wipe it.
+    api.progress!({ version: "4.33.1", received: 60, total: 100, phase: "downloading" });
+    resolve();
+    await flush();
+    expect(status.textContent).toBe("Couldn't switch SDK: SDK 4.17 is not downloaded.");
   });
   it("Cancel calls sdkCancelDownload", async () => {
     const { api } = pending();
