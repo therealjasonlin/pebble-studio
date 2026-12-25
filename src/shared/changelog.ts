@@ -17,7 +17,7 @@ export const CHANGELOG: ChangelogEntry[] = [
   { version: "3.4.0", date: "2026-12-25", changes: [
     "New Plugins tab: drop in a plugin .pbw to install it, open its settings and see what it serves.",
     "Phone data: set the battery, Wi-Fi, calendar, music, notifications and Dashboard slots the emulated phone reports, as forms or JSON.",
-    "Microphone input for Time 2 and Round 2: your PC mic, a tone, a WAV file or noise, with per-app microphone access.",
+    "Microphone input for Time 2, Round 2 and Pebble 2 Duo: your PC mic, a tone, a WAV file or noise, with per-app microphone access.",
     "Settings pages open for Clay, newer-style watchface pages and plugins.",
     "The Pebble SDK and Keyboard sections in Settings start collapsed.",
     "Language packs from Core Devices for Time 2, Round 2 and Pebble 2 Duo, with Reset to English.",
