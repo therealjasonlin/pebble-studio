@@ -12,8 +12,15 @@ import { readPypkjsPort, type WinInputChannel } from "./winInputChannel.js";
 import { writeWinFakeTime } from "./winTimeShim.js";
 import { spawnLineStream } from "./lineStream.js";
 
-/** Fixed id for the demo pin the Timeline button inserts so the peek is visible. */
-const SAMPLE_PIN_ID = "studio-sample-pin";
+/** Prefix of the demo pin ids. Each insert gets a NEW id: pypkjs keeps a deleted
+ * pin's guid in timeline.db (deleted=1) and ignores any later insert of it ("Pin
+ * was already deleted"), across app sessions too, so a fixed id made every peek
+ * after the first toggle-off show nothing. */
+const SAMPLE_PIN_PREFIX = "studio-sample-pin";
+let samplePinSeq = 0;
+function nextSamplePinId(): string {
+  return `${SAMPLE_PIN_PREFIX}-${Date.now().toString(36)}-${(++samplePinSeq).toString(36)}`;
+}
 
 export interface WinTimeHelper {
   /** Python interpreter that has pebble-tool's libpebble2. */
@@ -146,6 +153,8 @@ export class WindowsNativeDriver implements BackendDriver {
 
   /** The board start() brought up, until stop()/stopFast(). Null when no emulator runs. */
   private running: PlatformId | null = null;
+  /** Id of the demo pin insertSamplePin last added, until deleteSamplePin. */
+  private samplePinId: string | null = null;
 
   constructor(private readonly deps: WindowsNativeDriverDeps) {
     // The inner NativeDriver builds VNC-agnostic `pebble` commands (cmd "pebble").
@@ -375,13 +384,18 @@ export class WindowsNativeDriver implements BackendDriver {
   async insertSamplePin(pinTimeUnix: number, title: string): Promise<void> {
     const ch = this.deps.inputChannel;
     if (!ch) throw new Error("input channel unavailable — cannot insert sample pin");
-    const ok = await ch.insertPin(SAMPLE_PIN_ID, pinTimeUnix, title);
+    const id = nextSamplePinId();
+    const ok = await ch.insertPin(id, pinTimeUnix, title);
     if (!ok) throw new Error("failed to insert sample pin");
+    this.samplePinId = id;
   }
 
   async deleteSamplePin(): Promise<void> {
+    const id = this.samplePinId;
+    if (id === null) return; // nothing inserted (this session)
+    this.samplePinId = null;
     // Best-effort: nothing to remove if the channel is gone (emulator stopped).
-    await this.deps.inputChannel?.deletePin(SAMPLE_PIN_ID);
+    await this.deps.inputChannel?.deletePin(id);
   }
 
   /** Create a QEMU snapshot bundle for the board after a cold boot reached Live.

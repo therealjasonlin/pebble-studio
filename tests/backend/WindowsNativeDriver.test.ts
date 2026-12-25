@@ -394,7 +394,26 @@ describe("WindowsNativeDriver", () => {
     const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
     const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel });
     await d.insertSamplePin(1781452800, "Sample Pin");
-    expect(insertPin).toHaveBeenCalledWith("studio-sample-pin", 1781452800, "Sample Pin");
+    expect(insertPin).toHaveBeenCalledWith(expect.stringMatching(/^studio-sample-pin-[A-Za-z0-9_-]+$/), 1781452800, "Sample Pin");
+  });
+
+  it("each insertSamplePin uses a NEW pin id, and deleteSamplePin removes the one inserted (pypkjs ignores re-inserts of a deleted guid)", async () => {
+    const insertPin = vi.fn(async (_id: string, _t: number, _title: string) => true);
+    const deletePin = vi.fn(async (_id: string) => true);
+    const channel = { insertPin, deletePin } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
+    const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+    const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel });
+    await d.insertSamplePin(1781452800, "Sample Pin");
+    await d.deleteSamplePin();
+    await d.insertSamplePin(1781452900, "Sample Pin");
+    await d.deleteSamplePin();
+    const [first, second] = insertPin.mock.calls.map((c) => c[0]);
+    expect(first).not.toBe(second);
+    expect(deletePin.mock.calls.map((c) => c[0])).toEqual([first, second]);
+    // A second instance (next app session, same timeline.db) must not reuse an id either.
+    const d2 = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel });
+    await d2.insertSamplePin(1781453000, "Sample Pin");
+    expect([first, second]).not.toContain(insertPin.mock.calls[2][0]);
   });
 
   it("insertSamplePin throws when the channel reports failure (so IPC can revert)", async () => {
@@ -410,13 +429,13 @@ describe("WindowsNativeDriver", () => {
     await expect(d.insertSamplePin(1, "x")).rejects.toThrow();
   });
 
-  it("deleteSamplePin removes the fixed pin via the channel", async () => {
+  it("deleteSamplePin is a no-op when no sample pin was inserted", async () => {
     const deletePin = vi.fn(async () => true);
     const channel = { insertPin: vi.fn(async () => true), deletePin } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
     const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
     const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, inputChannel: channel });
     await d.deleteSamplePin();
-    expect(deletePin).toHaveBeenCalledWith("studio-sample-pin");
+    expect(deletePin).not.toHaveBeenCalled();
   });
 
   it("reap() delegates to the injected reap dep (startup orphan reaper)", async () => {
