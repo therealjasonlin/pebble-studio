@@ -81,6 +81,21 @@ describe("AppLibrary rows", () => {
     for (const b of lib.el.querySelectorAll(".lib-item button")) expect(b.textContent).toBe("");
   });
 
+  it("Settings gear opens the plugin config page when the entry has configPage", async () => {
+    const P: LibraryEntry = { path: A, info: { ...INFO, configPage: "https://x.test/cfg" } };
+    studio.libList.mockResolvedValue([P]);
+    const open = vi.fn().mockResolvedValue(undefined);
+    const port = vi.fn().mockResolvedValue(9000);
+    (studio as unknown as Record<string, unknown>).clayOpenConfigPage = open;
+    (studio as unknown as Record<string, unknown>).clayPhonesimPort = port;
+    const lib = mount();
+    await lib.refresh();
+    btn(lib, "Settings for a").click();
+    await settle();
+    expect(open).toHaveBeenCalledWith("u-a");
+    expect(port).not.toHaveBeenCalled();
+  });
+
   it("hides Settings while the watch is not live", async () => {
     live = false;
     const lib = mount();

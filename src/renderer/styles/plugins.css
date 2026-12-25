@@ -1,0 +1,46 @@
+/* ── Plugins tab ─────────────────────────────────────────────────────────── */
+.plug-panel { display: flex; flex-direction: column; gap: 12px; }
+.plug-installed { display: flex; flex-direction: column; gap: 12px; }
+.plug-installed[hidden], .plug-phone[hidden] { display: none; }
+
+.plug-drop {
+  display: flex; align-items: center; gap: 10px; padding: 12px;
+  border: 1.5px dashed var(--border-strong); border-radius: var(--r-lg); background: var(--control);
+  transition: border-color var(--t-hover) var(--ease), background var(--t-hover) var(--ease);
+}
+.plug-drop.over { border-style: solid; border-color: var(--accent); background: var(--accent-soft); }
+.plug-drop__icon { display: grid; place-items: center; color: var(--text-tertiary); }
+.plug-drop__label { flex: 1; color: var(--text-tertiary); font-size: 13px; }
+
+.plug-groups { display: flex; flex-direction: column; gap: 16px; }
+.plug-group { display: flex; flex-direction: column; gap: 4px; }
+.plug-group__head { margin: 0 0 2px; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.plug-group__count { color: var(--text-tertiary); font-weight: 400; font-variant-numeric: tabular-nums; }
+.plug-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+
+.plug-item {
+  display: flex; align-items: flex-start; gap: 12px; padding: 8px; border-radius: var(--r-md); font-size: 13px;
+  transition: background-color var(--t-hover) var(--ease);
+}
+.plug-item:hover, .plug-item:focus-within { background: var(--surface-2); }
+.plug-tile {
+  flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: var(--r-md);
+  background: var(--surface-2); color: var(--accent-text); font-weight: 600;
+}
+.plug-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.plug-name { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plug-sub { color: var(--text-tertiary); font-size: 12px; }
+.plug-hint { color: var(--text-secondary); font-size: 12px; }
+.plug-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0; }
+.plug-chip {
+  padding: 1px 8px; border-radius: 999px; border: 1px solid var(--hairline);
+  color: var(--text-secondary); font-size: 12px;
+}
+.plug-actions { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; max-width: 45%; }
+
+.plug-empty { margin: 8px 0; color: var(--text-secondary); font-size: 13px; }
+.plug-error { margin: 0; color: var(--danger-text); font-size: 12px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .plug-drop, .plug-item { transition: none; }
+}
