@@ -9,7 +9,8 @@
  * qemu-relay packets, which need no watch handshake, so it works.)
  */
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
 /**
@@ -790,13 +791,20 @@ export interface DeployedHelpers {
  */
 export function deployWinHelpers(dir: string): DeployedHelpers {
   mkdirSync(dir, { recursive: true });
-  const inputHelperPath = join(dir, "pb-input-helper.py");
-  writeFileSync(inputHelperPath, INPUT_HELPER_PY, "utf8");
-  const langHelperPath = join(dir, "pb-lang-helper.py");
-  writeFileSync(langHelperPath, LANG_HELPER_PY, "utf8");
-  const clockSyncHelperPath = join(dir, "pb-sync-clock.py");
-  writeFileSync(clockSyncHelperPath, CLOCK_SYNC_HELPER_PY, "utf8");
-  const musicBridgePath = join(dir, "pb-music-bridge.py");
-  writeFileSync(musicBridgePath, MUSIC_BRIDGE_PY, "utf8");
-  return { inputHelperPath, langHelperPath, clockSyncHelperPath, musicBridgePath };
+  // Python may be reading a helper right now (they are spawned right after a deploy), and this runs
+  // on every music start: skip files that already match, and replace the rest atomically.
+  const put = (name: string, text: string): string => {
+    const target = join(dir, name);
+    try { if (readFileSync(target, "utf8") === text) return target; } catch { /* absent: write it */ }
+    const tmp = `${target}.tmp-${randomBytes(4).toString("hex")}`;
+    writeFileSync(tmp, text, "utf8");
+    renameSync(tmp, target);
+    return target;
+  };
+  return {
+    inputHelperPath: put("pb-input-helper.py", INPUT_HELPER_PY),
+    langHelperPath: put("pb-lang-helper.py", LANG_HELPER_PY),
+    clockSyncHelperPath: put("pb-sync-clock.py", CLOCK_SYNC_HELPER_PY),
+    musicBridgePath: put("pb-music-bridge.py", MUSIC_BRIDGE_PY),
+  };
 }

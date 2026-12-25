@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -88,6 +88,20 @@ describe("deployWinHelpers", () => {
     expect(langHelperPath).toBe(join(dir, "pb-lang-helper.py"));
     expect(readFileSync(langHelperPath, "utf8")).toBe(LANG_HELPER_PY);
     expect(readFileSync(inputHelperPath, "utf8")).toBe(INPUT_HELPER_PY);
+  });
+
+  it("writes no file when the content is unchanged, and replaces a changed one atomically", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
+    const { clockSyncHelperPath, langHelperPath } = deployWinHelpers(dir);
+    const old = new Date("2020-01-01T00:00:00Z");
+    for (const p of [clockSyncHelperPath, langHelperPath]) utimesSync(p, old, old);
+    deployWinHelpers(dir);
+    expect(statSync(clockSyncHelperPath).mtimeMs).toBe(old.getTime());
+    expect(statSync(langHelperPath).mtimeMs).toBe(old.getTime());
+    writeFileSync(langHelperPath, "stale", "utf8");
+    deployWinHelpers(dir);
+    expect(readFileSync(langHelperPath, "utf8")).toBe(LANG_HELPER_PY);
+    expect(readdirSync(dir).filter((f) => f.includes(".tmp-"))).toEqual([]);
   });
 });
 
