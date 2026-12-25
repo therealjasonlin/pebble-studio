@@ -4,6 +4,7 @@
 Usage:  python apply-pebble-tool-patches.py <site-packages-dir>
         python apply-pebble-tool-patches.py --self-test-missing-anchor <dir>
         python apply-pebble-tool-patches.py --self-test-present-anchor <dir>
+        python apply-pebble-tool-patches.py --patch-pebble-manager <pebble_manager.py>
 (The --self-test-* modes run patch_file on <dir>/a.py; tests/scripts/patchScript.test.ts.)
 
 Idempotent: re-running is a no-op. Fails loudly ("anchor not found: <patch>",
@@ -37,6 +38,12 @@ Covers (validated Phase 1b, 2026-06-13/14):
                      forever, freezing the JS runtime => "No config page". The real
                      fix is the input helper draining (winHelpers.ts); this drops
                      any still-stuck client so the runtime never freezes.
+  18   pebble_manager.py - re-ask WatchVersion on a short timeout. The firmware can
+                     drop the FIRST WatchVersion (seen on basalt restore and cold
+                     boots: it answers only after its own AppVersion handshake);
+                     pypkjs 3.1 then waits libpebble2's 15 s and dies, and its
+                     websocket starts only after this call, so emu-control's ~5.5 s
+                     connect window expires => "The watch stopped responding".
 (Patches 9-11 remove the Windows Defender firewall prompts for qemu-pebble.exe and
  python.exe, and the trio of console windows, by keeping every emulator listener on
  loopback and every child windowless. readline is handled by installing pyreadline3.)
@@ -69,6 +76,37 @@ def require_upstream(path, name, needle):
     print(f"  [upstream] {name}")
 
 
+# Patch 18 (see the module docstring). Kept as data so the build and the
+# --patch-pebble-manager test mode apply the exact same text.
+PEBBLE_MANAGER_PATCHES = [
+    ("pebble_manager.py WatchVersion retry (call)",
+     "        self.pebble.fetch_watch_info()\n        self.register_endpoints()",
+     "        self._fetch_watch_info()  # Pebble Studio patch 18\n        self.register_endpoints()",
+     "self._fetch_watch_info()  # Pebble Studio patch 18"),
+    ("pebble_manager.py WatchVersion retry (method)",
+     "    def disconnect(self):",
+     "    def _fetch_watch_info(self, attempts=10, timeout=1.5):\n"
+     "        # Pebble Studio patch 18: the firmware can drop the first WatchVersion\n"
+     "        # (it answers only after its own AppVersion handshake), and the websocket\n"
+     "        # starts only after this returns, so ask again on a short timeout rather\n"
+     "        # than waiting libpebble2's 15 s past emu-control's connect window.\n"
+     "        from libpebble2.exceptions import TimeoutError as _WatchTimeout\n"
+     "        from libpebble2.protocol.system import WatchVersion, WatchVersionRequest\n"
+     "        for attempt in range(attempts):\n"
+     "            try:\n"
+     "                self.pebble._watch_info = self.pebble.send_and_read(\n"
+     "                    WatchVersion(data=WatchVersionRequest()), WatchVersion, timeout=timeout).data\n"
+     "                return\n"
+     "            except _WatchTimeout:\n"
+     "                logger.warning('WatchVersion unanswered (attempt %d of %d); asking again',\n"
+     "                               attempt + 1, attempts)\n"
+     "        self.pebble.fetch_watch_info()\n"
+     "\n"
+     "    def disconnect(self):",
+     "def _fetch_watch_info(self, attempts=10, timeout=1.5):"),
+]
+
+
 def self_test(mode, d):
     """--self-test-* modes: drive patch_file on <d>/a.py (contains `x = 1`)."""
     path = os.path.join(d, "a.py")
@@ -87,6 +125,10 @@ def main(sp):
     runtime  = os.path.join(sp, "pypkjs", "javascript", "runtime.py")
     geoloc   = os.path.join(sp, "pypkjs", "javascript", "navigator", "geolocation.py")
     browser  = os.path.join(sp, "pebble_tool", "util", "browser.py")
+
+    pmanager = os.path.join(sp, "pypkjs", "runner", "pebble_manager.py")
+    print(f"pebble_manager.py:")
+    patch_file(pmanager, PEBBLE_MANAGER_PATCHES)
 
     print(f"emulator.py:")
     patch_file(emulator, [
@@ -677,6 +719,9 @@ def write_sitecustomize(sp):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] in ("--self-test-missing-anchor", "--self-test-present-anchor"):
         self_test(sys.argv[1], sys.argv[2])
+        raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--patch-pebble-manager":
+        patch_file(sys.argv[2], PEBBLE_MANAGER_PATCHES)
         raise SystemExit(0)
     if len(sys.argv) != 2:
         raise SystemExit("usage: apply-pebble-tool-patches.py <site-packages-dir>")
