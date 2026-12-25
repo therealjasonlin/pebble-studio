@@ -124,17 +124,22 @@ describe("SDK switch during a boot", () => {
     expect(start).toHaveBeenCalledTimes(2);
   });
 
-  it("relaunchAfterSdkChange still relaunches a live emulator, and leaves a stopped one alone", async () => {
+  // One EmulatorView per document, as in the app: its markup uses fixed ids
+  // (#emu-logs-summary, …), and two mounted views would make jsdom's scoped
+  // `#id` lookups resolve to the other view's element.
+  it("relaunchAfterSdkChange still relaunches a live emulator", async () => {
     start.mockImplementation(() => Promise.resolve(EP));
     const view = makeView();
     await view.show("emery", { boot: true });
     await view.relaunchAfterSdkChange();
     expect(start).toHaveBeenCalledTimes(2);
+  });
 
+  it("relaunchAfterSdkChange leaves a plainly stopped emulator alone", async () => {
     const idle = makeView();
     idle.loadChrome("basalt");
     await idle.relaunchAfterSdkChange();
-    expect(start).toHaveBeenCalledTimes(2);
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("a real start failure still shows the failure notice", async () => {
