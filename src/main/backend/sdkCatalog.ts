@@ -5,7 +5,16 @@
  */
 
 export type SdkRowState = "active" | "downloaded" | "remote" | "needs-newer" | "unavailable";
-export interface SdkRow { version: string; state: SdkRowState; bundled: boolean; fullLauncher: boolean; error?: string }
+export interface SdkRow {
+  version: string;
+  state: SdkRowState;
+  bundled: boolean;
+  fullLauncher: boolean;
+  /** Full-featured firmware is baked in with no stock firmware behind it (an
+   * older Studio's copy of its bundle), so there is nothing to switch off. */
+  builtIn?: boolean;
+  error?: string;
+}
 
 export interface SdkListResult { rows: SdkRow[]; offline: boolean }
 
@@ -67,7 +76,7 @@ export function meetsToolRequirement(requirements: string[], toolVersion: string
 /** Union of remote + local (+ active), newest first. remote null => local only. */
 export function mergeSdkRows(opts: {
   remote: string[] | null;
-  local: { version: string; fullLauncher: boolean }[];
+  local: { version: string; fullLauncher: boolean; builtIn?: boolean }[];
   bundled: string;
   active: string;
 }): SdkRow[] {
@@ -80,6 +89,7 @@ export function mergeSdkRows(opts: {
       state: version === opts.active ? "active" : l ? "downloaded" : "remote",
       bundled: version === opts.bundled,
       fullLauncher: l?.fullLauncher ?? false,
+      ...(l?.builtIn ? { builtIn: true } : {}),
     };
   });
 }

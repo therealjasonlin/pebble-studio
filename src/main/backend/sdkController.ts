@@ -190,7 +190,7 @@ export async function applyFullLauncherFirmware(
   fs: ProvisionFs,
   p: FullLauncherPaths,
   log: (msg: string) => void = () => {},
-  opts: { force?: boolean; dryRun?: boolean } = {},
+  opts: { force?: boolean; dryRun?: boolean; noStash?: boolean } = {},
 ): Promise<FullLauncherReport> {
   const { win32: wp } = await import("node:path");
   const applied: string[] = [];
@@ -221,13 +221,17 @@ export async function applyFullLauncherFirmware(
       // still-original blob[1] in dst with launcher bytes that revert could never
       // undo. Per-blob, an interrupted apply re-stashes the missing blob next time,
       // while a fully-stashed board is still never overwritten with overlaid bytes.
+      // noStash: the SDK's current blobs are an older Studio overlay, not
+      // stock (see isOverlayBuiltIn), so they must never become the revert source.
       const stashDir = p.stashQemuDir(board);
-      await fs.mkdirp(stashDir);
-      for (const blob of FW_REFRESH_BLOBS) {
-        const cur = wp.join(dst, blob);
-        const stashed = wp.join(stashDir, blob);
-        if (!(await fs.exists(stashed)) && (await fs.exists(cur))) {
-          await fs.copyFile(cur, stashed);
+      if (!opts.noStash) {
+        await fs.mkdirp(stashDir);
+        for (const blob of FW_REFRESH_BLOBS) {
+          const cur = wp.join(dst, blob);
+          const stashed = wp.join(stashDir, blob);
+          if (!(await fs.exists(stashed)) && (await fs.exists(cur))) {
+            await fs.copyFile(cur, stashed);
+          }
         }
       }
       for (const blob of FW_REFRESH_BLOBS) {
@@ -242,7 +246,7 @@ export async function applyFullLauncherFirmware(
         const cur = wp.join(dst, QEMU_MACHINE_FILE);
         const stashed = wp.join(stashDir, QEMU_MACHINE_FILE);
         const absent = wp.join(stashDir, QEMU_MACHINE_ABSENT);
-        if (!(await fs.exists(stashed)) && !(await fs.exists(absent))) {
+        if (!opts.noStash && !(await fs.exists(stashed)) && !(await fs.exists(absent))) {
           if (await fs.exists(cur)) await fs.copyFile(cur, stashed);
           else await fs.writeText(absent, "1");
         }
@@ -701,7 +705,9 @@ export async function currentSdkInfo(ctx: WinRuntimeCtx): Promise<SdkInfo> {
   const fs = realProvisionFs();
   const override = await readActiveSdkOverride(fs, persistSdkRoot);
   if (override) {
-    const fullLauncher = await fs.exists(winPath.join(persistSdkRoot, "SDKs", override, FULL_LAUNCHER_MARKER));
+    const fullLauncher =
+      (await fs.exists(winPath.join(persistSdkRoot, "SDKs", override, FULL_LAUNCHER_MARKER))) ||
+      (await isOverlayBuiltIn(ctx, override));
     return { version: override, source: "custom", fullLauncher };
   }
   // The bundled SDK always ships the full-launcher firmware.
@@ -760,8 +766,9 @@ export async function applyFullLauncherToActiveSdk(
 ): Promise<{ report: FullLauncherReport; info: SdkInfo }> {
   const log = deps.onProgress ?? (() => {});
   const { version, persistSdkRoot, paths } = await activeCustomSdkPaths(ctx);
+  const noStash = await isOverlayBuiltIn(ctx, version);
   try {
-    const report = await applyFullLauncherFirmware(realProvisionFs(), paths, log, { force: deps.force, dryRun: deps.dryRun });
+    const report = await applyFullLauncherFirmware(realProvisionFs(), paths, log, { force: deps.force, dryRun: deps.dryRun, noStash });
     return { report, info: await currentSdkInfo(ctx) };
   } finally {
     // Firmware bytes may have changed even on a partial/throwing apply — drop
@@ -781,6 +788,9 @@ export async function revertFullLauncherOnActiveSdk(
 ): Promise<{ reverted: string[]; info: SdkInfo }> {
   const log = deps.onProgress ?? (() => {});
   const { version, persistSdkRoot, paths } = await activeCustomSdkPaths(ctx);
+  if (await isOverlayBuiltIn(ctx, version)) {
+    throw new Error(`SDK ${version} has Full-featured firmware built in, with no stock firmware to switch back to.`);
+  }
   try {
     const reverted = await revertFullLauncherFirmware(realProvisionFs(), paths, log);
     return { reverted, info: await currentSdkInfo(ctx) };
@@ -839,19 +849,53 @@ async function bundledSdkVersion(ctx: WinRuntimeCtx): Promise<string | null> {
   return pickSdkVersion(await realProvisionFs().list(winPath.join(sdkBundleRoot(ctx), "SDKs")));
 }
 
+/**
+ * `.fw-rev` tags Studio has shipped on its bundled sdk-core (v2.x to v3.2.0),
+ * from the handoff and plan docs. v3.2.0 wrote `normal-shell-417-1`.
+ */
+export const PAST_STUDIO_FW_REVS: readonly string[] = [
+  "freeze-fix-1",
+  "launcher-unlock-1",
+  "legacy-health-1",
+  "normal-shell-417-1",
+];
+
+/**
+ * True for a persisted SDK whose firmware IS a Studio overlay with no stock
+ * firmware behind it: an older Studio's provisioned copy of its own bundle (an
+ * upgrader's `SDKs\4.9.169`). Its sdk-core `.fw-rev` carries a Studio tag (a
+ * past one, or the current bundle's), and it has no `.stock-fw` stash (an
+ * overlay Studio applied to a stock SDK always stashes first). Never the bundled
+ * version. Such a tree is Full-featured with nothing to switch back to.
+ */
+export async function isOverlayBuiltIn(ctx: WinRuntimeCtx, version: string): Promise<boolean> {
+  if (!SDK_VERSION_RE.test(version)) return false;
+  const bundled = await bundledSdkVersion(ctx);
+  if (version === bundled) return false;
+  const verDir = winPath.join(pebbleDataDir(ctx), "pebble-sdk", "SDKs", version);
+  const rev = (await readFile(winPath.join(verDir, "sdk-core", ".fw-rev"), "utf8").catch(() => "")).trim();
+  if (!rev) return false;
+  const bundleRev = bundled
+    ? (await readFile(winPath.join(sdkBundleRoot(ctx), "SDKs", bundled, "sdk-core", ".fw-rev"), "utf8").catch(() => "")).trim()
+    : "";
+  if (!PAST_STUDIO_FW_REVS.includes(rev) && rev !== bundleRev) return false;
+  return !(await exists(winPath.join(verDir, STOCK_FW_STASH)));
+}
+
 /** SDKs on disk under `<persist>\pebble-sdk\SDKs` whose tree is complete (has the
  * `.complete` marker — a half download/copy is skipped). The bundled version always
  * counts as full-launcher; others per their `.full-launcher` marker. */
-export async function listLocalSdks(ctx: WinRuntimeCtx): Promise<{ version: string; fullLauncher: boolean }[]> {
+export async function listLocalSdks(ctx: WinRuntimeCtx): Promise<{ version: string; fullLauncher: boolean; builtIn: boolean }[]> {
   const fs = realProvisionFs();
   const sdksRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk", "SDKs");
   const bundled = await bundledSdkVersion(ctx);
-  const out: { version: string; fullLauncher: boolean }[] = [];
+  const out: { version: string; fullLauncher: boolean; builtIn: boolean }[] = [];
   for (const name of await fs.list(sdksRoot)) {
     if (!SDK_VERSION_RE.test(name)) continue;
     if (!(await fs.exists(winPath.join(sdksRoot, name, "sdk-core", SDK_COMPLETE_MARKER)))) continue;
-    const fullLauncher = name === bundled || (await fs.exists(winPath.join(sdksRoot, name, FULL_LAUNCHER_MARKER)));
-    out.push({ version: name, fullLauncher });
+    const builtIn = await isOverlayBuiltIn(ctx, name);
+    const fullLauncher = name === bundled || builtIn || (await fs.exists(winPath.join(sdksRoot, name, FULL_LAUNCHER_MARKER)));
+    out.push({ version: name, fullLauncher, builtIn });
   }
   return out;
 }
@@ -872,7 +916,8 @@ export async function reapplyOverlayIfStale(
   const fs = realProvisionFs();
   const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
   const paths = await customSdkPaths(ctx, persistSdkRoot, version);
-  if (!(await fs.exists(paths.marker))) return false;
+  const builtIn = await isOverlayBuiltIn(ctx, version);
+  if (!builtIn && !(await fs.exists(paths.marker))) return false;
   const bundleRev = paths.bundleSdkCore
     ? (await readFile(winPath.join(paths.bundleSdkCore, ".fw-rev"), "utf8").catch(() => "")).trim()
     : "";
@@ -887,7 +932,7 @@ export async function reapplyOverlayIfStale(
   // throwing (partial) apply still drops the snapshots.
   let changed = true;
   try {
-    const report = await applyFullLauncherFirmware(fs, paths, log);
+    const report = await applyFullLauncherFirmware(fs, paths, log, { noStash: builtIn });
     if (report.applied.length === 0) {
       changed = false;
       return false;

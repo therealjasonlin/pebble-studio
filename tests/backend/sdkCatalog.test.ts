@@ -82,6 +82,16 @@ describe("mergeSdkRows", () => {
     const rows = mergeSdkRows({ remote: null, local, bundled: "4.44", active: "4.17" });
     expect(rows.map((r) => [r.version, r.state])).toEqual([["4.44", "downloaded"], ["4.17", "active"]]);
   });
+  it("carries a built-in Full-featured tree through to its row", () => {
+    const rows = mergeSdkRows({
+      remote: null,
+      local: [{ version: "4.9.169", fullLauncher: true, builtIn: true }, { version: "4.17", fullLauncher: false, builtIn: false }],
+      bundled: "4.44",
+      active: "4.9.169",
+    });
+    expect(rows.find((r) => r.version === "4.9.169")).toEqual({ version: "4.9.169", state: "active", bundled: false, fullLauncher: true, builtIn: true });
+    expect(rows.find((r) => r.version === "4.17")).toEqual({ version: "4.17", state: "downloaded", bundled: false, fullLauncher: false });
+  });
   it("keeps an active version missing from both lists", () => {
     const rows = mergeSdkRows({ remote: ["4.44"], local: [], bundled: "4.44", active: "4.9.169" });
     expect(rows.map((r) => [r.version, r.state])).toEqual([["4.44", "remote"], ["4.9.169", "active"]]);

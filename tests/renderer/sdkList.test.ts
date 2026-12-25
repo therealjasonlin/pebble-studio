@@ -81,6 +81,13 @@ describe("SdkList rows", () => {
     expect(onToggleFull).toHaveBeenCalledWith(false);
     expect(rowEl(el, "4.44").querySelector('[role="switch"]')).toBeNull();
   });
+  it("shows Included, with no switch, for an active SDK whose Full-featured firmware is built in", async () => {
+    const api = makeApi({}, { rows: [row("4.44", "downloaded", { bundled: true }), row("4.9.169", "active", { fullLauncher: true, builtIn: true })], offline: false });
+    const { el } = await mount(api, { onToggleFull: async () => {} });
+    const r = rowEl(el, "4.9.169");
+    expect(r.textContent).toContain("Full-featured: Included");
+    expect(r.querySelector('[role="switch"]')).toBeNull();
+  });
   it("shows Included for the bundled active SDK, with no switch", async () => {
     const { el } = await mount(makeApi(), { onToggleFull: async () => {} });
     const r = rowEl(el, "4.44");

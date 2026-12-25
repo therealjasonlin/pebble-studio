@@ -269,7 +269,8 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
         actions.append(rm.el);
       }
     } else if (r.state === "active") {
-      if (r.bundled) {
+      // Bundled, or built in with no stock firmware: nothing to switch.
+      if (r.bundled || r.builtIn) {
         const inc = document.createElement("span");
         inc.className = "settings-row-desc type-caption";
         inc.textContent = "Full-featured: Included";

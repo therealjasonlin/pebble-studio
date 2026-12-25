@@ -20,6 +20,9 @@ import {
   useSdk,
   reapplyOverlayIfStale,
   removeSdk,
+  currentSdkInfo,
+  revertFullLauncherOnActiveSdk,
+  STOCK_FW_STASH,
   EXTRACT_PY,
   EXTRACT_OK_TOKEN,
   OVERLAY_QEMU_MACHINES,
@@ -790,6 +793,68 @@ describe("listLocalSdks / useSdk / removeSdk", () => {
       expect(await readFile(join(core, "pebble", "emery", "qemu", FW_REFRESH_BLOBS[0]), "utf8")).toBe("NEW-micro");
       expect(existsSync(snap)).toBe(false);
     } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  describe("an upgrader's v3.2.0 SDKs\\4.9.169 (overlay baked in, no stock stash)", () => {
+    // Exactly what v3.2.0 provisioning left behind: the bundle copied whole,
+    // with its `.fw-rev` (no trailing newline) and `.complete`, but no
+    // `.full-launcher` marker and no `.stock-fw` stash.
+    async function v320Tree(t: Awaited<ReturnType<typeof setup>>) {
+      const core = await t.addSdk("4.9.169");
+      await writeFile(join(core, ".fw-rev"), "normal-shell-417-1");
+      await mkdir(join(t.persist, "SDKs", "4.9.169", "toolchain"), { recursive: true });
+      return core;
+    }
+
+    it("is listed and reported as Full-featured, built in", async () => {
+      const t = await setup();
+      try {
+        await v320Tree(t);
+        await t.addSdk("4.17");
+        const local = await listLocalSdks(t.ctx);
+        expect(local.find((l) => l.version === "4.9.169")).toEqual({ version: "4.9.169", fullLauncher: true, builtIn: true });
+        expect(local.find((l) => l.version === "4.17")).toEqual({ version: "4.17", fullLauncher: false, builtIn: false });
+        await writeFile(join(t.persist, ".active-sdk"), "4.9.169");
+        expect(await currentSdkInfo(t.ctx)).toEqual({ version: "4.9.169", source: "custom", fullLauncher: true });
+      } finally { await rm(t.root, { recursive: true, force: true }); }
+    });
+
+    it("gets the v4.48.3 overlay on Use without stashing the old overlay as stock", async () => {
+      const t = await setup();
+      try {
+        const core = await v320Tree(t);
+        await useSdk(t.ctx, "4.9.169", { fullFeatured: true, reprovision: t.reprovision });
+        expect(await readFile(join(core, "pebble", "emery", "qemu", FW_REFRESH_BLOBS[0]), "utf8")).toBe("NEW-micro");
+        expect((await readFile(join(core, ".fw-rev"), "utf8")).trim()).toBe("full-4.48.3-1");
+        expect(existsSync(join(t.persist, "SDKs", "4.9.169", STOCK_FW_STASH))).toBe(false);
+        // Still built in after the refresh.
+        expect((await listLocalSdks(t.ctx)).find((l) => l.version === "4.9.169")?.builtIn).toBe(true);
+      } finally { await rm(t.root, { recursive: true, force: true }); }
+    });
+
+    it("refuses to revert, since there is no stock firmware to restore", async () => {
+      const t = await setup();
+      try {
+        const core = await v320Tree(t);
+        await writeFile(join(t.persist, ".active-sdk"), "4.9.169");
+        await expect(revertFullLauncherOnActiveSdk(t.ctx)).rejects.toThrow(
+          "SDK 4.9.169 has Full-featured firmware built in, with no stock firmware to switch back to.",
+        );
+        expect(await readFile(join(core, "pebble", "emery", "qemu", FW_REFRESH_BLOBS[0]), "utf8")).toBe("OLD-micro");
+      } finally { await rm(t.root, { recursive: true, force: true }); }
+    });
+
+    it("a stock SDK, or a reverted overlay that kept its stash, is not built in", async () => {
+      const t = await setup();
+      try {
+        await t.addSdk("4.21", { fwRev: "stock" });
+        await t.addSdk("4.22", { fwRev: "full-4.48.3-1" });
+        await mkdir(join(t.persist, "SDKs", "4.22", STOCK_FW_STASH, "emery"), { recursive: true });
+        const local = await listLocalSdks(t.ctx);
+        expect(local.find((l) => l.version === "4.21")?.builtIn).toBe(false);
+        expect(local.find((l) => l.version === "4.22")).toEqual({ version: "4.22", fullLauncher: false, builtIn: false });
+      } finally { await rm(t.root, { recursive: true, force: true }); }
+    });
   });
 
   it("reapplyOverlayIfStale keeps the snapshots when it applied nothing", async () => {
