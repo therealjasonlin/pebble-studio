@@ -1,7 +1,12 @@
 import { describe, it, expect } from "vitest";
+import { mkdtemp, mkdir, writeFile, rm, readFile, symlink } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { win32 as winPath } from "node:path";
 import {
   locateSdkCore,
+  importSdkCore,
   looksLikeArchive,
   applyFullLauncherFirmware,
   revertFullLauncherFirmware,
@@ -11,6 +16,10 @@ import {
   BUNDLED_FW_MINORS,
   BUNDLED_FW_VERSIONS,
   invalidateVersionSnapshots,
+  listLocalSdks,
+  useSdk,
+  reapplyOverlayIfStale,
+  removeSdk,
   EXTRACT_PY,
   EXTRACT_OK_TOKEN,
   type SdkFsProbe,
@@ -485,5 +494,200 @@ describe("invalidateVersionSnapshots", () => {
     const fs = fakeSnapFs({ [winPath.join(ROOT, "..")]: ["x"] }, [winPath.join(ROOT, "..", "x", ".snapshot")]);
     await invalidateVersionSnapshots(fs, ROOT, "..");
     expect(fs.removed).toEqual([]);
+  });
+});
+
+describe("importSdkCore (import without activating)", () => {
+  it("imports a folder into SDKs\\<ver>, stamps .complete, and never writes .active-sdk", async () => {
+    const root = await mkdtemp(join(tmpdir(), "impcore-"));
+    try {
+      const src = join(root, "src", "sdk-core");
+      await mkdir(src, { recursive: true });
+      await writeFile(join(src, "manifest.json"), sdkCoreManifest("4.33.1"));
+      const ctx = { packaged: false, resourcesPath: root, repoRoot: root, userDataDir: join(root, "ud") };
+      const v = await importSdkCore(ctx, join(root, "src"), { run: async () => ({ code: 1, stdout: "", stderr: "" }) });
+      expect(v).toBe("4.33.1");
+      const sdkRoot = join(root, "ud", "pebble-data", "pebble-sdk");
+      expect(existsSync(join(sdkRoot, "SDKs", "4.33.1", "sdk-core", "manifest.json"))).toBe(true);
+      expect(existsSync(join(sdkRoot, "SDKs", "4.33.1", "sdk-core", ".complete"))).toBe(true);
+      expect(existsSync(join(sdkRoot, ".active-sdk"))).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a mismatched expectedVersion throws before touching an existing SDKs\\<ver>", async () => {
+    const root = await mkdtemp(join(tmpdir(), "impcore2-"));
+    try {
+      const src = join(root, "src", "sdk-core");
+      await mkdir(src, { recursive: true });
+      await writeFile(join(src, "manifest.json"), sdkCoreManifest("4.17"));
+      const ctx = { packaged: false, resourcesPath: root, repoRoot: root, userDataDir: join(root, "ud") };
+      const existing = join(root, "ud", "pebble-data", "pebble-sdk", "SDKs", "4.17", "sdk-core");
+      await mkdir(existing, { recursive: true });
+      await writeFile(join(existing, "marker.txt"), "keep me");
+      await expect(
+        importSdkCore(ctx, join(root, "src"), { run: async () => ({ code: 1, stdout: "", stderr: "" }) }, "4.33.1"),
+      ).rejects.toThrow(/version/i);
+      expect(await readFile(join(existing, "marker.txt"), "utf8")).toBe("keep me");
+      expect(existsSync(join(existing, "manifest.json"))).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("listLocalSdks / useSdk / removeSdk", () => {
+  async function setup() {
+    const root = await mkdtemp(join(tmpdir(), "usesdk-"));
+    const ctx = { packaged: false, resourcesPath: root, repoRoot: root, userDataDir: join(root, "ud") };
+    const persist = join(root, "ud", "pebble-data", "pebble-sdk");
+    const bundleCore = join(root, "vendor", "pebble-sdk", "SDKs", "4.44", "sdk-core");
+    await mkdir(join(bundleCore, "pebble", "emery", "qemu"), { recursive: true });
+    await writeFile(join(bundleCore, "manifest.json"), sdkCoreManifest("4.44"));
+    await writeFile(join(bundleCore, ".fw-rev"), "full-4.48.3-1");
+    await writeFile(join(bundleCore, "pebble", "emery", "qemu", FW_REFRESH_BLOBS[0]), "NEW-micro");
+    await writeFile(join(bundleCore, "pebble", "emery", "qemu", FW_REFRESH_BLOBS[1]), "NEW-spi");
+    const addSdk = async (ver: string, o: { complete?: boolean; fwRev?: string } = {}) => {
+      const core = join(persist, "SDKs", ver, "sdk-core");
+      await mkdir(join(core, "pebble", "emery", "qemu"), { recursive: true });
+      await writeFile(join(core, "manifest.json"), sdkCoreManifest(ver));
+      await writeFile(join(core, "pebble", "emery", "qemu", FW_REFRESH_BLOBS[0]), "OLD-micro");
+      await writeFile(join(core, "pebble", "emery", "qemu", FW_REFRESH_BLOBS[1]), "OLD-spi");
+      if (o.complete !== false) await writeFile(join(core, ".complete"), ver);
+      if (o.fwRev) await writeFile(join(core, ".fw-rev"), o.fwRev);
+      return core;
+    };
+    return { root, ctx, persist, addSdk, reprovision: async () => {} };
+  }
+
+  it("listLocalSdks skips a version dir without .complete", async () => {
+    const t = await setup();
+    try {
+      await t.addSdk("4.17");
+      await t.addSdk("4.30", { complete: false });
+      expect((await listLocalSdks(t.ctx)).map((l) => l.version)).toEqual(["4.17"]);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("useSdk writes .active-sdk and reprovisions once; bundled drops the marker; unknown rejects", async () => {
+    const t = await setup();
+    try {
+      await t.addSdk("4.17");
+      let calls = 0;
+      const reprovision = async () => { calls++; };
+      await useSdk(t.ctx, "4.17", { fullFeatured: false, reprovision });
+      expect((await readFile(join(t.persist, ".active-sdk"), "utf8")).trim()).toBe("4.17");
+      expect(calls).toBe(1);
+      await useSdk(t.ctx, "4.44", { fullFeatured: false, reprovision });
+      expect(existsSync(join(t.persist, ".active-sdk"))).toBe(false);
+      expect(calls).toBe(2);
+      await expect(useSdk(t.ctx, "9.9", { fullFeatured: false, reprovision })).rejects.toThrow(/not downloaded/i);
+      await expect(useSdk(t.ctx, "..\\x", { fullFeatured: false, reprovision })).rejects.toThrow(/invalid/i);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("useSdk re-applies the overlay when the target .fw-rev differs from the bundle's", async () => {
+    const t = await setup();
+    try {
+      const core = await t.addSdk("4.9.169", { fwRev: "legacy-health-1" });
+      await writeFile(join(t.persist, "SDKs", "4.9.169", ".full-launcher"), "1");
+      const snap = join(t.persist, "4.9.169", "emery", ".snapshot");
+      await mkdir(snap, { recursive: true });
+      await useSdk(t.ctx, "4.9.169", { fullFeatured: true, reprovision: t.reprovision });
+      expect((await readFile(join(core, ".fw-rev"), "utf8")).trim()).toBe("full-4.48.3-1");
+      expect(await readFile(join(core, "pebble", "emery", "qemu", FW_REFRESH_BLOBS[0]), "utf8")).toBe("NEW-micro");
+      expect(existsSync(snap)).toBe(false);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("useSdk leaves firmware alone when fullFeatured is off or the rev already matches", async () => {
+    const t = await setup();
+    try {
+      const a = await t.addSdk("4.9.169", { fwRev: "legacy-health-1" });
+      await useSdk(t.ctx, "4.9.169", { fullFeatured: false, reprovision: t.reprovision });
+      expect(await readFile(join(a, "pebble", "emery", "qemu", FW_REFRESH_BLOBS[0]), "utf8")).toBe("OLD-micro");
+      const b = await t.addSdk("4.20", { fwRev: "full-4.48.3-1" });
+      await useSdk(t.ctx, "4.20", { fullFeatured: true, reprovision: t.reprovision });
+      expect(await readFile(join(b, "pebble", "emery", "qemu", FW_REFRESH_BLOBS[0]), "utf8")).toBe("OLD-micro");
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("useSdk restores the previous marker when reprovision fails", async () => {
+    const t = await setup();
+    try {
+      await t.addSdk("4.17");
+      await expect(useSdk(t.ctx, "4.17", { fullFeatured: false, reprovision: async () => { throw new Error("boom"); } })).rejects.toThrow("boom");
+      expect(existsSync(join(t.persist, ".active-sdk"))).toBe(false);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("removeSdk refuses the active and bundled versions and bad names", async () => {
+    const t = await setup();
+    try {
+      await t.addSdk("4.17");
+      await t.addSdk("4.30");
+      await writeFile(join(t.persist, ".active-sdk"), "4.30");
+      await expect(removeSdk(t.ctx, "4.30")).rejects.toThrow(/active/i);
+      await expect(removeSdk(t.ctx, "4.44")).rejects.toThrow(/bundled/i);
+      await expect(removeSdk(t.ctx, "..\\x")).rejects.toThrow(/invalid/i);
+      expect(existsSync(join(t.persist, "SDKs", "4.30"))).toBe(true);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("removeSdk deletes only SDKs\\<ver>", async () => {
+    const t = await setup();
+    try {
+      await t.addSdk("4.17");
+      await t.addSdk("4.30");
+      await removeSdk(t.ctx, "4.17");
+      expect(existsSync(join(t.persist, "SDKs", "4.17"))).toBe(false);
+      expect(existsSync(join(t.persist, "SDKs", "4.30", "sdk-core", "manifest.json"))).toBe(true);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("removeSdk refuses a junction whose realpath leaves SDKs and deletes nothing", async () => {
+    const t = await setup();
+    try {
+      const outside = join(t.root, "outside");
+      await mkdir(outside, { recursive: true });
+      await writeFile(join(outside, "keep.txt"), "x");
+      await mkdir(join(t.persist, "SDKs"), { recursive: true });
+      await symlink(outside, join(t.persist, "SDKs", "4.50"), "junction");
+      await expect(removeSdk(t.ctx, "4.50")).rejects.toThrow(/outside/i);
+      expect(existsSync(join(outside, "keep.txt"))).toBe(true);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("reapplyOverlayIfStale (boot path): re-applies a marked, stale active SDK and stamps the rev", async () => {
+    const t = await setup();
+    try {
+      const core = await t.addSdk("4.9.169", { fwRev: "legacy-health-1" });
+      await writeFile(join(t.persist, "SDKs", "4.9.169", ".full-launcher"), "1");
+      const snap = join(t.persist, "4.9.169", "emery", ".snapshot");
+      await mkdir(snap, { recursive: true });
+      expect(await reapplyOverlayIfStale(t.ctx, "4.9.169")).toBe(true);
+      expect((await readFile(join(core, ".fw-rev"), "utf8")).trim()).toBe("full-4.48.3-1");
+      expect(await readFile(join(core, "pebble", "emery", "qemu", FW_REFRESH_BLOBS[0]), "utf8")).toBe("NEW-micro");
+      expect(existsSync(snap)).toBe(false);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("reapplyOverlayIfStale leaves a fresh rev, an unmarked SDK, and a missing bundle rev untouched", async () => {
+    const t = await setup();
+    try {
+      const fresh = await t.addSdk("4.20", { fwRev: "full-4.48.3-1" });
+      await writeFile(join(t.persist, "SDKs", "4.20", ".full-launcher"), "1");
+      expect(await reapplyOverlayIfStale(t.ctx, "4.20")).toBe(false);
+      const plain = await t.addSdk("4.21", { fwRev: "stock" });
+      expect(await reapplyOverlayIfStale(t.ctx, "4.21")).toBe(false);
+      expect(await readFile(join(plain, "pebble", "emery", "qemu", FW_REFRESH_BLOBS[0]), "utf8")).toBe("OLD-micro");
+      const stale = await t.addSdk("4.22", { fwRev: "legacy" });
+      await writeFile(join(t.persist, "SDKs", "4.22", ".full-launcher"), "1");
+      await writeFile(join(t.root, "vendor", "pebble-sdk", "SDKs", "4.44", "sdk-core", ".fw-rev"), "");
+      expect(await reapplyOverlayIfStale(t.ctx, "4.22")).toBe(false);
+      expect((await readFile(join(stale, ".fw-rev"), "utf8")).trim()).toBe("legacy");
+      expect(await readFile(join(fresh, ".fw-rev"), "utf8")).toBe("full-4.48.3-1");
+    } finally { await rm(t.root, { recursive: true, force: true }); }
   });
 });

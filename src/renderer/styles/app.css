@@ -1647,3 +1647,17 @@ body.lib-dragging .ui-tooltip { display: none; }
 /* Disclosure carets (diagnostics, emulator logs): the chev icon, rotated when open. */
 .emu-diag-caret svg { display: block; transition: transform var(--t-enter) var(--ease); }
 .emu-diag-caret.is-open svg { transform: rotate(180deg); }
+
+/* Settings SDK picker (SdkList). */
+.sdk-list { display: flex; flex-direction: column; gap: 8px; }
+.sdk-list__rows { display: flex; flex-direction: column; gap: 4px; }
+.sdk-list__offline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sdk-list__footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sdk-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+}
+.sdk-row__actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }

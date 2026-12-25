@@ -18,7 +18,7 @@
  */
 
 import { win32 as winPath } from "node:path";
-import { mkdir, readdir, readFile, rm, cp, stat, writeFile, statfs } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, cp, stat, writeFile, statfs, realpath } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import type { WinRuntimeCtx } from "./winRuntime.js";
 import { pebbleDataDir, pebblePyExe, sdkBundleRoot } from "./winRuntime.js";
@@ -445,16 +445,16 @@ async function removeCustomVersionTree(persistSdkRoot: string, version: string):
 }
 
 /**
- * Install an uploaded SDK from `pickedPath` (an archive file or an extracted
- * folder) as the active "Replace & persist" SDK. Returns the installed version.
- * Throws a short, user-facing message when the upload doesn't contain a Pebble
- * SDK or a step fails (callers surface `err.message`).
+ * Steps 1-4 of an SDK install: extract (archive) / locate / copy / validate the
+ * SDK at `pickedPath` into `SDKs\<ver>\sdk-core` and stamp `.complete`. Never
+ * activates it (no `.active-sdk` write). Returns the imported version.
  */
-export async function installCustomSdk(
+export async function importSdkCore(
   ctx: WinRuntimeCtx,
   pickedPath: string,
   deps: InstallSdkDeps,
-): Promise<SdkInfo> {
+  expectedVersion?: string,
+): Promise<string> {
   const log = deps.onProgress ?? (() => {});
   const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
   const tmpDir = winPath.join(persistSdkRoot, ".upload-tmp");
@@ -494,6 +494,11 @@ export async function installCustomSdk(
       throw new Error("No Pebble SDK found in the upload (missing sdk-core/manifest.json).");
     }
     const { sdkCoreDir, version } = found;
+    // Verify BEFORE any rm/cp/write so a mismatched archive can't overwrite an
+    // existing SDKs\<version> it merely claims to be.
+    if (expectedVersion !== undefined && version !== expectedVersion) {
+      throw new Error(`The archive's version (${version}) doesn't match the requested version (${expectedVersion}).`);
+    }
 
     // 3. Copy it into the persist dir as SDKs\<version>\sdk-core (replace any prior).
     log(`Installing Pebble SDK ${version}…`);
@@ -525,17 +530,33 @@ export async function installCustomSdk(
     // finished install and never re-copies the (non-existent) bundle over it.
     await writeFile(winPath.join(target, SDK_COMPLETE_MARKER), version);
 
-    // 5. Write the override marker so provisioning prefers this SDK from now on.
-    await writeFile(winPath.join(persistSdkRoot, ACTIVE_SDK_MARKER), version);
-
-    // 6. Drop any QEMU snapshot bundles for this version: they may hold a
-    //    restore image of DIFFERENT firmware bytes under the same {fwRev, sdkVer,
-    //    exeStamp} key, and an instant-launch restore would boot the old
-    //    firmware, bypassing this upload entirely. Best-effort.
+    // Drop any QEMU snapshot bundles for this version: they may hold a restore
+    // image of DIFFERENT firmware bytes under the same key, and an instant-launch
+    // restore would boot the old firmware. Best-effort.
     await invalidateVersionSnapshots(realProvisionFs(), persistSdkRoot, version).catch(() => {});
+    return version;
   } finally {
     await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+/**
+ * Install an uploaded SDK from `pickedPath` (an archive file or an extracted
+ * folder) as the active "Replace & persist" SDK. Returns the installed version.
+ * Throws a short, user-facing message when the upload doesn't contain a Pebble
+ * SDK or a step fails (callers surface `err.message`).
+ */
+export async function installCustomSdk(
+  ctx: WinRuntimeCtx,
+  pickedPath: string,
+  deps: InstallSdkDeps,
+): Promise<SdkInfo> {
+  const log = deps.onProgress ?? (() => {});
+  const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
+  const version = await importSdkCore(ctx, pickedPath, deps);
+
+  // 5. Write the override marker so provisioning prefers this SDK from now on.
+  await writeFile(winPath.join(persistSdkRoot, ACTIVE_SDK_MARKER), version);
 
   // 6. Re-provision (seeds keymaps, points `current` at the new version). The
   //    override marker is written above because provisioning reads it to pick the
@@ -583,8 +604,13 @@ async function activeCustomSdkPaths(
   if (!version) {
     throw new Error("Upload a custom SDK first — the bundled SDK already has the full launcher.");
   }
+  return { version, persistSdkRoot, paths: await customSdkPaths(ctx, persistSdkRoot, version) };
+}
+
+/** FullLauncherPaths for the persisted SDK `version` (caller validated it). */
+async function customSdkPaths(ctx: WinRuntimeCtx, persistSdkRoot: string, version: string): Promise<FullLauncherPaths> {
   const bundleVersion = pickSdkVersion(await realProvisionFs().list(winPath.join(sdkBundleRoot(ctx), "SDKs")));
-  const paths: FullLauncherPaths = {
+  return {
     bundleSdkCore: bundleVersion ? winPath.join(sdkBundleRoot(ctx), "SDKs", bundleVersion, "sdk-core") : "",
     targetSdkCore: winPath.join(persistSdkRoot, "SDKs", version, "sdk-core"),
     marker: winPath.join(persistSdkRoot, "SDKs", version, FULL_LAUNCHER_MARKER),
@@ -606,7 +632,6 @@ async function activeCustomSdkPaths(
       }
     },
   };
-  return { version, persistSdkRoot, paths };
 }
 
 /** Apply the full-launcher overlay to the active custom SDK on demand, then drop
@@ -684,4 +709,132 @@ export async function resetToBundledSdk(
   });
   await reprovision(ctx);
   return currentSdkInfo(ctx);
+}
+
+// ---------------------------------------------------------------------------
+// SDK picker: list / use / remove
+// ---------------------------------------------------------------------------
+
+const SDK_VERSION_RE = /^\d+(\.\d+)+$/;
+
+async function bundledSdkVersion(ctx: WinRuntimeCtx): Promise<string | null> {
+  return pickSdkVersion(await realProvisionFs().list(winPath.join(sdkBundleRoot(ctx), "SDKs")));
+}
+
+/** SDKs on disk under `<persist>\pebble-sdk\SDKs` whose tree is complete (has the
+ * `.complete` marker — a half download/copy is skipped). The bundled version always
+ * counts as full-launcher; others per their `.full-launcher` marker. */
+export async function listLocalSdks(ctx: WinRuntimeCtx): Promise<{ version: string; fullLauncher: boolean }[]> {
+  const fs = realProvisionFs();
+  const sdksRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk", "SDKs");
+  const bundled = await bundledSdkVersion(ctx);
+  const out: { version: string; fullLauncher: boolean }[] = [];
+  for (const name of await fs.list(sdksRoot)) {
+    if (!SDK_VERSION_RE.test(name)) continue;
+    if (!(await fs.exists(winPath.join(sdksRoot, name, "sdk-core", SDK_COMPLETE_MARKER)))) continue;
+    const fullLauncher = name === bundled || (await fs.exists(winPath.join(sdksRoot, name, FULL_LAUNCHER_MARKER)));
+    out.push({ version: name, fullLauncher });
+  }
+  return out;
+}
+
+/**
+ * Re-apply the bundle's full-launcher overlay to the persisted SDK `version` when
+ * it carries FULL_LAUNCHER_MARKER and its `.fw-rev` differs from the BUNDLED
+ * sdk-core's `.fw-rev` (the single source of truth for the overlay revision), then
+ * stamp the new rev and drop that version's snapshots. No-op (false) when the
+ * bundle has no rev (logged; never stamps ""), the tree isn't marked, or it's current.
+ */
+export async function reapplyOverlayIfStale(
+  ctx: WinRuntimeCtx,
+  version: string,
+  log: (m: string) => void = () => {},
+): Promise<boolean> {
+  if (!SDK_VERSION_RE.test(version)) return false;
+  const fs = realProvisionFs();
+  const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
+  const paths = await customSdkPaths(ctx, persistSdkRoot, version);
+  if (!(await fs.exists(paths.marker))) return false;
+  const bundleRev = paths.bundleSdkCore
+    ? (await readFile(winPath.join(paths.bundleSdkCore, ".fw-rev"), "utf8").catch(() => "")).trim()
+    : "";
+  if (!bundleRev) {
+    console.log(`[sdk] bundled .fw-rev missing/empty; not re-applying the overlay to SDK ${version}.`);
+    return false;
+  }
+  const targetRevPath = winPath.join(paths.targetSdkCore, ".fw-rev");
+  const targetRev = (await readFile(targetRevPath, "utf8").catch(() => "")).trim();
+  if (targetRev === bundleRev) return false;
+  try {
+    const report = await applyFullLauncherFirmware(fs, paths, log);
+    if (report.applied.length === 0) return false;
+    await writeFile(targetRevPath, bundleRev);
+    return true;
+  } finally {
+    // Firmware bytes may have changed: no stale snapshot restore.
+    await invalidateVersionSnapshots(fs, persistSdkRoot, version).catch(() => {});
+  }
+}
+
+/**
+ * Make an already-downloaded SDK the active one (or return to the bundled one).
+ * When `fullFeatured` and the target's `.fw-rev` differs from the bundle's, the
+ * bundle's full-launcher overlay is re-applied first and `.fw-rev` stamped, so an
+ * upgrading user's old overlay (e.g. v4.13) is refreshed before boot. The caller
+ * has already torn the emulator down.
+ */
+export async function useSdk(
+  ctx: WinRuntimeCtx,
+  version: string,
+  opts: { fullFeatured: boolean; onProgress?: (m: string) => void; reprovision?: (c: WinRuntimeCtx) => Promise<void> },
+): Promise<SdkInfo> {
+  if (!SDK_VERSION_RE.test(version)) throw new Error(`Invalid SDK version "${version}".`);
+  const log = opts.onProgress ?? (() => {});
+  const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
+  const markerPath = winPath.join(persistSdkRoot, ACTIVE_SDK_MARKER);
+  const bundled = await bundledSdkVersion(ctx);
+  const toBundled = version === bundled;
+
+  if (!toBundled) {
+    const local = await listLocalSdks(ctx);
+    if (!local.some((l) => l.version === version)) throw new Error(`SDK ${version} is not downloaded.`);
+    if (opts.fullFeatured) await reapplyOverlayIfStale(ctx, version, log);
+  }
+
+  const previous = await readFile(markerPath, "utf8").catch(() => null);
+  if (toBundled) await rm(markerPath, { force: true }).catch(() => {});
+  else await writeFile(markerPath, version);
+  const reprovision = opts.reprovision ?? (async (c: WinRuntimeCtx) => {
+    _resetProvisionState();
+    await provisionWinSdk(c, { onProgress: log });
+  });
+  try {
+    await reprovision(ctx);
+  } catch (e) {
+    // Don't leave a live-but-broken selection armed for the next launch.
+    if (previous === null) await rm(markerPath, { force: true }).catch(() => {});
+    else await writeFile(markerPath, previous).catch(() => {});
+    throw e;
+  }
+  return currentSdkInfo(ctx);
+}
+
+/** Delete one downloaded SDK tree `SDKs\<ver>` (never the active or bundled one),
+ * after a realpath containment check against `SDKs`. */
+export async function removeSdk(ctx: WinRuntimeCtx, version: string): Promise<void> {
+  if (!SDK_VERSION_RE.test(version)) throw new Error(`Invalid SDK version "${version}".`);
+  const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
+  if (version === (await bundledSdkVersion(ctx))) throw new Error("The bundled SDK can't be removed.");
+  if (version === (await readActiveSdkOverride(realProvisionFs(), persistSdkRoot))) {
+    throw new Error("The active SDK can't be removed. Switch to another SDK first.");
+  }
+  const sdksRoot = winPath.join(persistSdkRoot, "SDKs");
+  const tree = winPath.join(sdksRoot, version);
+  if (!(await exists(tree))) return;
+  const [realRoot, realTree] = await Promise.all([realpath(sdksRoot), realpath(tree)]);
+  if (!isPathInside(realRoot, realTree) || winPath.resolve(realTree) === winPath.resolve(realRoot)) {
+    throw new Error("Refusing to remove an SDK outside Pebble Studio's SDK folder.");
+  }
+  await rm(tree, { recursive: true, force: true, maxRetries: 3 });
+  await invalidateVersionSnapshots(realProvisionFs(), persistSdkRoot, version).catch(() => {});
 }

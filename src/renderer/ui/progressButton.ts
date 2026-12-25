@@ -8,7 +8,8 @@ export interface ProgressButton {
   reset(): void;
 }
 
-export function progressButton(opts: { label: string; doneLabel: string }): ProgressButton {
+export function progressButton(opts: { label: string; doneLabel: string; progressLabel?: string }): ProgressButton {
+  const progressLabel = opts.progressLabel ?? "Installing";
   const el = document.createElement("div");
   el.className = "ui-prog";
 
@@ -55,7 +56,7 @@ export function progressButton(opts: { label: string; doneLabel: string }): Prog
     if (!el.isConnected) return false;
     const [keepText, keepCheck] = shown;
     let widest = 0;
-    for (const [text, check] of [[opts.label, false], ["Installing 100%", false], [opts.doneLabel, true]] as const) {
+    for (const [text, check] of [[opts.label, false], [`${progressLabel} 100%`, false], [opts.doneLabel, true]] as const) {
       setLabel(text, check);
       widest = Math.max(widest, face.getBoundingClientRect().width);
     }
@@ -85,7 +86,7 @@ export function progressButton(opts: { label: string; doneLabel: string }): Prog
       face.classList.add("is-busy");
       face.setAttribute("aria-busy", "true");
       setBar(v);
-      setLabel(`Installing ${v}%`);
+      setLabel(`${progressLabel} ${v}%`);
       step.textContent = s ?? step.textContent;
     },
     done() {

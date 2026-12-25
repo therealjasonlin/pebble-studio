@@ -23,8 +23,12 @@ import { defaultCtx, pebblePyExe } from "./backend/winRuntime.js";
 import { deployWinHelpers } from "./backend/winHelpers.js";
 import { makeLanguageController, type LanguageController, type PackRef, type Selection } from "./backend/languageController.js";
 import { makeLangHandlers, kickLangReassert } from "./langIpc.js";
-import { ensureWinSdkProvisioned } from "./backend/winSdkProvision.js";
-import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherToActiveSdk, revertFullLauncherOnActiveSdk } from "./backend/sdkController.js";
+import { ensureWinSdkProvisioned, pickSdkVersion, realProvisionFs, readActiveSdkOverride } from "./backend/winSdkProvision.js";
+import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherToActiveSdk, revertFullLauncherOnActiveSdk, importSdkCore, listLocalSdks, useSdk, removeSdk, reapplyOverlayIfStale } from "./backend/sdkController.js";
+import { mergeSdkRows, parseSdkIndex, classifyRemoteRow, BUNDLED_PEBBLE_TOOL_VERSION, type SdkListResult, type SdkRow } from "./backend/sdkCatalog.js";
+import { downloadSdk, cancelInFlightDownload, isDownloadInFlight, sweepDownloadTmp } from "./backend/sdkDownload.js";
+import { electronHttpGet } from "./backend/sdkHttp.js";
+import { pebbleDataDir, sdkBundleRoot } from "./backend/winRuntime.js";
 import { readSimEnv, writeSimEnv } from "./backend/simEnv.js";
 import { clearWeatherCacheArgv, refreshWeatherAfterSimChange } from "./backend/weatherCacheRefresh.js";
 import { spawnRunner } from "./backend/spawnRunner.js";
@@ -563,6 +567,17 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     if (process.platform === "win32" && kind === "windows-native") {
       try {
         const ctx = await defaultCtx();
+        // An upgrading user's active override may carry an older full-launcher
+        // overlay; provisioning skips the firmware refresh under an override, so
+        // refresh it here, before provisioning or any pre-boot.
+        try {
+          const activeVer = await readActiveSdkOverride(realProvisionFs(), path.win32.join(pebbleDataDir(ctx), "pebble-sdk"));
+          if (activeVer && (await reapplyOverlayIfStale(ctx, activeVer, (m) => console.log(`[sdk] ${m}`)))) {
+            console.log(`[sdk] re-applied the full-launcher overlay to active SDK ${activeVer}`);
+          }
+        } catch (err) {
+          console.warn(`[sdk] overlay re-apply skipped: ${String(err)}`);
+        }
         const res = await ensureWinSdkProvisioned(ctx, {
           onProgress: (msg) => {
             console.log(`[provision] ${msg}`);
@@ -570,6 +585,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           },
         });
         console.log(`[provision] SDK ${res.version} ready at ${res.sdkCoreDir}`);
+        // Leftovers of a download that was cut off by a crash/quit.
+        await sweepDownloadTmp(path.join(pebbleDataDir(ctx), "pebble-sdk", ".download-tmp")).catch(() => {});
       } catch (e) {
         console.error(`[provision] FAILED: ${String(e)}`);
         // Surface to the renderer so the failure isn't silent; boot would fail
@@ -1046,6 +1063,91 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     await teardownEmulator();
     return resetToBundledSdk(await defaultCtx(), { onProgress: sdkProgress });
   });
+  // ── SDK picker (list / download / use / remove) ──────────────────────────
+  const SDK_INDEX_URL = "https://sdk.repebble.com/v1/files/sdk-core?channel=";
+  const sdkIndexUrl = (): string =>
+    (!app.isPackaged && process.env.PEBBLE_STUDIO_SDK_INDEX_URL) || SDK_INDEX_URL;
+  const buildSdkList = async (): Promise<SdkListResult> => {
+    const ctx = await defaultCtx();
+    const info = await currentSdkInfo(ctx);
+    const local = await listLocalSdks(ctx);
+    const localSet = new Set(local.map((l) => l.version));
+    const bundled = pickSdkVersion(await realProvisionFs().list(path.win32.join(sdkBundleRoot(ctx), "SDKs"))) ?? "";
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 6000); // one budget for index + details
+    let remote: string[] | null = null;
+    const classified = new Map<string, SdkRow>();
+    const readJson = async (url: string, max: number): Promise<unknown> => {
+      const res = await electronHttpGet(url, ac.signal);
+      if (res.status !== 200) throw new Error(`${url} -> ${res.status}`);
+      const parts: Buffer[] = [];
+      let n = 0;
+      for await (const c of res.body) {
+        n += c.byteLength;
+        if (n > max) throw new Error("response too large");
+        parts.push(Buffer.from(c));
+      }
+      return JSON.parse(Buffer.concat(parts).toString("utf8"));
+    };
+    try {
+      remote = parseSdkIndex(await readJson(sdkIndexUrl(), 1024 * 1024));
+    } catch (err) {
+      console.warn(`[sdk] index fetch failed: ${String(err)}`);
+    }
+    if (remote) {
+      const queue = remote.filter((v) => !localSet.has(v));
+      const detailBase = sdkIndexUrl().replace(/\?.*$/, "");
+      const worker = async (): Promise<void> => {
+        for (let v = queue.shift(); v !== undefined; v = queue.shift()) {
+          let detail: unknown | null = null;
+          try { detail = await readJson(`${detailBase}/${v}?channel=`, 1024 * 1024); } catch { detail = null; }
+          classified.set(v, classifyRemoteRow(v, detail, BUNDLED_PEBBLE_TOOL_VERSION));
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
+    }
+    clearTimeout(timer);
+    const rows = mergeSdkRows({ remote, local, bundled, active: info.version }).map((r) =>
+      r.state === "remote" ? (classified.get(r.version) ?? r) : r);
+    return { rows, offline: remote === null };
+  };
+  ipcMain.handle("sdk:list", async () => buildSdkList());
+  ipcMain.handle("sdk:download", async (e, version: string) => {
+    assertMainSender(e);
+    if (isDownloadInFlight()) throw new Error("Already downloading an SDK.");
+    const ctx = await defaultCtx();
+    const { promise } = downloadSdk(String(version), {
+      get: electronHttpGet,
+      import: (p, v) => importSdkCore(ctx, p, { run: spawnRunner, onProgress: sdkProgress }, v),
+      tmpRoot: path.win32.join(pebbleDataDir(ctx), "pebble-sdk", ".download-tmp"),
+      onProgress: (p) => getMainWindow()?.webContents.send("sdk:download-progress", p),
+    });
+    await promise;
+    return buildSdkList();
+  });
+  ipcMain.handle("sdk:cancelDownload", async (e) => {
+    assertMainSender(e);
+    cancelInFlightDownload();
+  });
+  ipcMain.handle("sdk:use", async (e, version: string) => {
+    assertMainSender(e);
+    const ctx = await defaultCtx();
+    // Same as sdk:install: cancel an in-flight boot / warm-standby pre-boot and
+    // tear down BEFORE .active-sdk changes; the renderer relaunches afterwards.
+    if (currentBootToken) currentBootToken.cancelled = true;
+    await teardownEmulator();
+    const v = String(version);
+    // listLocalSdks: the bundled SDK always counts as full-featured (baked
+    // overlay); others when the tree carries FULL_LAUNCHER_MARKER.
+    const fullFeatured = (await listLocalSdks(ctx)).find((l) => l.version === v)?.fullLauncher ?? false;
+    return useSdk(ctx, v, { fullFeatured, onProgress: sdkProgress });
+  });
+  ipcMain.handle("sdk:remove", async (e, version: string) => {
+    assertMainSender(e);
+    await removeSdk(await defaultCtx(), String(version));
+    return buildSdkList();
+  });
+
   // Dry-run preview: what a normal apply WOULD do (which boards are newer than
   // our launcher, etc.), with no teardown and no mutation. The renderer uses this
   // to show its own themed dialog and decide whether to downgrade — replacing the
@@ -1152,5 +1254,5 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
 
   // The app-quit path latches the boot refusal and takes the driver's fast stop
   // (direct kill sweep, no graceful nicety) — see teardownEmulator.
-  return { shutdown: () => teardownEmulator({ quit: true }) };
+  return { shutdown: () => { cancelInFlightDownload(); return teardownEmulator({ quit: true }); } };
 }

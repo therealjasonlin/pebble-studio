@@ -12,6 +12,9 @@ import type {
   LangSideloadResult,
   LangActiveResult,
 } from "./langIpc.js";
+// Type-only (erased) — SDK picker payloads.
+import type { SdkListResult } from "./backend/sdkCatalog.js";
+import type { DownloadProgress as SdkDownloadProgress } from "./backend/sdkDownload.js";
 
 const studio = {
   // Task 5: `prebootBoard` (when passed) asks main to warm-boot that board right
@@ -83,6 +86,19 @@ const studio = {
   // only when the user cancels the picker.
   sdkInfo: (): Promise<{ version: string; source: "custom" | "bundled"; fullLauncher: boolean }> =>
     ipcRenderer.invoke("sdk:info"),
+  // SDK picker: list merges the remote index with downloaded SDKs; download/use/
+  // remove act on one version. use tears the emulator down (renderer relaunches).
+  sdkList: (): Promise<SdkListResult> => ipcRenderer.invoke("sdk:list"),
+  sdkDownload: (version: string): Promise<SdkListResult> => ipcRenderer.invoke("sdk:download", version),
+  sdkCancelDownload: (): Promise<void> => ipcRenderer.invoke("sdk:cancelDownload"),
+  sdkUse: (version: string): Promise<{ version: string; source: "custom" | "bundled"; fullLauncher: boolean }> =>
+    ipcRenderer.invoke("sdk:use", version),
+  sdkRemove: (version: string): Promise<SdkListResult> => ipcRenderer.invoke("sdk:remove", version),
+  onSdkDownloadProgress: (cb: (p: SdkDownloadProgress) => void): (() => void) => {
+    const h = (_e: unknown, p: SdkDownloadProgress): void => cb(p);
+    ipcRenderer.on("sdk:download-progress", h);
+    return () => ipcRenderer.removeListener("sdk:download-progress", h);
+  },
   sdkInstall: (mode?: "file" | "folder"): Promise<{ version: string; source: "custom" | "bundled"; fullLauncher: boolean } | null> =>
     ipcRenderer.invoke("sdk:install", mode),
   sdkReset: (): Promise<{ version: string; source: "custom" | "bundled"; fullLauncher: boolean }> =>
