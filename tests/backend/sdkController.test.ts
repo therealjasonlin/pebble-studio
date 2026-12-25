@@ -768,6 +768,21 @@ describe("listLocalSdks / useSdk / removeSdk", () => {
     } finally { await rm(t.root, { recursive: true, force: true }); }
   });
 
+  it("reapplyOverlayIfStale keeps the snapshots when it applied nothing", async () => {
+    const t = await setup();
+    try {
+      // Marked and stale, but the SDK ships none of the overlay's boards, so
+      // nothing is applied. Its snapshots are still valid and must survive.
+      const core = await t.addSdk("4.23", { fwRev: "legacy" });
+      await rm(join(core, "pebble"), { recursive: true, force: true });
+      await writeFile(join(t.persist, "SDKs", "4.23", ".full-launcher"), "1");
+      const snap = join(t.persist, "4.23", "emery", ".snapshot");
+      await mkdir(snap, { recursive: true });
+      expect(await reapplyOverlayIfStale(t.ctx, "4.23")).toBe(false);
+      expect(existsSync(snap)).toBe(true);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
   it("reapplyOverlayIfStale leaves a fresh rev, an unmarked SDK, and a missing bundle rev untouched", async () => {
     const t = await setup();
     try {

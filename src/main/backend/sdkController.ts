@@ -811,14 +811,21 @@ export async function reapplyOverlayIfStale(
   const targetRevPath = winPath.join(paths.targetSdkCore, ".fw-rev");
   const targetRev = (await readFile(targetRevPath, "utf8").catch(() => "")).trim();
   if (targetRev === bundleRev) return false;
+  // Assume firmware changed until the report says nothing was applied, so a
+  // throwing (partial) apply still drops the snapshots.
+  let changed = true;
   try {
     const report = await applyFullLauncherFirmware(fs, paths, log);
-    if (report.applied.length === 0) return false;
+    if (report.applied.length === 0) {
+      changed = false;
+      return false;
+    }
     await writeFile(targetRevPath, bundleRev);
     return true;
   } finally {
-    // Firmware bytes may have changed: no stale snapshot restore.
-    await invalidateVersionSnapshots(fs, persistSdkRoot, version).catch(() => {});
+    // Firmware bytes changed: no stale snapshot restore. Nothing applied means
+    // the snapshots still match, so keep them (no cold boot every launch).
+    if (changed) await invalidateVersionSnapshots(fs, persistSdkRoot, version).catch(() => {});
   }
 }
 
