@@ -1,0 +1,122 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createPluginsPanel } from "../../src/renderer/components/PluginsPanel.js";
+import { NAV_ITEMS } from "../../src/renderer/navItems.js";
+import type { PluginRow, PluginListResult } from "../../src/shared/phone.js";
+
+const row = (o: Partial<PluginRow>): PluginRow => ({
+  uuid: "u", name: "n", kind: "plugin", sources: [], actions: [], permissions: [],
+  configurable: false, inLibrary: false, ...o,
+});
+const ROWS: PluginRow[] = [
+  row({ uuid: "u1", name: "Transit Times", kind: "plugin", sources: ["transit/stop", "transit/line"], actions: ["refresh"], permissions: ["Internet"], configurable: true, inLibrary: true }),
+  row({ uuid: "u2", name: "Weather Plus", kind: "app", bundledWith: "Weather Plus watchapp", sources: ["weather/now"], inLibrary: false }),
+  row({ uuid: "u3", name: "Calendar", kind: "builtin", sources: ["calendar/event"] }),
+];
+
+let studio: Record<string, ReturnType<typeof vi.fn>>;
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const settle = async () => { for (let i = 0; i < 5; i++) await flush(); };
+
+function mount(list: PluginListResult = { rows: ROWS, running: true }) {
+  studio = {
+    pluginsList: vi.fn(async () => list),
+    pluginsInstall: vi.fn(async () => ({ ok: true, name: "X" })),
+    pluginsRemove: vi.fn(async () => undefined),
+    pluginsOpenSettings: vi.fn(async () => undefined),
+    pickPbw: vi.fn(async () => [] as string[]),
+    pathForFile: vi.fn((f: File) => `C:\\x\\${f.name}`),
+    fixturesGet: vi.fn(async () => ({ fixtures: {}, drafts: {}, rev: 1, watchChanged: [] })),
+    onFixturesChanged: vi.fn(() => () => {}),
+    musicStatus: vi.fn(async () => ({ enabled: false, running: false, track: null })),
+    onMusicStatus: vi.fn(() => () => {}),
+    simGet: vi.fn(async () => ({ enabled: false })),
+  };
+  (window as unknown as { studio: unknown }).studio = studio;
+  const openLog = vi.fn();
+  const panel = createPluginsPanel(studio as never, { openLog });
+  document.body.replaceChildren(panel.el);
+  return { panel, openLog };
+}
+
+beforeEach(() => { document.body.innerHTML = ""; });
+afterEach(() => { document.body.innerHTML = ""; });
+
+describe("plugins tab", () => {
+  it("nav rail has Plugins between Apps and Capture", () => {
+    const ids = NAV_ITEMS.map((i) => i.id);
+    expect(ids.indexOf("plugins")).toBe(ids.indexOf("apps") + 1);
+    expect(ids.indexOf("capture")).toBe(ids.indexOf("plugins") + 1);
+    expect(NAV_ITEMS.find((i) => i.id === "plugins")).toEqual({ id: "plugins", label: "Plugins", icon: "plug" });
+  });
+
+  it("renders three groups from list rows", async () => {
+    const { panel } = mount();
+    await panel.refresh();
+    const heads = [...panel.el.querySelectorAll(".plug-group__head")].map((h) => h.textContent);
+    expect(heads).toEqual(["Your plugins 1", "Come with your apps 1", "Built in 1"]);
+    const mine = panel.el.querySelector('[data-uuid="u1"]')!;
+    expect(mine.textContent).toContain("Transit Times");
+    expect(mine.querySelectorAll(".plug-chip")).toHaveLength(2);
+    expect(mine.textContent).toContain("1 action");
+    expect(mine.textContent).toContain("Internet");
+    expect(mine.querySelector('[aria-label="Settings for Transit Times"]')).not.toBeNull();
+    expect(mine.querySelector(".ui-hold")).not.toBeNull();
+  });
+
+  it("settings and open log call through", async () => {
+    const { panel, openLog } = mount();
+    await panel.refresh();
+    panel.el.querySelector<HTMLElement>('[aria-label="Settings for Transit Times"]')!.click();
+    expect(studio.pluginsOpenSettings).toHaveBeenCalledWith("u1");
+    panel.el.querySelector<HTMLElement>('[data-uuid="u1"] .plug-log')!.click();
+    expect(openLog).toHaveBeenCalledWith("u1", "Transit Times");
+  });
+
+  it("a rejected settings open is shown as a toast, minus Electron's remote-method prefix", async () => {
+    const { panel } = mount();
+    await panel.refresh();
+    studio.pluginsOpenSettings.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'plugins:openSettings': Error: Start the emulator to open settings."));
+    panel.el.querySelector<HTMLElement>('[aria-label="Settings for Transit Times"]')!.click();
+    await settle();
+    expect(document.querySelector(".toast__msg")!.textContent).toBe("Start the emulator to open settings.");
+  });
+
+  it("app-bundled row has hint and no remove control", async () => {
+    const { panel } = mount();
+    await panel.refresh();
+    const r = panel.el.querySelector('[data-uuid="u2"]')!;
+    expect(r.textContent).toContain("Comes with Weather Plus watchapp");
+    expect(r.textContent).toContain("Remove the app in Apps to remove its plugin");
+    expect(r.querySelector(".ui-hold")).toBeNull();
+    expect(panel.el.querySelector('[data-uuid="u3"] .ui-hold')).toBeNull();
+  });
+
+  it("install error shows toast with controller text", async () => {
+    const { panel } = mount();
+    await panel.refresh();
+    studio.pickPbw.mockResolvedValue(["C:\\a.pbw"]);
+    studio.pluginsInstall.mockResolvedValue({ ok: false, error: "That app has no plugin" });
+    panel.el.querySelector<HTMLElement>(".plug-pick")!.click();
+    await settle();
+    expect(studio.pluginsInstall).toHaveBeenCalledWith("C:\\a.pbw");
+    expect(document.querySelector(".toast")!.textContent).toContain("That app has no plugin");
+  });
+
+  it("not running shows the start hint", async () => {
+    const { panel } = mount({ rows: [], running: false });
+    await panel.refresh();
+    expect(panel.el.textContent).toContain("Start the emulator to see its plugins.");
+    expect(panel.el.querySelector(".plug-group")).toBeNull();
+  });
+
+  it("segment switches to the phone data mount", async () => {
+    const { panel } = mount();
+    await panel.refresh();
+    expect(panel.phoneDataEl.hidden).toBe(true);
+    panel.showPhoneData();
+    expect(panel.phoneDataEl.hidden).toBe(false);
+    expect(panel.el.querySelector<HTMLElement>(".plug-installed")!.hidden).toBe(true);
+  });
+});

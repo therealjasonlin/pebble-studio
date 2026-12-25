@@ -162,6 +162,33 @@ export async function readPbwInfo(file: string, platform?: PlatformId): Promise<
     platforms: Array.isArray(json.targetPlatforms) ? json.targetPlatforms.filter((p: unknown) => typeof p === "string") : [],
     configurable: Array.isArray(json.capabilities) && json.capabilities.includes("configurable"),
   };
+  const manifestVersion = Number(json.manifestVersion) || 0;
+  if (manifestVersion >= 2 && json.plugin && typeof json.plugin === "object" && !Array.isArray(json.plugin)) {
+    const names = (list: unknown, f: (x: any) => string): string[] => (Array.isArray(list) ? list.map(f).filter(Boolean) : []);
+    const permNames = (decl: any): string[] =>
+      names(decl?.callerPermissions, (p) => (typeof p === "string" ? p : typeof p?.name === "string" ? p.name : ""));
+    const srcs: any[] = Array.isArray(json.plugin.sources) ? json.plugin.sources : [];
+    const acts: any[] = Array.isArray(json.plugin.actions) ? json.plugin.actions : [];
+    const sources: string[] = [];
+    for (const s of srcs) {
+      const items = Array.isArray(s?.items) ? s.items : s?.item !== undefined ? [s.item] : [];
+      for (const it of items) if (typeof s?.category === "string" && typeof it === "string") sources.push(`${s.category}/${it}`);
+    }
+    const permissions = [...new Set([...srcs, ...acts].flatMap(permNames))];
+    const hasPage = typeof json.configPage === "string" && json.configPage !== "";
+    info.plugin = {
+      sources,
+      actions: names(acts, (a) => (typeof a?.name === "string" ? a.name : "")),
+      permissions,
+      configurable: hasPage || info.configurable,
+    };
+    info.pluginOnly = !entries.some((e) => /(^|\/)pebble-app\.bin$/.test(e.name));
+  }
+  if (typeof json.configPage === "string" && json.configPage !== "") info.configPage = json.configPage;
+  if (manifestVersion >= 2 && Array.isArray(json.usesPermissions)) {
+    const uses = json.usesPermissions.some((p: any) => (typeof p === "string" ? p : p?.name) === "WatchMicrophone");
+    if (uses) info.usesMicrophone = true;
+  }
   const icon = readIcon(buf, entries, json, platform);
   if (icon) info.icon = icon;
   return info;
@@ -201,6 +228,13 @@ export class PbwInfoCache {
     } finally {
       this.release();
     }
+  }
+
+  /** Sync lookup of anything already read for this path (any mtime/platform); undefined if never read. */
+  peek(file: string): PbwInfo | undefined {
+    const prefix = `${file}\0`;
+    for (const [k, v] of this.cache) if (k.startsWith(prefix)) return v;
+    return undefined;
   }
 
   private acquire(): Promise<void> {

@@ -5,6 +5,8 @@ import {
   rewriteClayConfigUrl,
   clayScrollbarCss,
   clayThemeIsDark,
+  configPageUrl,
+  isAllowedConfigNav,
 } from "../../src/main/clayWindow.js";
 
 describe("parsePhonesimPort", () => {
@@ -166,5 +168,35 @@ describe("clayThemeIsDark", () => {
   it("falls back to the OS theme only when no valid theme is sent", () => {
     expect(clayThemeIsDark(undefined, true)).toBe(true);
     expect(clayThemeIsDark("purple", false)).toBe(false);
+  });
+});
+
+import { readPypkjsPort } from "../../src/main/backend/winInputChannel.js";
+
+describe("configPageUrl", () => {
+  it("builds the pypkjs config page url", () => {
+    expect(configPageUrl(5000, "abc")).toBe("http://localhost:5000/config/abc/");
+  });
+});
+
+describe("isAllowedConfigNav", () => {
+  it("allows only loopback on the pypkjs port", () => {
+    expect(isAllowedConfigNav("http://localhost:5000/config/u/", 5000)).toBe(true);
+    expect(isAllowedConfigNav("ws://127.0.0.1:5000/config/u/bridge", 5000)).toBe(true);
+    expect(isAllowedConfigNav("https://localhost:5000/x", 5000)).toBe(true);
+    expect(isAllowedConfigNav("http://localhost:5001/", 5000)).toBe(false);
+    expect(isAllowedConfigNav("https://example.com/", 5000)).toBe(false);
+    expect(isAllowedConfigNav("file:///c:/", 5000)).toBe(false);
+    expect(isAllowedConfigNav("not a url", 5000)).toBe(false);
+  });
+});
+
+describe("clay:phonesimPort uses the running board", () => {
+  it("skips a stale entry from another board", () => {
+    const file = JSON.stringify({
+      basalt: { "4.9": { pypkjs: { port: 1111 } } },
+      emery: { "4.9": { pypkjs: { port: 2222 } } },
+    });
+    expect(readPypkjsPort("x", () => file, "emery")).toBe(2222);
   });
 });

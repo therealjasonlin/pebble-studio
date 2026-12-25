@@ -12,7 +12,7 @@
 // geolocation hung.
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -185,5 +185,68 @@ describe.skipIf(!hasPy)("bundled python: simulated weather hook", () => {
       const r = probe("/geo/1.0/direct?q=London", "j");
       expect(r.out).toContain("R REAL_NETWORK");
     });
+  });
+});
+
+describe.skipIf(!hasPy)("bundled python: v3.4.0 deps", () => {
+  it("imports sounddevice", () => {
+    const r = runPy("import sounddevice; print(sounddevice.__version__)", null);
+    expect(r.status, r.out).toBe(0);
+  });
+
+  it("imports winrt media control", () => {
+    const r = runPy("import winrt.windows.media.control as m; print('ok')", null);
+    expect(r.out).toContain("ok");
+  });
+
+  // Runs a MusicPlugin against a FixtureStore backed by <dir>/fx.json.
+  function musicProbe(body: string, pcmusic: boolean) {
+    const dir = mkdtempSync(join(tmpdir(), "pss-wb-"));
+    const fx = join(dir, "fx.json").replace(/\\/g, "/");
+    const code = [
+      "import json, os, sys",
+      "from pypkjs.plugins.builtin import FixtureStore, MusicPlugin",
+      `path = ${JSON.stringify(fx)}`,
+      pcmusic ? "open(path + '.pcmusic', 'w').close()" : "",
+      "store = FixtureStore(path)",
+      "plugin = MusicPlugin(store)",
+      body,
+    ].join("\n");
+    return { dir, fx, ...runPy(code, null) };
+  }
+
+  it("watch action writes back", () => {
+    const r = musicProbe(
+      [
+        "plugin.do_set_playing({'on': False})",
+        "data = json.load(open(path))",
+        "print('PLAYING', data['music/track'][0]['properties']['playing']['boolean']['value'])",
+        "lines = open(path + '.events').read().splitlines()",
+        "print('EVENTS', len(lines), json.loads(lines[0])['by'], json.loads(lines[0])['keys'])",
+        "print('MTIME', store._mtime == os.path.getmtime(path))",
+      ].join("\n"),
+      false,
+    );
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain("PLAYING False");
+    expect(r.out).toContain("EVENTS 1 watch ['music/track']");
+    expect(r.out).toContain("MTIME True");
+  });
+
+  it("pcmusic marker passes actions through", () => {
+    const r = musicProbe(
+      [
+        "plugin.do_next_track({})",
+        "print('EXISTS', os.path.exists(path))",
+        "ev = json.loads(open(path + '.events').read().splitlines()[0])",
+        "print('ACTION', ev['action'], ev['by'])",
+      ].join("\n"),
+      true,
+    );
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain("EXISTS False");
+    expect(r.out).toContain("ACTION next_track watch");
+    expect(existsSync(r.fx)).toBe(false);
+    expect(readFileSync(join(r.dir, "fx.json.events"), "utf-8")).toContain('"action": "next_track"');
   });
 });

@@ -9,13 +9,13 @@
  * localStorage keys, so no user setting is lost.
  */
 export type SettingsSectionId =
-  | "appearance" | "watch" | "time" | "battery" | "sim" | "language"
+  | "appearance" | "watch" | "time" | "battery" | "sim" | "mic" | "language"
   | "health" | "capture" | "sdk" | "keyboard" | "advanced";
 
 export type SettingsTab = "emulator" | "settings" | "capture";
 
 export const SETTINGS_LAYOUT: Record<SettingsTab, SettingsSectionId[]> = {
-  emulator: ["time", "battery", "sim", "language"],
+  emulator: ["time", "battery", "sim", "mic", "language"],
   settings: ["appearance", "watch", "health", "sdk", "keyboard", "advanced"],
   capture: ["capture"],
 };

@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { INPUT_HELPER_PY, LANG_HELPER_PY, CLOCK_SYNC_HELPER_PY, CLOCK_OFFSET_PY, deployWinHelpers } from "../../src/main/backend/winHelpers.js";
+import { join, resolve } from "node:path";
+import { INPUT_HELPER_PY, LANG_HELPER_PY, CLOCK_SYNC_HELPER_PY, CLOCK_OFFSET_PY, MUSIC_BRIDGE_PY, deployWinHelpers } from "../../src/main/backend/winHelpers.js";
 
 describe("INPUT_HELPER_PY pin support", () => {
   it("imports the timeline protocol messages", () => {
@@ -88,6 +89,20 @@ describe("deployWinHelpers", () => {
     expect(readFileSync(langHelperPath, "utf8")).toBe(LANG_HELPER_PY);
     expect(readFileSync(inputHelperPath, "utf8")).toBe(INPUT_HELPER_PY);
   });
+
+  it("writes no file when the content is unchanged, and replaces a changed one atomically", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
+    const { clockSyncHelperPath, langHelperPath } = deployWinHelpers(dir);
+    const old = new Date("2020-01-01T00:00:00Z");
+    for (const p of [clockSyncHelperPath, langHelperPath]) utimesSync(p, old, old);
+    deployWinHelpers(dir);
+    expect(statSync(clockSyncHelperPath).mtimeMs).toBe(old.getTime());
+    expect(statSync(langHelperPath).mtimeMs).toBe(old.getTime());
+    writeFileSync(langHelperPath, "stale", "utf8");
+    deployWinHelpers(dir);
+    expect(readFileSync(langHelperPath, "utf8")).toBe(LANG_HELPER_PY);
+    expect(readdirSync(dir).filter((f) => f.includes(".tmp-"))).toEqual([]);
+  });
 });
 
 describe("CLOCK_SYNC_HELPER_PY (pebble-tool 5.5.1 no longer re-syncs the clock on connect)", () => {
@@ -123,5 +138,60 @@ describe("INPUT_HELPER_PY 'clock' command (cheap SetUTC keepalive over the persi
     expect(INPUT_HELPER_PY).toContain("transport.send_packet(TimeMessage(message=SetUTC(unix_time=int(ts), utc_offset=off");
     // a raw WebsocketTransport relays bytes: the packet must be serialised first
     expect(INPUT_HELPER_PY).toMatch(/TimeMessage\(message=SetUTC\([^\n]*\)\)\.serialise_packet\(\)\)/);
+  });
+});
+
+describe("pb-music-bridge.py", () => {
+  it("is deployed and drives SMTC + libpebble2 music messages", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
+    const { musicBridgePath } = deployWinHelpers(dir);
+    expect(musicBridgePath).toBe(join(dir, "pb-music-bridge.py"));
+    const src = readFileSync(musicBridgePath, "utf8");
+    expect(src).toContain("GlobalSystemMediaTransportControlsSessionManager");
+    expect(src).toContain("MusicControlUpdateCurrentTrack");
+    expect(src).toContain("MusicControlUpdatePlayStateInfo");
+    expect(src).not.toContain("\\");
+  });
+  const PY = resolve(__dirname, "../../vendor/pebble-py/PebbleStudioEmu.exe");
+  const hasPy = process.platform === "win32" && existsSync(PY);
+  it.skipIf(!hasPy)("py_compile of the deployed helper succeeds", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
+    const { musicBridgePath } = deployWinHelpers(dir);
+    const r = spawnSync(PY, ["-I", "-c", "import py_compile,sys; py_compile.compile(sys.argv[1], doraise=True)", musicBridgePath], { encoding: "utf8", windowsHide: true });
+    expect(r.stderr).toBe("");
+    expect(r.status).toBe(0);
+  });
+
+  it("keeps the bridge alive: only transport errors end it, long fields are clipped by bytes", () => {
+    expect(MUSIC_BRIDGE_PY).toContain("def clip(");
+    expect(MUSIC_BRIDGE_PY).toContain("WebSocketException");
+    expect(MUSIC_BRIDGE_PY).not.toMatch(/except Exception:\n\s+break/);
+  });
+  it.skipIf(!hasPy)("a 300-character CJK track serializes without raising once clipped", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
+    const { musicBridgePath } = deployWinHelpers(dir);
+    const script = join(dir, "check.py");
+    writeFileSync(script, [
+      "import sys, re",
+      "src = open(sys.argv[1], encoding='utf-8').read()",
+      "m = re.search(r'^def clip\\(.*?(?=^\\S)', src, re.S | re.M)",
+      "ns = {}",
+      "exec(m.group(0), ns)",
+      "from libpebble2.protocol.music import MusicControl, MusicControlUpdateCurrentTrack",
+      "t = chr(0x4e2d) * 300",
+      "c = ns['clip'](t)",
+      "assert len(c.encode('utf-8')) <= 250, len(c.encode('utf-8'))",
+      "MusicControl(data=MusicControlUpdateCurrentTrack(artist=c, album=c, title=c, track_length=0, track_count=1, current_track=1)).serialise()",
+      "try:",
+      "    MusicControl(data=MusicControlUpdateCurrentTrack(artist=t, album=t, title=t, track_length=0, track_count=1, current_track=1)).serialise()",
+      "    print('unclipped-ok')",
+      "except Exception:",
+      "    print('unclipped-raises')",
+      "print('OK')",
+    ].join(String.fromCharCode(10)), "utf8");
+    const r = spawnSync(PY, ["-I", script, musicBridgePath], { encoding: "utf8", windowsHide: true });
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("OK");
+    expect(r.status).toBe(0);
   });
 });

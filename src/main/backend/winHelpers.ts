@@ -9,7 +9,8 @@
  * qemu-relay packets, which need no watch handshake, so it works.)
  */
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
 /**
@@ -403,6 +404,10 @@ to the WATCH; it passes through the pypkjs websocket bridge transparently (it is
 NOT an app-install bundle). The active language is read from the WatchVersion
 handshake (WatchVersionResponse.language / .language_version).
 
+"english" flips the watch back to its built-in English: the firmware keeps a shell
+pref "langEnglish" in the Settings BlobDB (0x0C); a phone-originated Insert of 0x01
+makes the OS drop the installed pack immediately. (English has no .pbl to install.)
+
 Prints EXACTLY ONE JSON line to stdout:
   {"ok": true, "language": "fr_FR", "languageVersion": 38}
   {"ok": false, "error": "<message>", "kind": "<nack|connect|timeout|other>"}
@@ -454,6 +459,29 @@ def _read_language(pebble, timeout):
     return lang, int(resp.language_version)
 
 
+_SETTINGS_DB = 0x0C
+_LANG_ENGLISH_KEY = b"langEnglish"
+
+
+def _english_packet(token):
+    # BlobDB Insert of settings key "langEnglish" = 1 (bool). BlobDatabaseID has no
+    # Settings member, but the field serialises with a plain struct.pack, so the
+    # raw int 0x0C goes through. The Union fills in the command byte (0x01).
+    from libpebble2.protocol.blobdb import BlobCommand, InsertCommand
+    return BlobCommand(token=token, database=_SETTINGS_DB,
+                       content=InsertCommand(key=_LANG_ENGLISH_KEY, value=bytes([1])))
+
+
+def _set_english(pebble, timeout):
+    # Send the insert and wait for the BlobResponse; raise unless it succeeded.
+    import random
+    from libpebble2.protocol.blobdb import BlobResponse, BlobStatus
+    token = random.randrange(1, 65535)
+    resp = pebble.send_and_read(_english_packet(token), BlobResponse, timeout=timeout)
+    if resp.response != BlobStatus.Success:
+        raise RuntimeError("watch refused the English reset (%s)" % getattr(resp.response, "name", resp.response))
+
+
 def _connect(port):
     from libpebble2.communication import PebbleConnection
     from libpebble2.communication.transports.websocket import WebsocketTransport
@@ -486,6 +514,15 @@ def _do(args, result):
             except Exception:
                 lang, ver = "unknown", None
             result["obj"] = {"ok": True, "language": lang, "languageVersion": ver}
+        elif args.command == "english":
+            _set_english(pebble, _REQUERY_TIMEOUT)
+            # Same refresh as install: a failed re-query still means the reset
+            # itself was acknowledged, so report "unknown" rather than an error.
+            try:
+                lang, ver = _read_language(pebble, _REQUERY_TIMEOUT)
+            except Exception:
+                lang, ver = "unknown", None
+            result["obj"] = {"ok": True, "language": lang, "languageVersion": ver}
         else:  # query
             info = pebble.watch_info  # cached from the run_async handshake
             lang = (info.language or "").split(chr(0))[0]
@@ -503,6 +540,7 @@ def main():
     p.add_argument("--port", type=int, required=True)
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("query", add_help=False)
+    sub.add_parser("english", add_help=False)
     ip = sub.add_parser("install", add_help=False)
     ip.add_argument("pbl")
     try:
@@ -531,7 +569,8 @@ def main():
     sys.exit(0 if obj.get("ok") else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()
 `;
 
 /**
@@ -571,6 +610,169 @@ sys.stdout.flush()
 os._exit(0)
 `;
 
+/**
+ * pb-music-bridge.py -- mirror the PC's playing media (Windows SMTC) onto the
+ * emulated watch's Music app, and carry the watch's play/pause/next/previous back.
+ * Run as: PebbleStudioEmu.exe -I pb-music-bridge.py --port <pypkjs port> --fixtures <path>
+ * Prints 'TRACK <json>' (a MusicTrack, or null when nothing plays) on every change.
+ * Studio's MusicBridge writes the fixtures key from those lines; this script only
+ * READS the fixtures '.events' file (patch 19 appends the watch's music actions there).
+ * Exits 0 when the pypkjs websocket closes. Backslash-free so it embeds verbatim.
+ */
+export const MUSIC_BRIDGE_PY = `import sys, os, json, time, asyncio, argparse, threading
+import websocket
+from libpebble2.exceptions import ConnectionError as PebbleConnectionError
+from libpebble2.communication import PebbleConnection
+from libpebble2.communication.transports.websocket import WebsocketTransport
+from libpebble2.protocol.music import (MusicControl, MusicControlUpdateCurrentTrack,
+    MusicControlUpdatePlayStateInfo, MusicControlPlayPause, MusicControlPlay,
+    MusicControlPause, MusicControlNextTrack, MusicControlPreviousTrack)
+from winrt.windows.media.control import (GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as PStatus)
+
+ap = argparse.ArgumentParser()
+ap.add_argument('--port', type=int, required=True)
+ap.add_argument('--fixtures', required=True)
+args = ap.parse_args()
+
+_out = threading.Lock()
+def emit(s):
+    with _out:
+        sys.stdout.write(s + chr(10))
+        sys.stdout.flush()
+
+transport = WebsocketTransport('ws://127.0.0.1:%d/' % args.port)
+transport.connect()
+pebble = PebbleConnection(transport)
+pebble.run_async()
+
+loop = asyncio.new_event_loop()
+manager = None
+last = [object()]
+
+async def session():
+    return manager.get_current_session() if manager else None
+
+async def command(name):
+    s = await session()
+    if s is None:
+        return
+    fn = {'toggle': s.try_toggle_play_pause_async, 'play': s.try_play_async, 'pause': s.try_pause_async,
+          'next': s.try_skip_next_async, 'prev': s.try_skip_previous_async}[name]
+    try:
+        await fn()
+    except Exception as e:
+        emit('ERR ' + str(e))
+
+def on_watch(packet):
+    # Runs on libpebble2's read thread: hand the work to the asyncio loop.
+    d = packet.data
+    name = None
+    if isinstance(d, MusicControlPlayPause): name = 'toggle'
+    elif isinstance(d, MusicControlPlay): name = 'play'
+    elif isinstance(d, MusicControlPause): name = 'pause'
+    elif isinstance(d, MusicControlNextTrack): name = 'next'
+    elif isinstance(d, MusicControlPreviousTrack): name = 'prev'
+    elif d.__class__.__name__ == 'MusicControlGetCurrentTrack':
+        last[0] = object()
+        return
+    if name:
+        asyncio.run_coroutine_threadsafe(command(name), loop)
+
+pebble.register_endpoint(MusicControl, on_watch)
+
+async def snapshot():
+    s = await session()
+    if s is None:
+        return None
+    props = await s.try_get_media_properties_async()
+    if props is None:
+        return None
+    playing = s.get_playback_info().playback_status == PStatus.PLAYING
+    return {'title': props.title or '', 'artist': props.artist or '', 'album': props.album_title or '', 'playing': bool(playing)}
+
+def clip(s, cap=250):
+    # PascalString length is one byte: cut by UTF-8 bytes (not characters), never mid-character.
+    return (s or '').encode('utf-8')[:cap].decode('utf-8', 'ignore')
+
+def push(t):
+    if t is None:
+        t = {'title': '', 'artist': '', 'album': '', 'playing': False}
+    pebble.send_packet(MusicControl(data=MusicControlUpdateCurrentTrack(artist=clip(t['artist']), album=clip(t['album']), title=clip(t['title']),
+        track_length=0, track_count=1, current_track=1)))
+    pebble.send_packet(MusicControl(data=MusicControlUpdatePlayStateInfo(
+        state=MusicControlUpdatePlayStateInfo.State.Playing if t['playing'] else MusicControlUpdatePlayStateInfo.State.Paused,
+        track_position=0, play_rate=100 if t['playing'] else 0,
+        shuffle=MusicControlUpdatePlayStateInfo.Shuffle.Unknown, repeat=MusicControlUpdatePlayStateInfo.Repeat.Unknown)))
+
+ev_file = args.fixtures + '.events'
+try:
+    ev_off = os.path.getsize(ev_file)
+except OSError:
+    ev_off = 0
+
+def tail_events():
+    global ev_off
+    try:
+        size = os.path.getsize(ev_file)
+        if size < ev_off:
+            ev_off = 0
+        with open(ev_file, 'rb') as f:
+            f.seek(ev_off)
+            data = f.read()
+    except OSError:
+        return []
+    cut = data.rfind(bytes([10]))
+    if cut < 0:
+        return []
+    ev_off += cut + 1
+    acts = []
+    for line in data[:cut].decode('utf-8', 'replace').split(chr(10)):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and 'action' in ev and 'keys' not in ev:
+            acts.append(ev)
+    return acts
+
+async def main():
+    global manager
+    manager = await Manager.request_async()
+    while transport.connected:
+        for ev in tail_events():
+            a = ev.get('action')
+            if a == 'set_playing':
+                await command('play' if (ev.get('args') or {}).get('on') else 'pause')
+            elif a == 'next_track':
+                await command('next')
+            elif a == 'previous_track':
+                await command('prev')
+        try:
+            t = await snapshot()
+        except Exception as e:
+            emit('ERR ' + str(e))
+            await asyncio.sleep(1.0)
+            continue
+        key = json.dumps(t, sort_keys=True)
+        if key != last[0]:
+            last[0] = key
+            try:
+                push(t)
+            except (PebbleConnectionError, websocket.WebSocketException, OSError):
+                break
+            except Exception as e:
+                emit('ERR ' + str(e))
+            emit('TRACK ' + json.dumps(t))
+        await asyncio.sleep(1.0)
+
+try:
+    loop.run_until_complete(main())
+except Exception as e:
+    emit('ERR ' + str(e))
+os._exit(0)
+`;
+
 export interface DeployedHelpers {
   /** Absolute path to the deployed persistent input helper. */
   inputHelperPath: string;
@@ -578,6 +780,8 @@ export interface DeployedHelpers {
   langHelperPath: string;
   /** Absolute path to the deployed one-shot clock re-sync helper. */
   clockSyncHelperPath: string;
+  /** Absolute path to the deployed PC-music (SMTC) bridge. */
+  musicBridgePath: string;
 }
 
 /**
@@ -587,11 +791,20 @@ export interface DeployedHelpers {
  */
 export function deployWinHelpers(dir: string): DeployedHelpers {
   mkdirSync(dir, { recursive: true });
-  const inputHelperPath = join(dir, "pb-input-helper.py");
-  writeFileSync(inputHelperPath, INPUT_HELPER_PY, "utf8");
-  const langHelperPath = join(dir, "pb-lang-helper.py");
-  writeFileSync(langHelperPath, LANG_HELPER_PY, "utf8");
-  const clockSyncHelperPath = join(dir, "pb-sync-clock.py");
-  writeFileSync(clockSyncHelperPath, CLOCK_SYNC_HELPER_PY, "utf8");
-  return { inputHelperPath, langHelperPath, clockSyncHelperPath };
+  // Python may be reading a helper right now (they are spawned right after a deploy), and this runs
+  // on every music start: skip files that already match, and replace the rest atomically.
+  const put = (name: string, text: string): string => {
+    const target = join(dir, name);
+    try { if (readFileSync(target, "utf8") === text) return target; } catch { /* absent: write it */ }
+    const tmp = `${target}.tmp-${randomBytes(4).toString("hex")}`;
+    writeFileSync(tmp, text, "utf8");
+    renameSync(tmp, target);
+    return target;
+  };
+  return {
+    inputHelperPath: put("pb-input-helper.py", INPUT_HELPER_PY),
+    langHelperPath: put("pb-lang-helper.py", LANG_HELPER_PY),
+    clockSyncHelperPath: put("pb-sync-clock.py", CLOCK_SYNC_HELPER_PY),
+    musicBridgePath: put("pb-music-bridge.py", MUSIC_BRIDGE_PY),
+  };
 }

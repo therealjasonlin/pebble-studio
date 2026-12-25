@@ -31,6 +31,12 @@ export interface BackendDriver {
    * Optional: only the windows-native driver implements it. */
   reap?(): Promise<void>;
   install(pbwPath: string): Promise<void>;
+  /** Run a raw `pebble <args>` against the live emulator (e.g. `plugins list`). Optional: native drivers only. */
+  runPebble?(args: string[]): Promise<RunResult>;
+  /** Spawn a long-lived `pebble <args>` child against the running board (adds `--emulator <board> --vnc`). Optional: native Windows only. */
+  spawnPebble?(args: string[], onLine: (l: string) => void, onExit: (code: number | null) => void): { kill(): void };
+  /** Spawn a long-lived bundled-python helper script (`python -I script args…`). Optional: native Windows only. */
+  spawnHelper?(scriptPath: string, args: string[], onLine: (l: string) => void, onExit: (code: number | null) => void): { kill(): void };
   button(id: ButtonId, action: ButtonAction): Promise<void>;
   accelTap(): Promise<void>;
   setTime(value: string, opts?: { utc?: boolean }): Promise<void>;

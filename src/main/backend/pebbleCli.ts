@@ -1,4 +1,5 @@
 import { EMU_INFO_PATH } from "./hostPaths.js";
+import type { MicSource, MicPermission } from "../../shared/phone.js";
 import type { PlatformId, ButtonId, ButtonAction } from "../../shared/types.js";
 
 export interface PebbleCommand {
@@ -18,6 +19,28 @@ function base(sub: string, ...rest: string[]): PebbleCommand {
 
 export function installCmd(pbwPath: string): PebbleCommand {
   return { ...base("install", pbwPath), env: { PEBBLE_EMULATOR: activePlatform } };
+}
+
+/** `pebble plugins list` (pypkjs opcode 0x0d, LIST). */
+export function pluginsListCmd(): PebbleCommand { return base("plugins", "list"); }
+
+/** `pebble plugins remove <uuid>` (pypkjs opcode 0x0d, REMOVE). */
+export function pluginsRemoveCmd(uuid: string): PebbleCommand { return base("plugins", "remove", uuid); }
+
+/** `pebble emu-mic ...` args (the driver appends `--emulator <board> --vnc`). */
+export function micArgs(src: MicSource): string[] {
+  switch (src.kind) {
+    case "tone": return ["emu-mic", "--tone", String(src.hz), "--volume", String(src.volume)];
+    case "noise": return ["emu-mic", "--noise", "--volume", String(src.volume)];
+    case "file": return ["emu-mic", "--file", src.path, ...(src.loop ? ["--loop"] : [])];
+    case "live": return ["emu-mic", "--live"];
+  }
+}
+
+/** `pebble emu-permission WatchMicrophone ...` args for one app uuid. */
+export function permissionArgs(uuid: string, p: MicPermission): string[] {
+  const flag = p === "grant" ? "--grant" : p === "deny" ? "--deny" : "--reset";
+  return ["emu-permission", "WatchMicrophone", flag, "--uuid", uuid];
 }
 
 /**

@@ -21,6 +21,11 @@ export function firstLine(err: unknown): string {
   return (err instanceof Error ? err.message : String(err)).split("\n")[0].trim();
 }
 
+/** An ipcRenderer.invoke rejection's message without Electron's "Error invoking remote method '…': Error: " prefix. */
+export function ipcMessage(err: unknown): string {
+  return firstLine(err).replace(/^Error invoking remote method '[^']*': (?:Error: )?/, "");
+}
+
 /** Extract the filename from an absolute path (works on both / and \ separators). */
 export function basename(p: string): string {
   return p.split(/[\\/]/).pop() ?? p;

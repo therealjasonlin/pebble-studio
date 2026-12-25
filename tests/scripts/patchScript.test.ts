@@ -130,4 +130,30 @@ describe("apply-pebble-tool-patches.py", () => {
       });
     });
   });
+  describe("patch 19: pypkjs builtin.py writes watch changes back to the fixtures file", () => {
+    const fixture = join(repo, "tests", "scripts", "fixtures", "pypkjs-3.1.0-builtin.py");
+    it("patch 19 applies to pristine pypkjs 3.1 builtin.py and is idempotent", () => {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch19-"));
+      try {
+        const file = join(dir, "builtin.py");
+        writeFileSync(file, readFileSync(fixture));
+        const first = spawnSync(python, ["-I", script, "--patch-builtin", file], { encoding: "utf-8" });
+        expect(first.status, first.stderr).toBe(0);
+        expect(first.stdout.split("[apply]").length - 1).toBe(7);
+        expect(first.stdout).not.toContain("[skip]");
+        const once = readFileSync(file, "utf-8");
+        expect(once.split("Pebble Studio patch 19").length - 1).toBe(1);
+        if (existsSync(bundled)) {
+          const c = spawnSync(python, ["-I", "-c", "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[1]+'.pyc', doraise=True)", file], { encoding: "utf-8" });
+          expect(c.status, c.stderr).toBe(0);
+        }
+        const second = spawnSync(python, ["-I", script, "--patch-builtin", file], { encoding: "utf-8" });
+        expect(second.status, second.stderr).toBe(0);
+        expect(second.stdout).not.toContain("[apply]");
+        expect(readFileSync(file, "utf-8")).toBe(once);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
 });

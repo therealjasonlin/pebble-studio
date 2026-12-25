@@ -7,10 +7,16 @@ import { ChangelogModal } from "./components/ChangelogModal.js";
 import { CaptureBar } from "./components/CaptureBar.js";
 import { NavRail } from "./components/NavRail.js";
 import { SettingsPane } from "./components/SettingsPane.js";
+import { createPluginsPanel } from "./components/PluginsPanel.js";
+import { NAV_ITEMS } from "./navItems.js";
 import type { PlatformId, LibraryEntry } from "../shared/types.js";
 import { logoMark } from "./ui/logo.js";
 import { getPlatform, PLATFORMS } from "../main/backend/emulatorRegistry.js";
 import { detectHostTimezone, type TimeConfig } from "../main/backend/timeController.js";
+import type {
+  PluginListResult, PluginInstallResult, FixturesState, FixturesSaveResult, FormId, FormDrafts,
+  MicSource, MicStatus, MicPermission, MicPermissionRow, MusicStatus, UpdateFlags,
+} from "../shared/phone.js";
 
 interface StudioApi {
   initBackend(opts?: { prebootBoard?: string }): Promise<{ kind: string }>;
@@ -44,6 +50,29 @@ interface StudioApi {
   onAppLog(cb: (line: string) => void): () => void;
   getAppLogHistory(): Promise<string[]>;
   setLogCapture(on: boolean): Promise<void>;
+  // v3.4.0 contract.
+  pluginsList(): Promise<PluginListResult>;
+  pluginsInstall(path: string): Promise<PluginInstallResult>;
+  pluginsRemove(uuid: string): Promise<void>;
+  pluginsOpenSettings(uuid: string): Promise<void>;
+  clayOpenConfigPage(uuid: string): Promise<void>;
+  fixturesGet(): Promise<FixturesState>;
+  fixturesSaveForm<F extends FormId>(form: F, draft: FormDrafts[F] | null, baseRev: number, force?: boolean): Promise<FixturesSaveResult>;
+  fixturesSaveAll(json: string, baseRev: number, force?: boolean): Promise<FixturesSaveResult>;
+  onFixturesChanged(cb: (s: FixturesState) => void): () => void;
+  micStart(src: MicSource): Promise<MicStatus>;
+  micStop(): Promise<MicStatus>;
+  micStatus(): Promise<MicStatus>;
+  onMicStatus(cb: (s: MicStatus) => void): () => void;
+  micPickWav(): Promise<string | null>;
+  micPermissions(): Promise<MicPermissionRow[]>;
+  micSetPermission(uuid: string, p: MicPermission): Promise<void>;
+  musicSetEnabled(on: boolean): Promise<MusicStatus>;
+  musicStatus(): Promise<MusicStatus>;
+  onMusicStatus(cb: (s: MusicStatus) => void): () => void;
+  updatesGet(): Promise<UpdateFlags>;
+  updatesSeen(): Promise<void>;
+  onUpdates(cb: (f: UpdateFlags) => void): () => void;
   nextCaptureName(base: string, ext: string): Promise<string>;
   captureReveal(file: string): Promise<void>;
   backlightAlways(on: boolean): Promise<void>;
@@ -275,8 +304,19 @@ function buildCard(title: string, body: HTMLElement): HTMLElement {
 const captureBody = document.createElement("div");
 captureBody.append(captureBar.el, settings.capturesEl);
 
+// "Open log" on a plugin row: jump to the Emulator tab and filter the app log to that
+// plugin (by name or uuid). The log panel's "Clear filter" button undoes it.
+const pluginsPanel = createPluginsPanel(window.studio, {
+  openLog: (uuid, name) => {
+    navRail.select("emulator");
+    view.setLogFilter([name, uuid]);
+  },
+  showEmulatorTab: () => navRail.select("emulator"),
+});
+
 const panes: Record<string, HTMLElement> = {
   apps: buildCard("Apps", library.el),
+  plugins: buildCard("Plugins", pluginsPanel.el),
   capture: buildCard("Capture", captureBody),
   emulator: buildCard("Emulator", settings.emulatorEl),
   settings: buildCard("Settings", settings.el),
@@ -286,20 +326,31 @@ function showPane(id: string): void {
   const next = panes[id];
   if (!next) return;
   pane.replaceChildren(next);
+  if (id === "plugins") void pluginsPanel.refresh();
+  if (id === "settings") {
+    // Opening Settings acknowledges the update flags: clear the dot now; the
+    // resulting updates event confirms it.
+    navRail.setDot("settings", false);
+    void window.studio.updatesSeen().catch(() => {});
+  }
 }
 
 const navRail = new NavRail(
-  [
-    { id: "apps", label: "Apps", icon: "apps" },
-    { id: "capture", label: "Capture", icon: "capture" },
-    { id: "emulator", label: "Emulator", icon: "watch" },
-    { id: "settings", label: "Settings", icon: "settings" },
-  ],
+  NAV_ITEMS,
   showPane,
   "apps",
 );
 document.getElementById("nav-rail-host")!.appendChild(navRail.el);
 showPane(navRail.value);
+
+// Update flags: the dot on the Settings rail icon, the "New" SDK row and the
+// Language panel's Update button.
+function applyUpdateFlags(f: UpdateFlags): void {
+  navRail.setDot("settings", f.settingsDot && navRail.value !== "settings");
+  settings.setUpdateFlags(f);
+}
+window.studio.onUpdates(applyUpdateFlags);
+void window.studio.updatesGet().then(applyUpdateFlags).catch(() => {});
 
 // First paint: the `app-enter` class gives the shell one plain opacity fade
 // (see app.css); `prefers-reduced-motion` makes it instant. The class is dropped

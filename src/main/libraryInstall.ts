@@ -29,3 +29,29 @@ export async function installLibrary(
   }
   return result;
 }
+
+export const PLUGIN_ONLY_IN_APPS = "This .pbw is a plugin. Add it in Plugins.";
+
+/** Throws PLUGIN_ONLY_IN_APPS for a plugin-only pbw; an unreadable pbw passes (the install path reports it). */
+export async function assertNotPluginOnly(
+  pbwPath: string,
+  readInfo: (p: string) => Promise<{ pluginOnly?: boolean }>,
+): Promise<void> {
+  let pluginOnly = false;
+  try {
+    pluginOnly = (await readInfo(pbwPath)).pluginOnly === true;
+  } catch {
+    /* fall through */
+  }
+  if (pluginOnly) throw new Error(PLUGIN_ONLY_IN_APPS);
+}
+
+/** Add a .pbw to the Apps library; a plugin-only pbw is rejected (it belongs in Plugins). */
+export async function addToApps(
+  pbwPath: string,
+  add: (p: string) => void,
+  readInfo: (p: string) => Promise<{ pluginOnly?: boolean }>,
+): Promise<void> {
+  await assertNotPluginOnly(pbwPath, readInfo);
+  add(pbwPath);
+}

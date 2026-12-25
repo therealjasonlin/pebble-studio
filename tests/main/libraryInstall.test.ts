@@ -22,3 +22,21 @@ describe("installLibrary", () => {
     expect(result.failed).toEqual([{ path: "a.pbw", error: "bridge timeout" }]);
   });
 });
+
+describe("installLibrary plugin-only", () => {
+  const info = async (p: string) => ({ pluginOnly: p === "plug.pbw" }) as any;
+  it("plugin-only pbw is rejected by addToApps and never added", async () => {
+    const { addToApps } = await import("../../src/main/libraryInstall.js");
+    const add = vi.fn();
+    await expect(addToApps("plug.pbw", add, info)).rejects.toThrow("This .pbw is a plugin. Add it in Plugins.");
+    expect(add).not.toHaveBeenCalled();
+    await addToApps("face.pbw", add, info);
+    expect(add).toHaveBeenCalledWith("face.pbw");
+  });
+  it("assertNotPluginOnly (used by emu:install) refuses a plugin-only pbw", async () => {
+    const { assertNotPluginOnly } = await import("../../src/main/libraryInstall.js");
+    await expect(assertNotPluginOnly("plug.pbw", info)).rejects.toThrow("This .pbw is a plugin. Add it in Plugins.");
+    await expect(assertNotPluginOnly("face.pbw", info)).resolves.toBeUndefined();
+    await expect(assertNotPluginOnly("x.pbw", async () => { throw new Error("bad"); })).resolves.toBeUndefined();
+  });
+});

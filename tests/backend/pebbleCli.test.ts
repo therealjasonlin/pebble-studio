@@ -157,3 +157,19 @@ describe("activateHealth", () => {
     expect(parseHealthStatus("health-activate: no-response")).toBeNull();
   });
 });
+
+import { micArgs, permissionArgs } from "../../src/main/backend/pebbleCli.js";
+describe("mic argv builders", () => {
+  it("micArgs", () => {
+    expect(micArgs({ kind: "tone", hz: 440, volume: 50 })).toEqual(["emu-mic", "--tone", "440", "--volume", "50"]);
+    expect(micArgs({ kind: "noise", volume: 30 })).toEqual(["emu-mic", "--noise", "--volume", "30"]);
+    expect(micArgs({ kind: "file", path: "C:\\a.wav", loop: true })).toEqual(["emu-mic", "--file", "C:\\a.wav", "--loop"]);
+    expect(micArgs({ kind: "file", path: "C:\\a.wav", loop: false })).toEqual(["emu-mic", "--file", "C:\\a.wav"]);
+    expect(micArgs({ kind: "live" })).toEqual(["emu-mic", "--live"]);
+  });
+  it("permissionArgs", () => {
+    expect(permissionArgs("u-1", "grant")).toEqual(["emu-permission", "WatchMicrophone", "--grant", "--uuid", "u-1"]);
+    expect(permissionArgs("u-1", "deny")).toEqual(["emu-permission", "WatchMicrophone", "--deny", "--uuid", "u-1"]);
+    expect(permissionArgs("u-1", "default")).toEqual(["emu-permission", "WatchMicrophone", "--reset", "--uuid", "u-1"]);
+  });
+});

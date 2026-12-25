@@ -1,11 +1,15 @@
 import { describe, it, expect, vi } from "vitest";
 import { win32 as winPath } from "node:path";
+import { createHash } from "node:crypto";
 import {
   BOARD_TO_HW,
   reduceCatalog,
   validatePbpackHeader,
   makeLanguageController,
   NACK_HINT,
+  parseCoreManifest,
+  coverageLabel,
+  CORE_MANIFEST_URL,
   type LangFs,
   type FetchFn,
   type FetchResponse,
@@ -51,6 +55,7 @@ function memFs(seed: Record<string, Buffer | string> = {}): {
       return b ? { size: b.length } : null;
     },
     exists: async (p) => files.has(p),
+    remove: async (p) => { files.delete(p); },
     rename: async (src, dst) => {
       const b = files.get(src);
       if (!b) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
@@ -144,7 +149,7 @@ describe("fetchCatalog", () => {
   it("returns empty WITHOUT hitting the network for sideload-only boards (emery)", async () => {
     const fetchFn = vi.fn<FetchFn>();
     const { ctl } = make({ fetchFn });
-    const res = await ctl.fetchCatalog("emery", "4.4.2");
+    const res = await ctl.fetchCatalog("notaboard", "4.4.2");
     expect(res.entries).toEqual([]);
     expect(res.catalogUnavailable).toBeFalsy();
     expect(fetchFn).not.toHaveBeenCalled();
@@ -419,6 +424,54 @@ describe("reassertOnLive", () => {
 });
 
 // ---------------------------------------------------------------------------
+// resetToEnglish (Core boards have no en_US pack; the helper flips langEnglish)
+// ---------------------------------------------------------------------------
+describe("resetToEnglish", () => {
+  const okLine = JSON.stringify({ ok: true, language: "ca_ES", languageVersion: 1 });
+
+  it("runs the helper 'english' command and clears the saved selection", async () => {
+    const spawn = vi.fn(async (): Promise<RunResult> => ({ code: 0, stdout: okLine, stderr: "" }));
+    const { ctl } = make({ spawn: spawn as unknown as LanguageControllerDeps["spawn"] });
+    await ctl.setSelection("emery", { source: "catalog", isoLocal: "ca_ES", url: "https://github.com/x.pbl" });
+    const r = await ctl.resetToEnglish("emery");
+    expect(r).toEqual({ language: "ca_ES" });
+    const args = (spawn.mock.calls[0] as unknown as [string, string[]])[1];
+    expect(args.slice(1)).toEqual(["--port", "6001", "english"]);
+    expect(await ctl.selection("emery")).toBeNull();
+  });
+
+  it("retries connection-class failures like install", async () => {
+    const conn = { code: 1, stdout: JSON.stringify({ ok: false, error: "refused", kind: "connect" }), stderr: "" };
+    const spawn = vi.fn()
+      .mockResolvedValueOnce(conn)
+      .mockResolvedValueOnce({ code: 0, stdout: okLine, stderr: "" });
+    const { ctl } = make({ spawn: spawn as unknown as LanguageControllerDeps["spawn"] });
+    await ctl.resetToEnglish("emery");
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("surfaces a helper failure and keeps the selection", async () => {
+    const spawn = vi.fn(async (): Promise<RunResult> => ({
+      code: 1, stdout: JSON.stringify({ ok: false, error: "watch refused the English reset (InvalidDatabaseID)", kind: "other" }), stderr: "" }));
+    const { ctl } = make({ spawn: spawn as unknown as LanguageControllerDeps["spawn"] });
+    const sel = { source: "catalog" as const, isoLocal: "ca_ES", url: "https://github.com/x.pbl" };
+    await ctl.setSelection("emery", sel);
+    await expect(ctl.resetToEnglish("emery")).rejects.toThrow("watch refused the English reset");
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(await ctl.selection("emery")).toEqual(sel);
+  });
+
+  it("a null selection re-asserts nothing on boot (the watch's own langEnglish persists)", async () => {
+    const spawn = vi.fn(async (): Promise<RunResult> => ({ code: 0, stdout: okLine, stderr: "" }));
+    const { ctl } = make({ spawn: spawn as unknown as LanguageControllerDeps["spawn"] });
+    await ctl.resetToEnglish("emery");
+    spawn.mockClear();
+    await ctl.reassertOnLive("emery");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // queryActive
 // ---------------------------------------------------------------------------
 describe("queryActive", () => {
@@ -441,5 +494,190 @@ describe("BOARD_TO_HW", () => {
   it("maps the four catalog boards and omits sideload-only boards", () => {
     expect(BOARD_TO_HW).toEqual({ aplite: "ev2_4", basalt: "snowy_dvt", chalk: "spalding", diorite: "silk" });
     expect((BOARD_TO_HW as Record<string, string>).emery).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Core Devices packs
+// ---------------------------------------------------------------------------
+const GOOD_PACK = Buffer.from([0x13, 0, 0, 0, 1, 2, 3, 4, 5, 6]);
+const sha = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
+const rawCore = (over: Record<string, unknown> = {}) => ({
+  locale: "fr_FR", name: "French", nativeName: "Français", version: 7,
+  url: "https://github.com/coredevices/pebbleos-translations/releases/download/v1/fr_FR.pbl",
+  sha256: sha(GOOD_PACK), size: GOOD_PACK.length, translatedStrings: 748, totalStrings: 849, ...over,
+});
+const coreEntry = (over = {}) => parseCoreManifest([rawCore(over)])[0];
+const redirect = (to: string): FetchResponse => ({
+  ok: false, status: 302, headers: { get: (n) => (n.toLowerCase() === "location" ? to : null) },
+  text: async () => "", arrayBuffer: async () => new ArrayBuffer(0),
+});
+
+describe("parseCoreManifest / coverageLabel", () => {
+  it("maps fields and drops entries missing url or sha256", () => {
+    const out = parseCoreManifest([
+      rawCore(),
+      rawCore({ locale: "de_DE", nativeName: "Deutsch", name: "German", translatedStrings: 1, totalStrings: 2 }),
+      rawCore({ locale: "xx", url: undefined }),
+      rawCore({ locale: "yy", sha256: undefined }),
+    ]);
+    expect(out.map((e) => e.isoLocal)).toEqual(["fr_FR", "de_DE"]);
+    expect(out[0]).toMatchObject({ isoLocal: "fr_FR", localName: "Français", translated: 748, total: 849, source: "core", version: 7 });
+    expect(parseCoreManifest({ nope: 1 })).toEqual([]);
+    expect(coverageLabel(out[0])).toBe("748 of 849 strings");
+    expect(coverageLabel({ ...out[0], translated: undefined })).toBeNull();
+  });
+});
+
+describe("core catalog + install", () => {
+  it("fetchCatalog emery uses core manifest; basalt uses rebble", async () => {
+    const urls: string[] = [];
+    const fetchFn: FetchFn = async (url) => {
+      urls.push(url);
+      return url === CORE_MANIFEST_URL ? jsonResponse([rawCore()]) : jsonResponse([]);
+    };
+    const { ctl } = make({ fetchFn });
+    const em = await ctl.fetchCatalog("emery", "4.9");
+    expect(em.entries[0].source).toBe("core");
+    await ctl.fetchCatalog("basalt", "4.9");
+    expect(urls[0]).toBe(CORE_MANIFEST_URL);
+    expect(urls[1]).toMatch(/^https:\/\/lp\.rebble\.io\//);
+  });
+
+  it("core pack sha mismatch refuses and stores nothing", async () => {
+    const bad = Buffer.from(GOOD_PACK); bad[8] ^= 0xff;
+    const fetchFn: FetchFn = async () => bytesResponse(bad);
+    const spawn = vi.fn();
+    const { ctl, files } = make({ fetchFn, spawn });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry() }))
+      .rejects.toThrow("The downloaded pack didn't match its checksum. Nothing was installed.");
+    expect([...files.keys()].filter((k) => k.includes("lang-packs"))).toEqual([]);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("core pack size mismatch refuses", async () => {
+    const { ctl } = make({ fetchFn: async () => bytesResponse(GOOD_PACK) });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry({ size: 999 }) }))
+      .rejects.toThrow(/checksum/);
+  });
+
+  it("core pack redirect to a non-allowed host is refused", async () => {
+    const fetchFn: FetchFn = vi.fn(async (url) =>
+      url.startsWith("https://github.com/") ? redirect("https://evil.example.com/p.pbl") : bytesResponse(GOOD_PACK));
+    const { ctl } = make({ fetchFn });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry() })).rejects.toThrow(/official catalog/);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("core pack follows an allowed redirect, verifies, installs and records the version", async () => {
+    const fetchFn: FetchFn = async (url) =>
+      url.startsWith("https://github.com/") ? redirect("https://objects.githubusercontent.com/x/fr.pbl") : bytesResponse(GOOD_PACK);
+    const spawn = vi.fn(async () => ({ code: 0, stdout: '{"ok":true,"language":"fr_FR"}\n', stderr: "" }) as RunResult);
+    const { ctl, files } = make({ fetchFn, spawn });
+    expect(await ctl.installPack("emery", { source: "catalog", entry: coreEntry() })).toEqual({ language: "fr_FR" });
+    expect([...files.keys()].some((k) => /lang-packs\\emery\\core-/.test(k))).toBe(true);
+    expect(await ctl.installedCorePacks()).toEqual({ emery: [{ locale: "fr_FR", version: 7 }] });
+  });
+
+  it("core pack from a non-core host is refused without a fetch", async () => {
+    const fetchFn: FetchFn = vi.fn();
+    const { ctl } = make({ fetchFn });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry({ url: "https://evil.example.com/p.pbl" }) }))
+      .rejects.toThrow(/official catalog/);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Bounded core downloads + random temp names
+// ---------------------------------------------------------------------------
+function streamResponse(chunks: Buffer[], opts: { stall?: boolean; contentLength?: number } = {}) {
+  const state = { reads: 0, bytes: 0 };
+  let i = 0;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(ctrl) {
+      if (i >= chunks.length) {
+        if (opts.stall) return new Promise<void>(() => {}); // never settles
+        ctrl.close();
+        return;
+      }
+      const c = chunks[i++];
+      state.reads++; state.bytes += c.length;
+      ctrl.enqueue(new Uint8Array(c));
+    },
+  }, { highWaterMark: 0 });
+  const res: FetchResponse = {
+    ok: true, status: 200, body,
+    headers: { get: (n) => (n.toLowerCase() === "content-length" && opts.contentLength != null ? String(opts.contentLength) : null) },
+    text: async () => { throw new Error("must stream"); },
+    arrayBuffer: async () => { throw new Error("must stream"); },
+  };
+  return { res, state };
+}
+const packFiles = (files: Map<string, Buffer>) => [...files.keys()].filter((k) => k.includes("lang-packs"));
+
+describe("core downloads are bounded", () => {
+  it("a stalled body rejects within the timeout and writes nothing", async () => {
+    const { res } = streamResponse([GOOD_PACK.subarray(0, 4)], { stall: true });
+    const { ctl, files } = make({ fetchFn: async () => res, httpTimeoutMs: 50 });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry() })).rejects.toThrow(/timed out/i);
+    expect(packFiles(files)).toEqual([]);
+  });
+
+  it("a streamed body over the size limit is aborted before it is fully read", async () => {
+    const chunks = Array.from({ length: 50 }, () => Buffer.alloc(8, 1));
+    const { res, state } = streamResponse(chunks);
+    const { ctl, files } = make({ fetchFn: async () => res });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry({ size: 10 }) })).rejects.toThrow(/larger than expected/);
+    expect(state.bytes).toBeLessThan(50 * 8);
+    expect(state.reads).toBeLessThanOrEqual(3);
+    expect(packFiles(files)).toEqual([]);
+  });
+
+  it("content-length above the entry size is refused without reading the body", async () => {
+    const { res, state } = streamResponse([GOOD_PACK], { contentLength: GOOD_PACK.length + 1 });
+    const { ctl } = make({ fetchFn: async () => res });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry() })).rejects.toThrow(/larger than expected/);
+    expect(state.reads).toBe(0);
+  });
+
+  it("a pack with no declared size is capped at 4 MiB", async () => {
+    const chunks = Array.from({ length: 40 }, () => Buffer.alloc(1024 * 1024, 1));
+    const { res, state } = streamResponse(chunks);
+    const { ctl, files } = make({ fetchFn: async () => res });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry({ size: undefined }) })).rejects.toThrow(/larger than expected/);
+    expect(state.bytes).toBeLessThan(10 * 1024 * 1024);
+    expect(packFiles(files)).toEqual([]);
+  });
+
+  it("the manifest is capped at 1 MiB", async () => {
+    const chunks = Array.from({ length: 40 }, () => Buffer.alloc(256 * 1024, 32));
+    const { res, state } = streamResponse(chunks);
+    const { ctl, files } = make({ fetchFn: async () => res });
+    await expect(ctl.coreManifest()).rejects.toThrow(/larger than expected/);
+    expect(state.bytes).toBeLessThan(10 * 1024 * 1024);
+    expect([...files.keys()].filter((k) => k.includes("core-manifest"))).toEqual([]);
+  });
+});
+
+describe("atomic writes use random temp names", () => {
+  it("core pack temp path matches .tmp-<hex>, and two installs don't share one", async () => {
+    const m = memFs();
+    const written: string[] = [];
+    const fs: LangFs = { ...m.fs, writeFile: async (p, d) => { written.push(p); await m.fs.writeFile(p, d); } };
+    const spawn = vi.fn(async () => ({ code: 0, stdout: '{"ok":true,"language":"fr_FR"}\n', stderr: "" }) as RunResult);
+    const { ctl } = make({ fs, spawn, fetchFn: async () => bytesResponse(GOOD_PACK) });
+    await ctl.installPack("emery", { source: "catalog", entry: coreEntry() });
+    await ctl.installPack("emery", { source: "catalog", entry: coreEntry({ locale: "fr_FR", url: "https://github.com/x/fr2.pbl" }) });
+    expect(written.length).toBe(2);
+    for (const p of written) expect(p).toMatch(/\.tmp-[0-9a-f]+$/);
+  });
+
+  it("a failed rename leaves no temp file", async () => {
+    const m = memFs();
+    const fs: LangFs = { ...m.fs, rename: async () => { throw new Error("EPERM"); } };
+    const { ctl } = make({ fs, fetchFn: async () => bytesResponse(GOOD_PACK) });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry() })).rejects.toThrow("EPERM");
+    expect([...m.files.keys()].filter((k) => k.includes(".tmp-") || k.endsWith(".download"))).toEqual([]);
   });
 });

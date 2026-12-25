@@ -84,7 +84,7 @@ describe("app.css final-review fixes", () => {
     expect(css).not.toMatch(/(^|\n)\.emu-diag-btn[ :{]/);
     const src = readFileSync(fileURLToPath(new URL("../../src/renderer/components/EmulatorView.ts", import.meta.url)), "utf8");
     const btns = src.match(/<button class="[^"]*emu-diag-btn[^"]*"/g)!;
-    expect(btns.length).toBe(3);
+    expect(btns.length).toBe(4);
     for (const b of btns) expect(b).toContain("ui-btn ui-btn--quiet");
   });
 

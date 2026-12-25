@@ -9,9 +9,11 @@ import { WarmStandby } from "./backend/warmStandby.js";
 import type { VncEndpoint } from "./backend/BackendDriver.js";
 import type { DriverKind } from "./backend/driverFactory.js";
 import { EMU_INFO_PATH } from "./backend/hostPaths.js";
-import { clayThemeIsDark, openClayWindow, parsePhonesimPort } from "./clayWindow.js";
+import { clayThemeIsDark, openClayWindow, parsePhonesimPort, configPageUrl, openConfigPageWindow, closeConfigPageWindows } from "./clayWindow.js";
 import { createBacklightController, parseMonitorPort, preserveAlways } from "./backend/backlight.js";
-import { makeTimeController, isNonSystemTime, detectHostTimezone, type TimeConfig } from "./backend/timeController.js";
+import { makeTimeController, isNonSystemTime, detectHostTimezone, tzOffsetMinutes, type TimeConfig } from "./backend/timeController.js";
+import { PluginFixturesStore, seedFixturesFromSim } from "./backend/pluginFixtures.js";
+import { FORM_KEYS, type FormDrafts, type FormId, type FixturesSaveResult, type FixturesState } from "../shared/phone.js";
 import { installWithBridgeRetry } from "./backend/installRetry.js";
 import { makeBatteryController } from "./backend/batteryController.js";
 import { makeBridgeMonitor } from "./backend/bridgeMonitor.js";
@@ -28,6 +30,7 @@ import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherT
 import { mergeSdkRows, parseSdkIndex, classifyRemoteRow, BUNDLED_PEBBLE_TOOL_VERSION, type SdkListResult, type SdkRow } from "./backend/sdkCatalog.js";
 import { downloadSdk, cancelInFlightDownload, isDownloadInFlight, sweepDownloadTmp } from "./backend/sdkDownload.js";
 import { electronHttpGet } from "./backend/sdkHttp.js";
+import { UpdateCheck } from "./backend/updateCheck.js";
 import { pebbleDataDir, sdkBundleRoot } from "./backend/winRuntime.js";
 import { readSimEnv, writeSimEnv } from "./backend/simEnv.js";
 import { clearWeatherCacheArgv, refreshWeatherAfterSimChange } from "./backend/weatherCacheRefresh.js";
@@ -43,7 +46,15 @@ import { ThumbStore } from "./thumbs.js";
 import { listEntries } from "./libraryEntries.js";
 import { assertPbwExists } from "./pbwExists.js";
 import { revealCapture } from "./capturePath.js";
-import { installLibrary } from "./libraryInstall.js";
+import { makeInstallQueue } from "./installQueue.js";
+import { installLibrary, addToApps, assertNotPluginOnly } from "./libraryInstall.js";
+import { PluginLibrary } from "./pluginLibrary.js";
+import { PluginController, kickPluginReassert } from "./backend/pluginController.js";
+import { MicController } from "./backend/micController.js";
+import { MusicBridge } from "./backend/musicBridge.js";
+import { PhonePrefs } from "./phonePrefs.js";
+import { applyMicPermission, reapplyMicPermissions, normalizeUuid, createSerialQueue } from "./micPermissions.js";
+import { boardHasMic, type MicPermission, type MicPermissionRow, type MicSource } from "../shared/phone.js";
 
 let driver: BackendDriver | null = null;
 
@@ -188,6 +199,8 @@ export function nextIndexedName(existingNames: string[], base: string, ext: stri
 export function registerIpc(getMainWindow: () => BrowserWindow | null = () => null): { shutdown: () => Promise<void> } {
   const library = new LibraryStore(path.join(app.getPath("userData"), "library.json"));
   const pbwCache = new PbwInfoCache();
+  const queueInstall = makeInstallQueue(); // ONE queue for every `pebble install` (bridge slot + time re-sync)
+  const pluginLibrary = new PluginLibrary(path.join(app.getPath("userData"), "plugins.json"));
   const thumbStore = new ThumbStore(path.join(app.getPath("userData"), "thumbs"));
   const libraryEntries = () => listEntries(library.list(), pbwCache, thumbStore, currentPlatform ?? undefined);
   // Default capture target is the user's Downloads; settings:setCaptureDir can
@@ -242,6 +255,38 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   // Time controller (Task 5). Uses a getter so it always references the current driver.
   const time = makeTimeController(() => driver);
 
+  // Phone data (v3.4.0): the fixtures file pypkjs's built-in plugins serve. "Emulator
+  // clock" = the time controller's effective watch time (custom/frozen/rate included).
+  const fixtures = new PluginFixturesStore({
+    dir: app.getPath("userData"),
+    onChanged: () => { broadcastFixtures(); },
+    clock: () => {
+      const nowUnix = time.currentWatchUnix();
+      return { nowUnix, tzOffsetMin: tzOffsetMinutes(detectHostTimezone(), new Date(nowUnix * 1000)) };
+    },
+  });
+  const broadcastFixtures = (): void => { getMainWindow()?.webContents.send("fixtures:changed", fixtures.read()); };
+  // Re-assert time, then re-render the relative-to-now calendar against the new clock.
+  const applyTimeAndCalendar = (): void => {
+    void time.applyAll().then(() => { fixtures.renderCalendar(); }).catch(() => { /* non-fatal */ });
+  };
+  // Watch write-backs (patch 19) show up in <fixtures>.events: poll 1 s while a board is live;
+  // refresh the calendar every 5 min so "in 60 min" stays relative to the emulator clock.
+  let fixturesPollTimer: ReturnType<typeof setInterval> | null = null;
+  let fixturesCalTimer: ReturnType<typeof setInterval> | null = null;
+  const startFixturesPolling = (): void => {
+    if (fixturesPollTimer) return;
+    fixturesPollTimer = setInterval(() => {
+      if (!emuLive) return;
+      if (fixtures.pollWatchEvents().length > 0) broadcastFixtures();
+    }, 1000);
+    fixturesCalTimer = setInterval(() => { if (emuLive) fixtures.renderCalendar(); }, 5 * 60 * 1000);
+  };
+  const stopFixturesPolling = (): void => {
+    if (fixturesPollTimer) { clearInterval(fixturesPollTimer); fixturesPollTimer = null; }
+    if (fixturesCalTimer) { clearInterval(fixturesCalTimer); fixturesCalTimer = null; }
+  };
+
   // Battery controller (feat/battery-and-health). Remembers the user's chosen
   // simulated level and re-asserts it after every reboot — a fresh boot reverts
   // to the firmware default (emery 100%, basalt 80%), so the sim-weather refresh,
@@ -277,7 +322,10 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     if (!logCaptureEnabled) return;
     stopAppLog();
     if (opts.clear !== false) appLog.clear();
-    logHandle = driver?.streamLogs?.(id, (line) => appLog.push(line)) ?? null;
+    logHandle = driver?.streamLogs?.(id, (line) => {
+      appLog.push(line);
+      if (fixtures.noteLoadError(line)) broadcastFixtures();
+    }) ?? null;
   };
   const stopAppLog = (): void => {
     if (logHandle) { try { logHandle.kill(); } catch { /* already gone */ } logHandle = null; }
@@ -325,10 +373,50 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
    * probe / graceful `pebble kill` first — under load those steps could eat the
    * whole deadline and the force-kill would never dispatch, orphaning the stack).
    */
+  const phonePrefs = new PhonePrefs(path.join(app.getPath("userData"), "phone-prefs.json"));
+  const mic = new MicController({
+    spawn: (args, onLine, onExit) => {
+      const d = requireDriver();
+      if (!d.spawnPebble) throw new Error("The microphone needs the native Windows backend.");
+      return d.spawnPebble(args, onLine, onExit);
+    },
+    board: () => (emuLive ? currentPlatform : null),
+    emit: (s) => { getMainWindow()?.webContents.send("mic:status", s); },
+  });
+  // Re-apply saved non-default mic permissions after EVERY successful start (runPostLive,
+  // sim:set reboot, install bridge recovery, loaded:clear). Fire-and-forget; failures log + surface in mic status.
+  const micPermQueue = createSerialQueue(); // every emu-permission apply goes through this
+  const kickMicPermissions = (id: PlatformId, token?: BootToken): void => {
+    if (token?.cancelled) return;
+    void reapplyMicPermissions({
+      runPebble: driver?.runPebble?.bind(driver), board: id, queue: micPermQueue,
+      uuids: phonePrefs.nonDefault().map(([u]) => u),
+      read: (u) => phonePrefs.micPermission(u), // fresh, inside the queued op
+      cancelled: () => !!token?.cancelled,
+    }).then((err) => {
+      if (err) { console.error(`[mic] permission re-apply: ${err}`); mic.noteError(err); }
+    }).catch(() => { /* non-fatal */ });
+  };
+  const music = new MusicBridge({
+    spawnHelper: (args, onLine, onExit) => {
+      const d = requireDriver();
+      if (!d.spawnHelper) throw new Error("Music from this PC needs the native Windows backend.");
+      const { musicBridgePath } = deployWinHelpers(path.join(app.getPath("userData"), "helpers"));
+      return d.spawnHelper(musicBridgePath, args, onLine, onExit);
+    },
+    port: () => (emuLive && driverKind === "windows-native" ? readPypkjsPort(winHostPaths().emuInfo, undefined, currentPlatform ?? undefined) : null), // this board only: the state file can hold a stale port
+    fixtures,
+    prefs: phonePrefs,
+    emit: (s) => { getMainWindow()?.webContents.send("music:status", s); },
+  });
   const teardownEmulator = async (opts?: { quit?: boolean }): Promise<void> => {
     if (opts?.quit) quitting = true;
     teardownGen++;
+    mic.stop(); // before the driver stops: never leave an emu-mic child feeding a dead emulator
+    music.stop();
+    closeConfigPageWindows(); // a config page can't outlive its pypkjs
     emuLive = false;
+    stopFixturesPolling();
     stopAppLog();
     backlight.stop();
     time.stop();
@@ -476,11 +564,13 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     pickPblFile,
   });
 
-  ipcMain.handle("lib:add", async (_e, pbwPath: string) => {
+  ipcMain.handle("lib:add", async (e, pbwPath: string) => {
+    assertMainSender(e);
     // Reject a moved/deleted .pbw up front, so a queued (not-live) add or ⟳ shows
     // "file not found" instead of promising an install that can't happen.
     await assertPbwExists(pbwPath);
-    library.add(pbwPath);
+    // Plugin-only pbws belong in the plugin library (plugins:install): this throws for them.
+    await addToApps(pbwPath, (p) => library.add(p), (p) => pbwCache.get(p));
     return library.list();
   });
   ipcMain.handle("lib:list", async () => libraryEntries());
@@ -505,11 +595,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     loaded.delete(p);
     return library.list();
   });
-  ipcMain.handle("lib:installAll", async () => {
-    await withAppLogPaused(async () => {
+  ipcMain.handle("lib:installAll", async (e) => {
+    assertMainSender(e);
+    await queueInstall(() => withAppLogPaused(async () => {
       const { installed } = await installLibrary(library.list(), (p) => installWithBridgeRetry(() => driver!.install(p)));
       for (const p of installed) loaded.add(p);
-    });
+    }));
     // Each `pebble install` re-syncs host time on connect (post_connect),
     // clobbering any custom/timezone offset. installAll runs AFTER emu:start's
     // applyAll() (the renderer reinstalls once VNC is up), so without this the
@@ -525,6 +616,9 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // the clean reboot below via bridgeMonitor.start(platformId).
     bridgeMonitor.stop();
     // 1. Stop the running emulator so wipe can safely delete its files.
+    mic.stop();
+    music.stop();
+    closeConfigPageWindows(); // the wipe kills the pypkjs these pages talk to
     try { await driver!.stop(); } catch { /* ignore — may already be stopped */ }
     loaded.clear();
     // 2. Wipe all emulator data (all platforms for the current SDK version).
@@ -532,10 +626,13 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // 3. Reboot the current platform clean — WITHOUT reinstalling library apps
     //    (that's what "clear" means: the watch starts fresh with no user apps).
     await driver!.start(platformId);
+    kickMicPermissions(platformId);
+    kickPluginReassert(() => plugins, (m) => console.error(m)); // the wipe emptied pypkjs's pbw cache; plugins follow the user
     await battery.reassert(); // re-assert the chosen battery level on the clear-rebooted emulator (before the time push: emu-battery's connect re-syncs host time)
-    void time.applyAll(); // re-assert time settings on the clear-rebooted emulator (fire-and-forget)
+    applyTimeAndCalendar(); // re-assert time settings on the clear-rebooted emulator (fire-and-forget)
     bridgeMonitor.start(platformId);
     emuLive = true;
+    music.onLive();
     startAppLog(platformId);
     // loaded remains empty after the clear reboot.
   });
@@ -549,11 +646,16 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     return result.canceled ? [] : result.filePaths;
   });
 
+  let updateCheckScheduled = false;
+  const UPDATE_CHECK_DELAY_MS = 5000;
   ipcMain.handle("backend:init", async (_e, opts?: { prebootBoard?: PlatformId }) => {
     const { driver: d, kind } = await createDriver();
     driver = d;
     driverKind = kind;
     console.log(`[backend] initialized kind=${kind}`);
+    // Before any driver start / warm-standby preboot: the fixtures file must carry the sim's weather
+    // before pypkjs first spawns (no "weather in two places that disagree").
+    await seedFixturesFromSim(fixtures, () => readSimEnv(app.getPath("userData")));
     // STARTUP REAP (windows-native): clear orphaned emulator processes left by a
     // prior session — a crash, Task Manager "End process" (TerminateProcess can't
     // run before-quit), or a teardown that failed (e.g. the historic `taskkill /T`
@@ -635,6 +737,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
         console.error(`[warm] kick skipped: ${String(err)}`);
       }
     }
+    // Once per launch, 5 s after init: quietly look for a newer SDK / language packs.
+    // Fire-and-forget; UpdateCheck.run never throws and shows nothing when offline.
+    if (!updateCheckScheduled) {
+      updateCheckScheduled = true;
+      setTimeout(() => { void updateCheck.run(); }, UPDATE_CHECK_DELAY_MS).unref();
+    }
     return { kind };
   });
   // App version (v1.0.0) — surfaced in the Help → What's New modal.
@@ -662,20 +770,24 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   };
   const runPostLive = async (id: PlatformId, token: BootToken): Promise<void> => {
     await battery.reassert(); // re-assert the chosen battery level (before the time push, since emu-battery's connect re-syncs host time)
-    void time.applyAll(); // re-assert time settings (fire-and-forget)
+    applyTimeAndCalendar(); // re-assert time settings (fire-and-forget)
+    startFixturesPolling();
     // Re-install the per-board language pack (Task 10): packs live in RAM and are
     // wiped on reboot, so re-assert the persisted selection after every boot.
     // Fire-and-forget like health — NEVER on the boot critical path, never awaited
     // (the controller caps its own retries and never throws). No-op on non-native
     // backends and when no language is selected. runPostLive runs exactly once per
     // launch (cold boot + warm-standby claim), so this reassert does too.
+    kickMicPermissions(id, token); // saved mic permissions live in the emulator: re-apply after every boot
     kickLangReassert(getLang, id, (m) => console.error(m));
+    // Same for plugins: they live in the emulator's pypkjs cache, so reinstall the library after every boot.
+    if (!token.cancelled) kickPluginReassert(() => plugins, (m) => console.error(m), () => token.cancelled);
     // Arm the health monitor only if this boot wasn't superseded by a force-close
     // mid-flight: emu:abort/emu:stop flip token.cancelled and call bridgeMonitor.stop(),
     // and a boot that resolves in that same window would otherwise re-start a monitor
     // polling an already-killed emulator (symmetric to the renderer's bootGen guard).
     if (!token.cancelled) bridgeMonitor.start(id);
-    if (!token.cancelled) { emuLive = true; startAppLog(id); }
+    if (!token.cancelled) { emuLive = true; startAppLog(id); music.onLive(); } // PC music: restart the saved helper once the board is live
     // Kick the delayed snapshot creation for this launch (cold boot / warm claim).
     // The driver hook self-skips when a current bundle already exists, so this is a
     // one-time-per-identity capture and never re-snapshots after a restore boot.
@@ -685,6 +797,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     assertMainSender(e);
     if (quitting) throw new Error("Pebble Studio is shutting down.");
     getPlatform(id); // reject an unknown/injected platform id before it reaches a bash -lc line
+    if (currentPlatform !== id) { mic.stop(); music.stop(); closeConfigPageWindows(); } // a different board: the old emu-mic child is moot
     currentPlatform = id; // remembered for clay:phonesimPort's state-file lookup
 
     // Warm-standby fast path: if a pre-boot for THIS board is in flight or ready,
@@ -793,13 +906,36 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
 
   // Time control (Task 5): get/set persisted time config and re-apply on boot.
   ipcMain.handle("time:get", async () => time.getConfig());
-  ipcMain.handle("time:set", async (_e, cfg: TimeConfig) => { await time.setConfig(cfg); });
+  ipcMain.handle("time:set", async (_e, cfg: TimeConfig) => { await time.setConfig(cfg); fixtures.renderCalendar(); });
   // Time-shim readiness ({shim:boolean}) — the Settings note shows the legacy
   // offset-fallback limits when false.
   ipcMain.handle("time:status", async () => time.getStatus());
   // Simulated location & weather control file (read by the bundled python's
   // sitecustomize). sim:get hydrates the Settings UI; sim:set persists changes,
   // which the emulator picks up live (sitecustomize re-reads on mtime change).
+  // Phone data (fixtures) — Task 2. The renderer edits forms; main builds the instances.
+  const syncSim = async (): Promise<void> => { fixtures.noteSim(await readSimEnv(app.getPath("userData"))); };
+  ipcMain.handle("fixtures:get", async (e): Promise<FixturesState> => {
+    assertMainSender(e);
+    await syncSim();
+    return fixtures.read();
+  });
+  ipcMain.handle("fixtures:saveForm", async (e, form: FormId, draft: FormDrafts[FormId] | null, baseRev: number, force?: boolean): Promise<FixturesSaveResult> => {
+    assertMainSender(e);
+    if (typeof form !== "string" || !(form in FORM_KEYS)) return { ok: false, error: `Unknown form "${String(form)}".` };
+    await syncSim();
+    const r = fixtures.saveForm(form, draft as never, Number(baseRev) || 0, !!force);
+    if (r.ok) broadcastFixtures();
+    return r;
+  });
+  ipcMain.handle("fixtures:saveAll", async (e, json: string, baseRev: number, force?: boolean): Promise<FixturesSaveResult> => {
+    assertMainSender(e);
+    if (typeof json !== "string") return { ok: false, error: "Expected JSON text." };
+    await syncSim();
+    const r = fixtures.saveAll(json, Number(baseRev) || 0, !!force);
+    if (r.ok) broadcastFixtures();
+    return r;
+  });
   ipcMain.handle("sim:get", async (): Promise<SimEnvConfig> =>
     readSimEnv(app.getPath("userData")));
   ipcMain.handle("sim:set", async (e, rawCfg: SimEnvConfig): Promise<{ rebooted: boolean }> => {
@@ -809,6 +945,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // reads sim-env.json and trusts it. Never throws: bad fields fall back/clamp.
     const cfg = normalizeSimEnv(rawCfg);
     await writeSimEnv(app.getPath("userData"), cfg);
+    fixtures.applySim(cfg); // weather plugin follows the simulated location/weather
+    broadcastFixtures();
     // Make weather watchfaces reflect the new values NOW rather than waiting out
     // their internal fetch throttle (faces commonly cache their last fetch for
     // some minutes, keyed on a localStorage epoch-ms timestamp). We clear those
@@ -835,6 +973,9 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
         stop: async () => {
           // Mirror emu:stop: quiesce the keepalive/time/bridge timers so they
           // don't poll the dead emulator during the reboot window.
+          mic.stop();
+          music.stop();
+          closeConfigPageWindows(); // the bridge is going away; so is the page's pypkjs
           backlight.stop();
           time.stop();
           bridgeMonitor.stop();
@@ -846,15 +987,16 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           const token: BootToken = { cancelled: false };
           currentBootToken = token;
           await driver!.start(currentPlatform!, token);
-          void time.applyAll();
+          kickMicPermissions(currentPlatform!, token);
+          applyTimeAndCalendar();
           if (!token.cancelled) bridgeMonitor.start(currentPlatform!);
-          if (!token.cancelled) { emuLive = true; startAppLog(currentPlatform!); }
+          if (!token.cancelled) { emuLive = true; startAppLog(currentPlatform!); music.onLive(); }
         },
         reinstall: async () => {
-          await withAppLogPaused(async () => {
+          await queueInstall(() => withAppLogPaused(async () => {
             const { installed } = await installLibrary(library.list(), (p) => installWithBridgeRetry(() => driver!.install(p)));
             for (const p of installed) loaded.add(p);
-          });
+          }));
           // Re-assert the chosen battery level so a weather change doesn't revert it
           // to the firmware default. Before reassertTime() because emu-battery's
           // pebble connect re-syncs host time, so the time push must run last.
@@ -869,9 +1011,89 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       return { rebooted: false };
     }
   });
+  const plugins = new PluginController({
+    runPebble: (args) => {
+      const d = requireDriver();
+      if (!d.runPebble) throw new Error("Plugins need the native Windows backend.");
+      return d.runPebble(args);
+    },
+    install: (p) => queueInstall(() => withAppLogPaused(() => installWithBridgeRetry(() => requireDriver().install(p)))),
+    afterInstall: () => reassertTime(),
+    library: pluginLibrary,
+    appPaths: () => library.list(),
+    readInfo: (p) => pbwCache.get(p, currentPlatform ?? undefined),
+    isRunning: () => emuLive && currentPlatform !== null,
+    appNames: () => {
+      const m = new Map<string, string>();
+      for (const p of library.list()) {
+        const info = pbwCache.peek(p);
+        if (info?.uuid) m.set(info.uuid, info.name);
+      }
+      return m;
+    },
+  });
+  ipcMain.handle("mic:start", async (e, src: MicSource) => { assertMainSender(e); return mic.start(src); });
+  ipcMain.handle("mic:stop", async (e) => { assertMainSender(e); return mic.stop(); });
+  ipcMain.handle("mic:status", async (e) => { assertMainSender(e); return mic.status(); });
+  ipcMain.handle("music:setEnabled", async (e, on: unknown) => { assertMainSender(e); return music.setEnabled(on === true); });
+  ipcMain.handle("music:status", async (e) => { assertMainSender(e); return music.status(); });
+  ipcMain.handle("mic:pickWav", async (e): Promise<string | null> => {
+    assertMainSender(e);
+    const result = await dialog.showOpenDialog({
+      title: "Choose a WAV file",
+      properties: ["openFile"],
+      filters: [{ name: "WAV audio", extensions: ["wav"] }],
+    });
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+  });
+  ipcMain.handle("mic:permissions", async (e): Promise<MicPermissionRow[]> => {
+    assertMainSender(e);
+    const rows: MicPermissionRow[] = [];
+    const seen = new Set<string>();
+    for (const p of library.list()) {
+      try {
+        const info = await pbwCache.get(p);
+        const u = normalizeUuid(info.uuid);
+        if (!info.usesMicrophone || !u || seen.has(u)) continue;
+        seen.add(u);
+        rows.push({ uuid: u, name: info.name, permission: phonePrefs.micPermission(u) });
+      } catch { /* unreadable pbw: skip */ }
+    }
+    return rows;
+  });
+  ipcMain.handle("mic:setPermission", async (e, uuid: unknown, p: unknown) => {
+    assertMainSender(e);
+    const u = normalizeUuid(uuid);
+    if (!u || (p !== "grant" && p !== "deny" && p !== "default")) throw new Error("invalid mic:setPermission arguments");
+    const perm: MicPermission = p;
+    // Live mic board: apply first; on failure throw and DON'T save (the renderer shows the error).
+    await micPermQueue.run(async () => {
+      if (emuLive && boardHasMic(currentPlatform)) {
+        const err = await applyMicPermission(driver?.runPebble?.bind(driver), currentPlatform, u, perm);
+        if (err) throw new Error(err);
+      }
+      phonePrefs.setMicPermission(u, perm);
+    });
+  });
+  ipcMain.handle("plugins:list", async (e) => {
+    assertMainSender(e);
+    return plugins.list();
+  });
+  ipcMain.handle("plugins:install", async (e, pbwPath: unknown) => {
+    assertMainSender(e);
+    if (typeof pbwPath !== "string") throw new Error("invalid plugins:install arguments");
+    await assertPbwExists(pbwPath);
+    return plugins.install(pbwPath);
+  });
+  ipcMain.handle("plugins:remove", async (e, uuid: unknown) => {
+    assertMainSender(e);
+    if (typeof uuid !== "string" || !uuid) throw new Error("invalid plugins:remove arguments");
+    await plugins.remove(uuid);
+  });
   ipcMain.handle("emu:install", async (e, pbwPath: string) => {
     assertMainSender(e);
     await assertPbwExists(pbwPath);
+    await assertNotPluginOnly(pbwPath, (p) => pbwCache.get(p)); // plugins install via plugins:install
     // After a pypkjs/WebSocket timeout the bridge is wedged and plain retries keep
     // failing: stop + reboot the emulator ONCE, then retry the install (see
     // installRetry.ts). Only wired when a platform is selected; otherwise the
@@ -883,6 +1105,9 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           // backlight across this restart (backlight.stop() clears it).
           console.warn("[install] bridge stopped responding - restarting emulator");
           emuLive = false;
+          mic.stop();
+          music.stop();
+          closeConfigPageWindows(); // the bridge is going away; so is the page's pypkjs
           backlight.stop();
           time.stop();
           bridgeMonitor.stop();
@@ -892,15 +1117,17 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           currentBootToken = token;
           await requireDriver().start(platform, token);
           if (token.cancelled) throw new Error("Bridge recovery boot was cancelled.");
+          kickMicPermissions(platform, token);
 
-          void time.applyAll();
+          applyTimeAndCalendar();
           bridgeMonitor.start(platform);
           emuLive = true;
+          music.onLive();
         })
       : undefined;
-    await withAppLogPaused(() =>
+    await queueInstall(() => withAppLogPaused(() =>
       installWithBridgeRetry(() => requireDriver().install(pbwPath), { recoverBridge }),
-    );
+    ));
     loaded.add(pbwPath);
     reassertTime();
   });
@@ -996,7 +1223,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // Read the Windows state file directly via Node fs, mirroring the bridge
     // monitor (readEmuInfo above) and the input channel (createDriver readPort).
     if (driverKind === "windows-native") {
-      return readPypkjsPort(winHostPaths().emuInfo);
+      return readPypkjsPort(winHostPaths().emuInfo, undefined, currentPlatform); // this board only: the file can hold a stale port
     }
     // POSIX (WSL / native-Linux): read the state file through the matching Shell
     // (Node can't read the in-distro POSIX path directly on a Windows+WSL host).
@@ -1004,6 +1231,40 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     const { code, stdout } = await shell.run(`cat ${EMU_INFO_PATH} 2>/dev/null`);
     if (code !== 0 || !stdout.trim()) return null;
     return parsePhonesimPort(stdout, currentPlatform);
+  });
+  /** pypkjs port of the running board, or a plain error the renderer can show. */
+  const configPagePort = async (): Promise<number> => {
+    let port: number | null = null;
+    if (emuLive && currentPlatform != null) {
+      if (driverKind === "windows-native") {
+        port = readPypkjsPort(winHostPaths().emuInfo, undefined, currentPlatform);
+      } else {
+        const shell = driverKind === "wsl" ? makeWslShell() : makeNativeShell();
+        const { code, stdout } = await shell.run(`cat ${EMU_INFO_PATH} 2>/dev/null`);
+        if (code === 0 && stdout.trim()) port = parsePhonesimPort(stdout, currentPlatform);
+      }
+    }
+    if (port == null) throw new Error("Start the emulator to open settings.");
+    return port;
+  };
+  const openConfigFor = async (e: IpcMainInvokeEvent, uuid: unknown, channel: string): Promise<void> => {
+    const u = normalizeUuid(uuid);
+    if (!u) throw new Error(`invalid ${channel} arguments`);
+    const port = await configPagePort();
+    await openConfigPageWindow(
+      configPageUrl(port, u),
+      port,
+      BrowserWindow.fromWebContents(e.sender) ?? undefined,
+      nativeTheme.shouldUseDarkColors,
+    );
+  };
+  ipcMain.handle("clay:openConfigPage", async (e, uuid: unknown): Promise<void> => {
+    assertMainSender(e);
+    await openConfigFor(e, uuid, "clay:openConfigPage");
+  });
+  ipcMain.handle("plugins:openSettings", async (e, uuid: unknown): Promise<void> => {
+    assertMainSender(e);
+    await openConfigFor(e, uuid, "plugins:openSettings");
   });
   ipcMain.handle("clay:openWindow", async (e, url: string, theme?: unknown): Promise<string> => {
     // Defense against arbitrary URL loads: only config-page-shaped URLs.
@@ -1114,6 +1375,18 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   const SDK_INDEX_URL = "https://sdk.repebble.com/v1/files/sdk-core?channel=";
   const sdkIndexUrl = (): string =>
     (!app.isPackaged && process.env.PEBBLE_STUDIO_SDK_INDEX_URL) || SDK_INDEX_URL;
+  const readSdkJson = async (url: string, max: number, signal: AbortSignal): Promise<unknown> => {
+    const res = await electronHttpGet(url, signal);
+    if (res.status !== 200) throw new Error(`${url} -> ${res.status}`);
+    const parts: Buffer[] = [];
+    let n = 0;
+    for await (const c of res.body) {
+      n += c.byteLength;
+      if (n > max) throw new Error("response too large");
+      parts.push(Buffer.from(c));
+    }
+    return JSON.parse(Buffer.concat(parts).toString("utf8"));
+  };
   const buildSdkList = async (): Promise<SdkListResult> => {
     const ctx = await defaultCtx();
     const info = await currentSdkInfo(ctx);
@@ -1124,18 +1397,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     const timer = setTimeout(() => ac.abort(), 6000); // one budget for index + details
     let remote: string[] | null = null;
     const classified = new Map<string, SdkRow>();
-    const readJson = async (url: string, max: number): Promise<unknown> => {
-      const res = await electronHttpGet(url, ac.signal);
-      if (res.status !== 200) throw new Error(`${url} -> ${res.status}`);
-      const parts: Buffer[] = [];
-      let n = 0;
-      for await (const c of res.body) {
-        n += c.byteLength;
-        if (n > max) throw new Error("response too large");
-        parts.push(Buffer.from(c));
-      }
-      return JSON.parse(Buffer.concat(parts).toString("utf8"));
-    };
+    const readJson = (url: string, max: number): Promise<unknown> => readSdkJson(url, max, ac.signal);
     try {
       remote = parseSdkIndex(await readJson(sdkIndexUrl(), 1024 * 1024));
     } catch (err) {
@@ -1162,6 +1424,21 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     assertMainSender(e);
     return buildSdkList();
   });
+  // ── Update flags (newer SDK / newer Core language packs) ─────────────────
+  const updateCheck = new UpdateCheck({
+    sdkRemoteVersions: async () => {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 6000);
+      try { return parseSdkIndex(await readSdkJson(sdkIndexUrl(), 1024 * 1024, ac.signal)); } finally { clearTimeout(timer); }
+    },
+    sdkLocalVersions: async () => (await listLocalSdks(await defaultCtx())).map((l) => l.version),
+    coreManifest: async () => { const c = await getLang(); if (!c) throw new Error("no language controller"); return c.coreManifest(); },
+    installedPacks: async () => { const c = await getLang(); return c ? c.installedCorePacks() : {}; },
+    seenFile: path.join(app.getPath("userData"), "updates-seen.json"),
+    emit: (f) => { getMainWindow()?.webContents.send("updates:changed", f); },
+  });
+  ipcMain.handle("updates:get", (e) => { assertMainSender(e); return updateCheck.flags(); });
+  ipcMain.handle("updates:seen", (e) => { assertMainSender(e); updateCheck.seen(); });
   ipcMain.handle("sdk:download", async (e, version: string) => {
     assertMainSender(e);
     if (isDownloadInFlight()) throw new Error("Already downloading an SDK.");
@@ -1254,6 +1531,10 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   ipcMain.handle("lang:install", async (e, board: string, ref: PackRef) => {
     assertMainSender(e);
     return langHandlers.install(board, ref);
+  });
+  ipcMain.handle("lang:resetEnglish", async (e, board: string) => {
+    assertMainSender(e);
+    return langHandlers.resetEnglish(board);
   });
   ipcMain.handle("lang:sideload", async (e) => {
     assertMainSender(e);

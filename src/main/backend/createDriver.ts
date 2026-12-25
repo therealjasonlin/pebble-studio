@@ -11,6 +11,7 @@ import { makeWinBootDeps } from "./winBootDeps.js";
 import { defaultCtx, pebbleCmd, bundledToolsPresent, pebblePyExe, qemuExe, pebbleDataDir } from "./winRuntime.js";
 import { winFakeTimeCtlPath, winQemuFakeTimeLogPath } from "./winTimeShim.js";
 import { simEnvPath } from "./simEnv.js";
+import { pluginFixturesPath } from "./pluginFixtures.js";
 import { winHostPaths } from "./hostPaths.js";
 import { deployWinHelpers } from "./winHelpers.js";
 import { WinInputChannel, readPypkjsPort, runningBoardPortReader } from "./winInputChannel.js";
@@ -124,6 +125,8 @@ export async function createDriver(override?: DriverKind): Promise<{ driver: Bac
     // absent/empty file is likewise treated as real time by qemu.
     const ftLogPath = winQemuFakeTimeLogPath();
     const simEnvFile = simEnvPath(ctx.userDataDir);
+    // Phone-data fixtures file pypkjs's built-in plugins load (Studio owns writes; see pluginFixtures.ts).
+    const fixturesFile = pluginFixturesPath(ctx.userDataDir);
 
     // ROOT FIX for the Frozen custom-time "random time" bug:
     // pebble-tool's commands/base.py post_connect sent SetUTC(int(time.time()))
@@ -145,6 +148,7 @@ export async function createDriver(override?: DriverKind): Promise<{ driver: Bac
     process.env.PEBBLE_FAKETIME_FILE = ctlPath;
     process.env.PEBBLE_FAKETIME_LOG = ftLogPath;
     process.env.PEBBLE_SIM_ENV_FILE = simEnvFile;
+    process.env.PYPKJS_PLUGIN_FIXTURES = fixturesFile;
 
     const pebble = (args: string[]) => {
       const c = pebbleCmd(args, ctx);
@@ -158,6 +162,7 @@ export async function createDriver(override?: DriverKind): Promise<{ driver: Bac
         // python's sitecustomize -> pebble_studio_sim. Always set; the file's
         // presence + `enabled` flag decide whether interception is active.
         PEBBLE_SIM_ENV_FILE: simEnvFile,
+        PYPKJS_PLUGIN_FIXTURES: fixturesFile,
       };
       return c;
     };
@@ -246,6 +251,7 @@ export async function createDriver(override?: DriverKind): Promise<{ driver: Bac
       // before enabling Launch to self-heal a prior session's leftover stack.
       reap: () => winDeps.reap(),
       inputChannel,
+      helperPython: pyExe,
       // Health activation helper (writes/runs pb-activate-health.py next to this
       // path). SEPARATE from timeHelper, which stays unset so setTzOffset remains
       // a no-op (custom time is the qemu RTC; a SetUTC push would clobber it).
