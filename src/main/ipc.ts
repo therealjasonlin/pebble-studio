@@ -1151,7 +1151,10 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       r.state === "remote" ? (classified.get(r.version) ?? r) : r);
     return { rows, offline: remote === null };
   };
-  ipcMain.handle("sdk:list", async () => buildSdkList());
+  ipcMain.handle("sdk:list", async (e) => {
+    assertMainSender(e);
+    return buildSdkList();
+  });
   ipcMain.handle("sdk:download", async (e, version: string) => {
     assertMainSender(e);
     if (isDownloadInFlight()) throw new Error("Already downloading an SDK.");

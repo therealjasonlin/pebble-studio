@@ -89,6 +89,15 @@ describe("sdk IPC sender guard", () => {
       await expect(h!(stranger, "4.17"), ch).rejects.toThrow(/rejected sender/);
     }
   });
+
+  it("sdk:list rejects a non-main sender too (spec §D: every handler checks it)", async () => {
+    const { registerIpc } = await import("../../src/main/ipc.js");
+    registerIpc(() => main as never);
+    const stranger = { senderFrame: { id: "other" } };
+    const h = handlers.get("sdk:list");
+    expect(h).toBeTypeOf("function");
+    await expect(h!(stranger)).rejects.toThrow(/rejected sender/);
+  });
 });
 
 describe("sdk:use while a board is booting (Review Focus 3)", () => {
