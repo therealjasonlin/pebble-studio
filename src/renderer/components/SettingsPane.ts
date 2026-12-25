@@ -27,6 +27,7 @@ import {
 } from "../../shared/simEnv.js";
 import { LIVE_SUNLIGHT_KEY, LIVE_SUNLIGHT_EVENT } from "../liveSunlight.js";
 import { loadBacklightAlways, loadBacklightMethod, saveBacklightMethod, type KeepaliveMethod } from "../backlightPref.js";
+import { createMicSection, type MicSection } from "./MicSection.js";
 import { LanguagePanel } from "./LanguagePanel.js";
 import { openDialog } from "./ConfirmDialog.js";
 import { planFullLauncherApply } from "../fullLauncherPlan.js";
@@ -1175,9 +1176,14 @@ export class SettingsPane {
       : undefined;
     const language = this.languagePanel?.el;
 
+    // Microphone (v3.4.0): only does anything on boards with a mic; follows board changes.
+    const mic: MicSection = createMicSection(window.studio, () => options.getBoard?.() ?? null);
+    const onMicBoard = (): void => mic.onBoardChange(options.getBoard?.() ?? null);
+    window.addEventListener("pebble-studio:board-changed", onMicBoard);
+
     // #18: mount each section on its tab (Emulator / Settings / Capture).
     const sections: Record<SettingsSectionId, HTMLElement | undefined> = {
-      appearance, watch, time, battery, sim, language,
+      appearance, watch, time, battery, sim, mic: mic.el, language,
       health, capture, sdk, keyboard, advanced,
     };
     const hosts: Record<SettingsTab, HTMLElement> = {

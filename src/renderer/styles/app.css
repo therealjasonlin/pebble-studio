@@ -1675,3 +1675,11 @@ body.lib-dragging .ui-tooltip { display: none; }
   padding: 6px 0;
 }
 .sdk-row__actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+/* Microphone section (v3.4.0) */
+.mic-body { display: flex; flex-direction: column; gap: 10px; }
+.mic-banner { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2, rgba(128,128,128,.15)); }
+.mic-meter { flex: 1; height: 6px; border-radius: 3px; background: rgba(128,128,128,.25); overflow: hidden; }
+.mic-meter-fill { height: 100%; width: 0; background: currentColor; transition: width 80ms linear; }
+.mic-error { color: var(--danger, #d33); }
+.mic-perm-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
