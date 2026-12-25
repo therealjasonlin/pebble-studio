@@ -11,7 +11,9 @@ import type { DriverKind } from "./backend/driverFactory.js";
 import { EMU_INFO_PATH } from "./backend/hostPaths.js";
 import { clayThemeIsDark, openClayWindow, parsePhonesimPort } from "./clayWindow.js";
 import { createBacklightController, parseMonitorPort, preserveAlways } from "./backend/backlight.js";
-import { makeTimeController, isNonSystemTime, detectHostTimezone, type TimeConfig } from "./backend/timeController.js";
+import { makeTimeController, isNonSystemTime, detectHostTimezone, tzOffsetMinutes, type TimeConfig } from "./backend/timeController.js";
+import { PluginFixturesStore } from "./backend/pluginFixtures.js";
+import { FORM_KEYS, type FormDrafts, type FormId, type FixturesSaveResult, type FixturesState } from "../shared/phone.js";
 import { installWithBridgeRetry } from "./backend/installRetry.js";
 import { makeBatteryController } from "./backend/batteryController.js";
 import { makeBridgeMonitor } from "./backend/bridgeMonitor.js";
@@ -242,6 +244,37 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   // Time controller (Task 5). Uses a getter so it always references the current driver.
   const time = makeTimeController(() => driver);
 
+  // Phone data (v3.4.0): the fixtures file pypkjs's built-in plugins serve. "Emulator
+  // clock" = the time controller's effective watch time (custom/frozen/rate included).
+  const fixtures = new PluginFixturesStore({
+    dir: app.getPath("userData"),
+    clock: () => {
+      const nowUnix = time.currentWatchUnix();
+      return { nowUnix, tzOffsetMin: tzOffsetMinutes(detectHostTimezone(), new Date(nowUnix * 1000)) };
+    },
+  });
+  const broadcastFixtures = (): void => { getMainWindow()?.webContents.send("fixtures:changed", fixtures.read()); };
+  // Re-assert time, then re-render the relative-to-now calendar against the new clock.
+  const applyTimeAndCalendar = (): void => {
+    void time.applyAll().then(() => { fixtures.renderCalendar(); }).catch(() => { /* non-fatal */ });
+  };
+  // Watch write-backs (patch 19) show up in <fixtures>.events: poll 1 s while a board is live;
+  // refresh the calendar every 5 min so "in 60 min" stays relative to the emulator clock.
+  let fixturesPollTimer: ReturnType<typeof setInterval> | null = null;
+  let fixturesCalTimer: ReturnType<typeof setInterval> | null = null;
+  const startFixturesPolling = (): void => {
+    if (fixturesPollTimer) return;
+    fixturesPollTimer = setInterval(() => {
+      if (!emuLive) return;
+      if (fixtures.pollWatchEvents().length > 0) broadcastFixtures();
+    }, 1000);
+    fixturesCalTimer = setInterval(() => { if (emuLive) fixtures.renderCalendar(); }, 5 * 60 * 1000);
+  };
+  const stopFixturesPolling = (): void => {
+    if (fixturesPollTimer) { clearInterval(fixturesPollTimer); fixturesPollTimer = null; }
+    if (fixturesCalTimer) { clearInterval(fixturesCalTimer); fixturesCalTimer = null; }
+  };
+
   // Battery controller (feat/battery-and-health). Remembers the user's chosen
   // simulated level and re-asserts it after every reboot — a fresh boot reverts
   // to the firmware default (emery 100%, basalt 80%), so the sim-weather refresh,
@@ -277,7 +310,10 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     if (!logCaptureEnabled) return;
     stopAppLog();
     if (opts.clear !== false) appLog.clear();
-    logHandle = driver?.streamLogs?.(id, (line) => appLog.push(line)) ?? null;
+    logHandle = driver?.streamLogs?.(id, (line) => {
+      appLog.push(line);
+      if (fixtures.noteLoadError(line)) broadcastFixtures();
+    }) ?? null;
   };
   const stopAppLog = (): void => {
     if (logHandle) { try { logHandle.kill(); } catch { /* already gone */ } logHandle = null; }
@@ -329,6 +365,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     if (opts?.quit) quitting = true;
     teardownGen++;
     emuLive = false;
+    stopFixturesPolling();
     stopAppLog();
     backlight.stop();
     time.stop();
@@ -533,7 +570,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     //    (that's what "clear" means: the watch starts fresh with no user apps).
     await driver!.start(platformId);
     await battery.reassert(); // re-assert the chosen battery level on the clear-rebooted emulator (before the time push: emu-battery's connect re-syncs host time)
-    void time.applyAll(); // re-assert time settings on the clear-rebooted emulator (fire-and-forget)
+    applyTimeAndCalendar(); // re-assert time settings on the clear-rebooted emulator (fire-and-forget)
     bridgeMonitor.start(platformId);
     emuLive = true;
     startAppLog(platformId);
@@ -662,7 +699,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   };
   const runPostLive = async (id: PlatformId, token: BootToken): Promise<void> => {
     await battery.reassert(); // re-assert the chosen battery level (before the time push, since emu-battery's connect re-syncs host time)
-    void time.applyAll(); // re-assert time settings (fire-and-forget)
+    applyTimeAndCalendar(); // re-assert time settings (fire-and-forget)
+    startFixturesPolling();
     // Re-install the per-board language pack (Task 10): packs live in RAM and are
     // wiped on reboot, so re-assert the persisted selection after every boot.
     // Fire-and-forget like health — NEVER on the boot critical path, never awaited
@@ -793,13 +831,35 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
 
   // Time control (Task 5): get/set persisted time config and re-apply on boot.
   ipcMain.handle("time:get", async () => time.getConfig());
-  ipcMain.handle("time:set", async (_e, cfg: TimeConfig) => { await time.setConfig(cfg); });
+  ipcMain.handle("time:set", async (_e, cfg: TimeConfig) => { await time.setConfig(cfg); fixtures.renderCalendar(); });
   // Time-shim readiness ({shim:boolean}) — the Settings note shows the legacy
   // offset-fallback limits when false.
   ipcMain.handle("time:status", async () => time.getStatus());
   // Simulated location & weather control file (read by the bundled python's
   // sitecustomize). sim:get hydrates the Settings UI; sim:set persists changes,
   // which the emulator picks up live (sitecustomize re-reads on mtime change).
+  // Phone data (fixtures) — Task 2. The renderer edits forms; main builds the instances.
+  const syncSim = async (): Promise<void> => { fixtures.noteSim(await readSimEnv(app.getPath("userData"))); };
+  ipcMain.handle("fixtures:get", async (e): Promise<FixturesState> => {
+    assertMainSender(e);
+    await syncSim();
+    return fixtures.read();
+  });
+  ipcMain.handle("fixtures:saveForm", async (e, form: FormId, draft: FormDrafts[FormId] | null, baseRev: number, force?: boolean): Promise<FixturesSaveResult> => {
+    assertMainSender(e);
+    if (typeof form !== "string" || !(form in FORM_KEYS)) return { ok: false, error: `Unknown form "${String(form)}".` };
+    await syncSim();
+    const r = fixtures.saveForm(form, draft as never, Number(baseRev) || 0, !!force);
+    if (r.ok) broadcastFixtures();
+    return r;
+  });
+  ipcMain.handle("fixtures:saveAll", async (e, json: string, baseRev: number, force?: boolean): Promise<FixturesSaveResult> => {
+    assertMainSender(e);
+    if (typeof json !== "string") return { ok: false, error: "Expected JSON text." };
+    const r = fixtures.saveAll(json, Number(baseRev) || 0, !!force);
+    if (r.ok) broadcastFixtures();
+    return r;
+  });
   ipcMain.handle("sim:get", async (): Promise<SimEnvConfig> =>
     readSimEnv(app.getPath("userData")));
   ipcMain.handle("sim:set", async (e, rawCfg: SimEnvConfig): Promise<{ rebooted: boolean }> => {
@@ -809,6 +869,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // reads sim-env.json and trusts it. Never throws: bad fields fall back/clamp.
     const cfg = normalizeSimEnv(rawCfg);
     await writeSimEnv(app.getPath("userData"), cfg);
+    fixtures.applySim(cfg); // weather plugin follows the simulated location/weather
+    broadcastFixtures();
     // Make weather watchfaces reflect the new values NOW rather than waiting out
     // their internal fetch throttle (faces commonly cache their last fetch for
     // some minutes, keyed on a localStorage epoch-ms timestamp). We clear those
@@ -846,7 +908,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           const token: BootToken = { cancelled: false };
           currentBootToken = token;
           await driver!.start(currentPlatform!, token);
-          void time.applyAll();
+          applyTimeAndCalendar();
           if (!token.cancelled) bridgeMonitor.start(currentPlatform!);
           if (!token.cancelled) { emuLive = true; startAppLog(currentPlatform!); }
         },
@@ -893,7 +955,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           await requireDriver().start(platform, token);
           if (token.cancelled) throw new Error("Bridge recovery boot was cancelled.");
 
-          void time.applyAll();
+          applyTimeAndCalendar();
           bridgeMonitor.start(platform);
           emuLive = true;
         })

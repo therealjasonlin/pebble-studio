@@ -1,4 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pluginFixturesPath } from "../../src/main/backend/pluginFixtures.js";
 import { createDriver } from "../../src/main/backend/createDriver.js";
 
 describe("createDriver", () => {
@@ -28,5 +31,17 @@ describe("createDriver windows-native construction", () => {
     const { WslDriver } = await import("../../src/main/backend/WslDriver.js");
     expect(driverClassForKind("native")).toBe(NativeDriver);
     expect(driverClassForKind("wsl")).toBe(WslDriver);
+  });
+});
+
+describe("createDriver passes PYPKJS_PLUGIN_FIXTURES", () => {
+  // createDriver()'s win32 path needs the electron runtime (defaultCtx), so assert the
+  // path helper and that the source wires it into both process.env and the per-command env.
+  it("is the absolute <userData>/plugin-fixtures.json, set in process.env and c.env", () => {
+    const p = pluginFixturesPath(join("C:", "ud"));
+    expect(p.endsWith("plugin-fixtures.json")).toBe(true);
+    const src = readFileSync(resolve(__dirname, "../../src/main/backend/createDriver.ts"), "utf-8");
+    expect(src).toMatch(/process\.env\.PYPKJS_PLUGIN_FIXTURES\s*=\s*fixturesFile/);
+    expect(src).toMatch(/PYPKJS_PLUGIN_FIXTURES:\s*fixturesFile/);
   });
 });
