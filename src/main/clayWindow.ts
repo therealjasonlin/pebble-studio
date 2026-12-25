@@ -281,3 +281,83 @@ export function openClayWindow(
   void win.loadURL(loadUrl);
   return win;
 }
+
+/** The page pypkjs serves for a manifest v2 `configPage` app or a plugin. */
+export function configPageUrl(port: number, uuid: string): string {
+  return `http://localhost:${port}/config/${uuid}/`;
+}
+
+/** Navigation allowed inside a config page window: http(s)/ws(s) to loopback on the pypkjs port only. */
+export function isAllowedConfigNav(url: string, port: number): boolean {
+  try {
+    const u = new URL(url);
+    if (!["http:", "https:", "ws:", "wss:"].includes(u.protocol)) return false;
+    if (u.hostname !== "localhost" && u.hostname !== "127.0.0.1") return false;
+    const effective = u.port || (u.protocol === "http:" || u.protocol === "ws:" ? "80" : "443");
+    return effective === String(port);
+  } catch {
+    return false;
+  }
+}
+
+const openConfigWindows = new Set<BrowserWindow>();
+
+/** Close every open config page window (emulator teardown). */
+export function closeConfigPageWindows(): void {
+  for (const w of [...openConfigWindows]) {
+    try { if (!w.isDestroyed()) w.close(); } catch { /* already gone */ }
+  }
+  openConfigWindows.clear();
+}
+
+/**
+ * Open a pypkjs-served config page (manifest v2 `configPage`, or plugin settings)
+ * in a locked-down window. The page talks to pypkjs itself, so nothing is relayed:
+ * resolves when the window closes (pebblejs://close navigation, teardown, or user).
+ */
+export function openConfigPageWindow(
+  url: string,
+  port: number,
+  parent?: BrowserWindow,
+  dark?: boolean,
+): Promise<void> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const electron = require("electron") as typeof import("electron");
+  return new Promise<void>((resolve) => {
+    const win = new electron.BrowserWindow({
+      width: 520,
+      height: 640,
+      parent,
+      autoHideMenuBar: true,
+      webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+    });
+    openConfigWindows.add(win);
+    const guard = (event: { preventDefault(): void }, target: string): void => {
+      if (extractCloseFragment(target) !== null) {
+        event.preventDefault();
+        win.close();
+        return;
+      }
+      if (!isAllowedConfigNav(target, port)) event.preventDefault();
+    };
+    win.webContents.on("will-navigate", guard);
+    win.webContents.on("will-redirect", guard);
+    win.webContents.setWindowOpenHandler(({ url: target }) => {
+      if (extractCloseFragment(target) !== null) win.close();
+      return { action: "deny" };
+    });
+    win.on("closed", () => {
+      openConfigWindows.delete(win);
+      resolve();
+    });
+    win.webContents.on("did-fail-load", (_e, errorCode, _d, _u, isMainFrame) => {
+      if (isMainFrame && errorCode !== -3 && !win.isDestroyed()) win.close();
+    });
+    win.webContents.on("did-finish-load", () => {
+      void win.webContents
+        .insertCSS(clayScrollbarCss(dark ?? electron.nativeTheme.shouldUseDarkColors))
+        .catch(() => { /* window closed mid-load */ });
+    });
+    void win.loadURL(url);
+  });
+}

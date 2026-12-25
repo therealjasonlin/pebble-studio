@@ -9,7 +9,7 @@ import { WarmStandby } from "./backend/warmStandby.js";
 import type { VncEndpoint } from "./backend/BackendDriver.js";
 import type { DriverKind } from "./backend/driverFactory.js";
 import { EMU_INFO_PATH } from "./backend/hostPaths.js";
-import { clayThemeIsDark, openClayWindow, parsePhonesimPort } from "./clayWindow.js";
+import { clayThemeIsDark, openClayWindow, parsePhonesimPort, configPageUrl, openConfigPageWindow, closeConfigPageWindows } from "./clayWindow.js";
 import { createBacklightController, parseMonitorPort, preserveAlways } from "./backend/backlight.js";
 import { makeTimeController, isNonSystemTime, detectHostTimezone, tzOffsetMinutes, type TimeConfig } from "./backend/timeController.js";
 import { PluginFixturesStore, seedFixturesFromSim } from "./backend/pluginFixtures.js";
@@ -412,6 +412,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     teardownGen++;
     mic.stop(); // before the driver stops: never leave an emu-mic child feeding a dead emulator
     music.stop();
+    closeConfigPageWindows(); // a config page can't outlive its pypkjs
     emuLive = false;
     stopFixturesPolling();
     stopAppLog();
@@ -1208,7 +1209,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // Read the Windows state file directly via Node fs, mirroring the bridge
     // monitor (readEmuInfo above) and the input channel (createDriver readPort).
     if (driverKind === "windows-native") {
-      return readPypkjsPort(winHostPaths().emuInfo);
+      return readPypkjsPort(winHostPaths().emuInfo, undefined, currentPlatform); // this board only: the file can hold a stale port
     }
     // POSIX (WSL / native-Linux): read the state file through the matching Shell
     // (Node can't read the in-distro POSIX path directly on a Windows+WSL host).
@@ -1216,6 +1217,40 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     const { code, stdout } = await shell.run(`cat ${EMU_INFO_PATH} 2>/dev/null`);
     if (code !== 0 || !stdout.trim()) return null;
     return parsePhonesimPort(stdout, currentPlatform);
+  });
+  /** pypkjs port of the running board, or a plain error the renderer can show. */
+  const configPagePort = async (): Promise<number> => {
+    let port: number | null = null;
+    if (emuLive && currentPlatform != null) {
+      if (driverKind === "windows-native") {
+        port = readPypkjsPort(winHostPaths().emuInfo, undefined, currentPlatform);
+      } else {
+        const shell = driverKind === "wsl" ? makeWslShell() : makeNativeShell();
+        const { code, stdout } = await shell.run(`cat ${EMU_INFO_PATH} 2>/dev/null`);
+        if (code === 0 && stdout.trim()) port = parsePhonesimPort(stdout, currentPlatform);
+      }
+    }
+    if (port == null) throw new Error("Start the emulator to open settings.");
+    return port;
+  };
+  const openConfigFor = async (e: IpcMainInvokeEvent, uuid: unknown, channel: string): Promise<void> => {
+    const u = normalizeUuid(uuid);
+    if (!u) throw new Error(`invalid ${channel} arguments`);
+    const port = await configPagePort();
+    await openConfigPageWindow(
+      configPageUrl(port, u),
+      port,
+      BrowserWindow.fromWebContents(e.sender) ?? undefined,
+      nativeTheme.shouldUseDarkColors,
+    );
+  };
+  ipcMain.handle("clay:openConfigPage", async (e, uuid: unknown): Promise<void> => {
+    assertMainSender(e);
+    await openConfigFor(e, uuid, "clay:openConfigPage");
+  });
+  ipcMain.handle("plugins:openSettings", async (e, uuid: unknown): Promise<void> => {
+    assertMainSender(e);
+    await openConfigFor(e, uuid, "plugins:openSettings");
   });
   ipcMain.handle("clay:openWindow", async (e, url: string, theme?: unknown): Promise<string> => {
     // Defense against arbitrary URL loads: only config-page-shaped URLs.
