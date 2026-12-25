@@ -1701,6 +1701,9 @@ body.lib-dragging .ui-tooltip { display: none; }
   display: inline-block;
   transition: transform var(--t-enter) var(--ease);
 }
+@media (prefers-reduced-motion: reduce) {
+  .disclosure-chevron { transition: none; }
+}
 .settings-section-body {
   display: flex;
   flex-direction: column;

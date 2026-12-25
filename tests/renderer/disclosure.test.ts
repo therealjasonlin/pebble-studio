@@ -49,4 +49,14 @@ describe("disclosure", () => {
     btn.click();
     expect(btn.getAttribute("aria-expanded")).toBe("false");
   });
+
+  it("chevron points right when closed and down when open; no inline transition", () => {
+    const s = section("Keyboard");
+    const d = makeDisclosure(s, "keyboard");
+    const chev = s.querySelector<HTMLElement>(".disclosure-chevron")!;
+    expect(chev.style.transform).toBe("rotate(-90deg)");
+    d.setOpen(true);
+    expect(chev.style.transform).toBe("rotate(0deg)");
+    expect(chev.style.transition).toBe("");
+  });
 });

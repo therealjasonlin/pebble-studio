@@ -4,7 +4,6 @@
  * the section moves into a body that is hidden when collapsed. The open state is
  * stored per section id in localStorage; only keyboard and sdk start collapsed.
  */
-import { reducedMotion } from "./motion.js";
 import { icon } from "./icons.js";
 
 export const DISCLOSURE_KEY_PREFIX = "pebble-studio:section-open:";
@@ -59,9 +58,8 @@ export function makeDisclosure(
     btn.setAttribute("aria-expanded", open ? "true" : "false");
     body.hidden = !open;
     section.classList.toggle("settings-section--collapsed", !open);
-    chevron.style.transform = open ? "rotate(90deg)" : "rotate(0deg)";
+    chevron.style.transform = open ? "rotate(0deg)" : "rotate(-90deg)";
   };
-  if (reducedMotion()) chevron.style.transition = "none";
   const setOpen = (next: boolean): void => {
     open = next;
     try { storage.setItem(key, String(next)); } catch { /* ignore */ }
