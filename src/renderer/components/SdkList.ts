@@ -88,10 +88,20 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
 
   let rows: SdkRow[] = [];
   let downloading: string | null = null;
+  /** The downloading row's live DOM (progress + Cancel); render keeps it as is. */
+  let downloadRowEl: HTMLElement | null = null;
   let cancelDownload: (() => void) | null = null;
   let busy = false; // a use/install is running
 
   const setStatus = (msg: string): void => { statusEl.textContent = msg; };
+  const INSTALL_WAIT = "Install from file is available once the download finishes.";
+  /** Install from file waits for a running download (both import into the SDK
+   * store), and says so rather than doing nothing. */
+  const syncInstall = (): void => {
+    installBtn.el.disabled = busy || downloading !== null;
+    if (downloading !== null) setStatus(INSTALL_WAIT);
+    else if (statusEl.textContent === INSTALL_WAIT) setStatus("");
+  };
 
   const apply = (res: SdkListResult | undefined): void => {
     if (!res || !Array.isArray(res.rows)) return;
@@ -115,7 +125,9 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
   }
 
   async function use(version: string): Promise<void> {
-    if (busy || downloading) return;
+    // Allowed during another SDK's download (spec Builder-check 8): the
+    // download keeps going and Use does the standard teardown.
+    if (busy) return;
     setStatus("");
     busy = true;
     render();
@@ -176,10 +188,10 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
     cancelDownload = doCancel;
     slot.replaceChildren(prog.el, cancel.el);
     prog.setProgress(0);
-    // Other rows' buttons are locked while one download runs.
-    for (const b of rowsEl.querySelectorAll<HTMLButtonElement>("button")) {
-      if (b !== cancel.el && !slot.contains(b)) b.disabled = true;
-    }
+    downloadRowEl = slot.closest<HTMLElement>(".sdk-row");
+    // Re-render the other rows: Download and Remove lock while one download
+    // runs; Use stays available.
+    render();
 
     const off = api.onSdkDownloadProgress((p) => {
       if (p.version !== row.version) return;
@@ -202,10 +214,12 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
     } finally {
       off();
       downloading = null;
+      downloadRowEl = null;
       cancelDownload = null;
     }
     if (ok) render(); // the download result is the fresh list
     else await refresh();
+    syncInstall();
   }
 
   function statusText(r: SdkRow): string {
@@ -248,7 +262,7 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
       actions.append(b.el);
     } else if (r.state === "downloaded") {
       const use_ = button({ label: "Use" });
-      use_.el.disabled = lock;
+      use_.el.disabled = busy;
       use_.el.addEventListener("click", () => void use(r.version));
       actions.append(use_.el);
       if (!r.bundled) {
@@ -298,10 +312,12 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
   }
 
   function render(): void {
-    // A running download owns its row's slot; keep that DOM until it finishes.
-    if (downloading) return;
-    rowsEl.replaceChildren(...rows.map(buildRow));
-    installBtn.el.disabled = busy;
+    // A running download owns its row; keep that DOM until it finishes.
+    const live = downloading !== null ? downloadRowEl : null;
+    const els = rows.map((r) => (live && r.version === downloading ? live : buildRow(r)));
+    if (live && !els.includes(live)) els.push(live);
+    rowsEl.replaceChildren(...els);
+    syncInstall();
   }
 
   el.addEventListener("keydown", (e) => {

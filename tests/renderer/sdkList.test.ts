@@ -117,6 +117,41 @@ describe("SdkList download", () => {
     await flush();
     expect(rowEl(el, "4.33.1").textContent).toContain("Downloaded");
   });
+  it("allows Use of another SDK during a download (Builder-check 8), and the download keeps going", async () => {
+    const { api, resolve } = pending();
+    const { el } = await mount(api);
+    btn(rowEl(el, "4.33.1"), "Download")!.click();
+    await flush();
+    const use = btn(rowEl(el, "4.17"), "Use")!;
+    expect(use.disabled).toBe(false);
+    use.click();
+    await flush();
+    expect(api.sdkUse).toHaveBeenCalledWith("4.17");
+    expect(document.querySelector(".toast")?.textContent).toContain("Switched to SDK 4.17");
+    // The list refreshed after the Use, but the download row kept its progress.
+    api.progress!({ version: "4.33.1", received: 25, total: 100, phase: "downloading" });
+    expect(rowEl(el, "4.33.1").querySelector('[role="progressbar"]')!.getAttribute("aria-valuenow")).toBe("25");
+    expect(btn(rowEl(el, "4.33.1"), "Cancel")).toBeDefined();
+    // Other downloads and Remove stay locked while one runs.
+    expect(btn(rowEl(el, "4.17"), "Remove")!.disabled).toBe(true);
+    resolve();
+    await flush();
+    expect(rowEl(el, "4.33.1").textContent).toContain("Downloaded");
+  });
+  it("disables Install from file during a download and says why, then re-enables it", async () => {
+    const { api, resolve } = pending();
+    const { el } = await mount(api);
+    btn(rowEl(el, "4.33.1"), "Download")!.click();
+    await flush();
+    expect(btn(el, "Install from file")!.disabled).toBe(true);
+    expect(el.querySelector('.sdk-list__footer [role="status"]')!.textContent).toBe(
+      "Install from file is available once the download finishes.",
+    );
+    resolve();
+    await flush();
+    expect(btn(el, "Install from file")!.disabled).toBe(false);
+    expect(el.querySelector('.sdk-list__footer [role="status"]')!.textContent).toBe("");
+  });
   it("Cancel calls sdkCancelDownload", async () => {
     const { api } = pending();
     const { el } = await mount(api);

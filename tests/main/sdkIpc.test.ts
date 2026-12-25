@@ -5,7 +5,7 @@ const handlers = new Map<string, (e: unknown, ...a: unknown[]) => Promise<unknow
 vi.mock("electron", () => ({
   ipcMain: { handle: (ch: string, fn: (e: unknown, ...a: unknown[]) => Promise<unknown>) => { handlers.set(ch, fn); }, on: () => {} },
   app: { getPath: () => "C:\\tmp\\ud", isPackaged: false, getVersion: () => "0" },
-  dialog: {}, shell: {}, nativeTheme: { on: () => {} }, BrowserWindow: class {},
+  dialog: { showOpenDialog: async () => { events.push("dialog"); return { canceled: true, filePaths: [] }; } }, shell: {}, nativeTheme: { on: () => {} }, BrowserWindow: class {},
   net: { fetch: async () => { throw new Error("no network in tests"); } },
 }));
 
@@ -48,6 +48,12 @@ vi.mock("../../src/main/backend/sdkController.js", async (orig) => ({
   useSdk: async () => { events.push("useSdk start"); const r = await useImpl(); events.push("useSdk end"); return r; },
 }));
 
+let downloadInFlight = false;
+vi.mock("../../src/main/backend/sdkDownload.js", async (orig) => ({
+  ...(await orig<object>()),
+  isDownloadInFlight: () => downloadInFlight,
+}));
+
 const main = { webContents: { mainFrame: { id: "main" }, send: () => {} } };
 const me = { senderFrame: main.webContents.mainFrame, sender: { send: () => {} } };
 const call = (ch: string, ...a: unknown[]): Promise<unknown> => handlers.get(ch)!(me, ...a);
@@ -73,6 +79,7 @@ beforeEach(async () => {
   events.length = 0;
   starts.length = 0;
   startMode = "hang";
+  downloadInFlight = false;
   useImpl = async () => ({ version: "4.44", source: "bundled", fullLauncher: true });
   // Leave nothing running from a previous test.
   if (handlers.has("emu:stop")) await call("emu:stop");
@@ -97,6 +104,21 @@ describe("sdk IPC sender guard", () => {
     const h = handlers.get("sdk:list");
     expect(h).toBeTypeOf("function");
     await expect(h!(stranger)).rejects.toThrow(/rejected sender/);
+  });
+});
+
+describe("sdk:install during a download", () => {
+  it("is refused with a visible reason before the picker opens or anything is torn down", async () => {
+    await setup();
+    downloadInFlight = true;
+    await expect(call("sdk:install", "file")).rejects.toThrow(
+      "Install from file is available once the download finishes.",
+    );
+    expect(events).not.toContain("dialog");
+    expect(events).not.toContain("driver.stop");
+    downloadInFlight = false;
+    await expect(call("sdk:install", "file")).resolves.toBeNull();
+    expect(events).toContain("dialog");
   });
 });
 

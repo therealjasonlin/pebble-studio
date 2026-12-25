@@ -1067,6 +1067,9 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   ipcMain.handle("sdk:install", async (e, mode?: "file" | "folder") => {
     assertMainSender(e);
+    // One import into the SDK store at a time: a running download imports too.
+    // Refuse with the reason the renderer also shows, before the picker opens.
+    if (isDownloadInFlight()) throw new Error("Install from file is available once the download finishes.");
     // Windows' openFile dialog can't select a directory, so a folder SDK needs a
     // separate openDirectory picker. installCustomSdk handles either path shape;
     // the renderer chooses via `mode` (default "file", the archive picker).
