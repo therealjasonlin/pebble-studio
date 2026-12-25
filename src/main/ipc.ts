@@ -49,6 +49,10 @@ import { makeInstallQueue } from "./installQueue.js";
 import { installLibrary, addToApps, assertNotPluginOnly } from "./libraryInstall.js";
 import { PluginLibrary } from "./pluginLibrary.js";
 import { PluginController, kickPluginReassert } from "./backend/pluginController.js";
+import { MicController } from "./backend/micController.js";
+import { PhonePrefs } from "./phonePrefs.js";
+import { permissionArgs } from "./backend/pebbleCli.js";
+import { boardHasMic, type MicPermission, type MicPermissionRow, type MicSource } from "../shared/phone.js";
 
 let driver: BackendDriver | null = null;
 
@@ -366,9 +370,20 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
    * probe / graceful `pebble kill` first — under load those steps could eat the
    * whole deadline and the force-kill would never dispatch, orphaning the stack).
    */
+  const phonePrefs = new PhonePrefs(path.join(app.getPath("userData"), "phone-prefs.json"));
+  const mic = new MicController({
+    spawn: (args, onLine, onExit) => {
+      const d = requireDriver();
+      if (!d.spawnPebble) throw new Error("The microphone needs the native Windows backend.");
+      return d.spawnPebble(args, onLine, onExit);
+    },
+    board: () => (emuLive ? currentPlatform : null),
+    emit: (s) => { getMainWindow()?.webContents.send("mic:status", s); },
+  });
   const teardownEmulator = async (opts?: { quit?: boolean }): Promise<void> => {
     if (opts?.quit) quitting = true;
     teardownGen++;
+    mic.stop(); // before the driver stops: never leave an emu-mic child feeding a dead emulator
     emuLive = false;
     stopFixturesPolling();
     stopAppLog();
@@ -718,6 +733,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // (the controller caps its own retries and never throws). No-op on non-native
     // backends and when no language is selected. runPostLive runs exactly once per
     // launch (cold boot + warm-standby claim), so this reassert does too.
+    // Re-apply per-app mic permissions (they live in the emulator's pypkjs state). Fire-and-forget.
+    if (boardHasMic(id) && !token.cancelled) {
+      for (const [uuid, p] of phonePrefs.nonDefault()) {
+        void driver?.runPebble?.(permissionArgs(uuid, p)).catch(() => { /* non-fatal */ });
+      }
+    }
     kickLangReassert(getLang, id, (m) => console.error(m));
     // Same for plugins: they live in the emulator's pypkjs cache, so reinstall the library after every boot.
     if (!token.cancelled) kickPluginReassert(() => plugins, (m) => console.error(m), () => token.cancelled);
@@ -736,6 +757,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     assertMainSender(e);
     if (quitting) throw new Error("Pebble Studio is shutting down.");
     getPlatform(id); // reject an unknown/injected platform id before it reaches a bash -lc line
+    if (currentPlatform !== id) mic.stop(); // a different board: the old emu-mic child is moot
     currentPlatform = id; // remembered for clay:phonesimPort's state-file lookup
 
     // Warm-standby fast path: if a pre-boot for THIS board is in flight or ready,
@@ -911,6 +933,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
         stop: async () => {
           // Mirror emu:stop: quiesce the keepalive/time/bridge timers so they
           // don't poll the dead emulator during the reboot window.
+          mic.stop();
           backlight.stop();
           time.stop();
           bridgeMonitor.stop();
@@ -966,6 +989,41 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       return m;
     },
   });
+  ipcMain.handle("mic:start", async (e, src: MicSource) => { assertMainSender(e); return mic.start(src); });
+  ipcMain.handle("mic:stop", async (e) => { assertMainSender(e); return mic.stop(); });
+  ipcMain.handle("mic:status", async (e) => { assertMainSender(e); return mic.status(); });
+  ipcMain.handle("mic:pickWav", async (e): Promise<string | null> => {
+    assertMainSender(e);
+    const result = await dialog.showOpenDialog({
+      title: "Choose a WAV file",
+      properties: ["openFile"],
+      filters: [{ name: "WAV audio", extensions: ["wav"] }],
+    });
+    return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+  });
+  ipcMain.handle("mic:permissions", async (e): Promise<MicPermissionRow[]> => {
+    assertMainSender(e);
+    const rows: MicPermissionRow[] = [];
+    const seen = new Set<string>();
+    for (const p of library.list()) {
+      try {
+        const info = await pbwCache.get(p);
+        if (!info.usesMicrophone || !info.uuid || seen.has(info.uuid)) continue;
+        seen.add(info.uuid);
+        rows.push({ uuid: info.uuid, name: info.name, permission: phonePrefs.micPermission(info.uuid) });
+      } catch { /* unreadable pbw: skip */ }
+    }
+    return rows;
+  });
+  ipcMain.handle("mic:setPermission", async (e, uuid: unknown, p: unknown) => {
+    assertMainSender(e);
+    if (typeof uuid !== "string" || !uuid || (p !== "grant" && p !== "deny" && p !== "default")) throw new Error("invalid mic:setPermission arguments");
+    const perm: MicPermission = p;
+    phonePrefs.setMicPermission(uuid, perm);
+    if (emuLive && boardHasMic(currentPlatform) && driver?.runPebble) {
+      try { await driver.runPebble(permissionArgs(uuid, perm)); } catch (err) { console.error(`[mic] emu-permission failed: ${String(err)}`); }
+    }
+  });
   ipcMain.handle("plugins:list", async (e) => {
     assertMainSender(e);
     return plugins.list();
@@ -996,6 +1054,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           // backlight across this restart (backlight.stop() clears it).
           console.warn("[install] bridge stopped responding - restarting emulator");
           emuLive = false;
+          mic.stop();
           backlight.stop();
           time.stop();
           bridgeMonitor.stop();

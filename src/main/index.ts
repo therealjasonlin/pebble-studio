@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, Menu, dialog, session } from "electron";
+import { allowPermission, allowPermissionCheck } from "./permissionPolicy.js";
 import { writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -228,13 +229,17 @@ function setupApplicationMenu(): void {
 // second instance has already called app.quit() above.
 if (gotSingleInstanceLock) {
   app.whenReady().then(() => {
-    // Deny every renderer permission request by default (camera, mic, geolocation,
-    // notifications, …). The app needs none of them, and the Clay config window
-    // hosts untrusted third-party pages that must not reach getUserMedia et al.
-    session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) =>
-      callback(false),
+    // Deny every renderer permission by default. The one exception (ruling 13) is
+    // audio-only "media" for the MAIN window, for the mic level meter; the Clay
+    // window hosts untrusted third-party pages and every other webContents stays denied.
+    const isMain = (wc: Electron.WebContents | null): boolean =>
+      !!wc && !!mainWindow && !mainWindow.isDestroyed() && wc === mainWindow.webContents;
+    session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) =>
+      callback(allowPermission(permission, details as { mediaTypes?: readonly string[] }, isMain(wc))),
     );
-    session.defaultSession.setPermissionCheckHandler(() => false);
+    session.defaultSession.setPermissionCheckHandler((wc, permission) =>
+      allowPermissionCheck(permission, isMain(wc)),
+    );
 
     const { shutdown } = registerIpc(() => mainWindow);
     // before-quit fires for the X button, app.quit(), and Task Manager "End

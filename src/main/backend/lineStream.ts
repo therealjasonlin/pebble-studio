@@ -31,6 +31,7 @@ export function spawnLineStream(
   args: string[],
   env: Record<string, string> | undefined,
   onLine: (line: string) => void,
+  onExit?: (code: number | null) => void,
 ): LineStreamHandle {
   const child = spawn(cmd, args, { windowsHide: true, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
   let buf = "";
@@ -42,6 +43,9 @@ export function spawnLineStream(
   };
   child.stdout?.on("data", feed);
   child.stderr?.on("data", feed);
-  child.on("error", () => { /* binary missing / spawn failed → no logs */ });
+  let exited = false;
+  const done = (code: number | null): void => { if (!exited) { exited = true; onExit?.(code); } };
+  child.on("error", () => { /* binary missing / spawn failed → no logs */ done(null); });
+  child.on("close", (code) => done(code));
   return { kill: () => { try { child.kill(); } catch { /* already gone */ } } };
 }

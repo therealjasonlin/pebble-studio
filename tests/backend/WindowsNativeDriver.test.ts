@@ -547,3 +547,19 @@ describe("WindowsNativeDriver", () => {
     expect(stop).toHaveBeenCalledOnce();
   });
 });
+
+describe("spawnPebble", () => {
+  it("targets the running board with --emulator <board> --vnc and passes onExit", async () => {
+    const calls: { cmd: string; args: string[]; exit?: unknown }[] = [];
+    const logSpawn = vi.fn((cmd: string, args: string[], _env: unknown, _l: unknown, exit?: unknown) => { calls.push({ cmd, args, exit }); return { kill: () => {} }; });
+    const pebble = (args: string[]) => ({ cmd: "py.exe", args: ["-m", "pebble", ...args] });
+    const ep = { host: "127.0.0.1", port: 1, wsPath: "/" };
+    const d = new WindowsNativeDriver({ run: vi.fn(async () => ({ code: 0, stdout: "", stderr: "" })), pebble, logSpawn, boot: async () => ep, stop: async () => {} });
+    expect(() => d.spawnPebble(["emu-mic", "--live"], () => {}, () => {})).toThrow();
+    await d.start("emery");
+    const onExit = () => {};
+    d.spawnPebble(["emu-mic", "--live"], () => {}, onExit);
+    expect(calls[0].args).toEqual(["-m", "pebble", "emu-mic", "--live", "--emulator", "emery", "--vnc"]);
+    expect(calls[0].exit).toBe(onExit);
+  });
+});

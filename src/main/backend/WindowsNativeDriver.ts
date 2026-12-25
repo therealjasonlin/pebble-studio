@@ -248,6 +248,16 @@ export class WindowsNativeDriver implements BackendDriver {
     return this.inner.runPebble(args);
   }
 
+  spawnPebble(args: string[], onLine: (l: string) => void, onExit: (code: number | null) => void): { kill(): void } {
+    const board = this.running;
+    if (!board) throw new Error("The emulator is not running.");
+    // --vnc is REQUIRED (see streamLogs): without it pebble-tool kills the VNC qemu.
+    const full = [...args, "--emulator", board, "--vnc"];
+    const spawnFn = this.deps.logSpawn ?? spawnLineStream;
+    const c = this.deps.pebble ? this.deps.pebble(full) : { cmd: "pebble", args: full, env: undefined };
+    return spawnFn(c.cmd, c.args, c.env, onLine, onExit);
+  }
+
   async button(id: ButtonId, action: ButtonAction): Promise<void> {
     // Fast path: write one line to the persistent helper (~0ms) instead of
     // spawning a fresh `pebble emu-button` per press. The helper sends the same
