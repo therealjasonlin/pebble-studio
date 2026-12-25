@@ -1617,6 +1617,8 @@ body.lib-dragging .ui-tooltip { display: none; }
 .ui-hold.is-armed { color: var(--text); }
 .ui-hold.is-done { background: var(--on); border-color: transparent; color: var(--on-ink); }
 .ui-hold.is-error { background: color-mix(in srgb, var(--danger) 16%, transparent); border-color: var(--danger); color: var(--danger-text); }
+/* Locked (e.g. while an SDK downloads); not while its own action runs (aria-busy). */
+.ui-hold:disabled:not([aria-busy="true"]) { opacity: .45; cursor: default; }
 
 /* progress button */
 .ui-prog { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 6px; }

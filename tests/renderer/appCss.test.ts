@@ -113,3 +113,12 @@ describe("app.css final-review fixes", () => {
     expect(css).toContain(".emu-status-row:has(> .emu-status:empty):not(:has(> .emu-time-badge:not([hidden]))) { display: none; }");
   });
 });
+
+describe("app.css hold button", () => {
+  it("dims a disabled hold button like every other disabled button (it read as clickable during a download)", () => {
+    const rule = css.match(/(^|\n)\.ui-hold:disabled[^{]*\{([^}]*)\}/);
+    expect(rule).not.toBeNull();
+    expect(rule![2]).toMatch(/opacity: \.45;/);
+    expect(rule![2]).toMatch(/cursor: default;/);
+  });
+});
