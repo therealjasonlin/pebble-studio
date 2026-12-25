@@ -7,6 +7,7 @@ import { holdButton } from "../ui/holdButton.js";
 import { iconButton } from "../ui/iconButton.js";
 import { icon } from "../ui/icons.js";
 import { showToast } from "../ui/toast.js";
+import { ipcMessage } from "./libraryModel.js";
 import { createPhoneDataView, type PhoneDataApi, type PhoneDataView } from "./PhoneDataView.js";
 
 /** The slice of the preload bridge this panel uses. */
@@ -154,7 +155,11 @@ export function createPluginsPanel(
     if (r.configurable) {
       actions.append(iconButton({
         icon: "gear", label: `Settings for ${r.name}`,
-        onClick: () => { void api.pluginsOpenSettings(r.uuid); },
+        onClick: () => {
+          api.pluginsOpenSettings(r.uuid).catch((err: unknown) => {
+            showToast({ message: ipcMessage(err) || "Couldn't open the settings page." });
+          });
+        },
       }));
     }
     const log = el("button", "ui-btn ui-btn--quiet plug-log", "Open log");

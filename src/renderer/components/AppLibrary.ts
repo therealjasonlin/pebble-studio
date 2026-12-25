@@ -16,6 +16,7 @@ import {
   basename,
   displayName,
   firstLine,
+  ipcMessage,
   groupEntries,
   groupOf,
   libraryIndexForGroupMove,
@@ -725,7 +726,15 @@ export class AppLibrary {
         settings: (path) => {
           // A plugin-backed app owns a config page of its own; open that instead of the Clay flow.
           const page = this.entries.find((x) => x.path === path)?.info;
-          if (page?.configPage) void window.studio.clayOpenConfigPage(page.uuid);
+          if (page?.configPage) {
+            this.errorMsg.classList.remove("lib-error--info");
+            this.errorMsg.textContent = "";
+            window.studio.clayOpenConfigPage(page.uuid).catch((err: unknown) => {
+              console.error("[lib] plugin settings failed", path, err);
+              this.errorMsg.classList.remove("lib-error--info");
+              this.errorMsg.textContent = ipcMessage(err) || "Couldn't open the settings page.";
+            });
+          }
           else void this.handleClayConfig(path);
         },
         reinstall: (path, btn) => void this.handleReinstall(path, btn),

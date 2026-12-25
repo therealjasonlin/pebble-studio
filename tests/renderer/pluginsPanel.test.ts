@@ -73,6 +73,16 @@ describe("plugins tab", () => {
     expect(openLog).toHaveBeenCalledWith("u1", "Transit Times");
   });
 
+  it("a rejected settings open is shown as a toast, minus Electron's remote-method prefix", async () => {
+    const { panel } = mount();
+    await panel.refresh();
+    studio.pluginsOpenSettings.mockRejectedValueOnce(
+      new Error("Error invoking remote method 'plugins:openSettings': Error: Start the emulator to open settings."));
+    panel.el.querySelector<HTMLElement>('[aria-label="Settings for Transit Times"]')!.click();
+    await settle();
+    expect(document.querySelector(".toast__msg")!.textContent).toBe("Start the emulator to open settings.");
+  });
+
   it("app-bundled row has hint and no remove control", async () => {
     const { panel } = mount();
     await panel.refresh();

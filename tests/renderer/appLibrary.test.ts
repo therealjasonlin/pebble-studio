@@ -96,6 +96,18 @@ describe("AppLibrary rows", () => {
     expect(port).not.toHaveBeenCalled();
   });
 
+  it("Settings gear shows a rejected config-page open, minus Electron's remote-method prefix", async () => {
+    const P: LibraryEntry = { path: A, info: { ...INFO, configPage: "https://x.test/cfg" } };
+    studio.libList.mockResolvedValue([P]);
+    (studio as unknown as Record<string, unknown>).clayOpenConfigPage = vi.fn().mockRejectedValue(
+      new Error("Error invoking remote method 'clay:openConfigPage': Error: Start the emulator to open settings."));
+    const lib = mount();
+    await lib.refresh();
+    btn(lib, "Settings for a").click();
+    await settle();
+    expect(lib.el.querySelector(".lib-error")!.textContent).toBe("Start the emulator to open settings.");
+  });
+
   it("hides Settings while the watch is not live", async () => {
     live = false;
     const lib = mount();

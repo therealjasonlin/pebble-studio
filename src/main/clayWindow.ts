@@ -323,7 +323,8 @@ export function openConfigPageWindow(
 ): Promise<void> {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const electron = require("electron") as typeof import("electron");
-  return new Promise<void>((resolve) => {
+  return new Promise<void>((resolve, reject) => {
+    let loadFailed = false;
     const win = new electron.BrowserWindow({
       width: 520,
       height: 640,
@@ -348,10 +349,11 @@ export function openConfigPageWindow(
     });
     win.on("closed", () => {
       openConfigWindows.delete(win);
-      resolve();
+      if (loadFailed) reject(new Error("Couldn't open the settings page."));
+      else resolve();
     });
     win.webContents.on("did-fail-load", (_e, errorCode, _d, _u, isMainFrame) => {
-      if (isMainFrame && errorCode !== -3 && !win.isDestroyed()) win.close();
+      if (isMainFrame && errorCode !== -3 && !win.isDestroyed()) { loadFailed = true; win.close(); }
     });
     win.webContents.on("did-finish-load", () => {
       void win.webContents
