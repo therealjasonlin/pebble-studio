@@ -1,0 +1,167 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createPhoneDataView } from "../../src/renderer/components/PhoneDataView.js";
+import { createPluginsPanel } from "../../src/renderer/components/PluginsPanel.js";
+import type { FixturesState, MusicStatus } from "../../src/shared/phone.js";
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const settle = async () => { for (let i = 0; i < 6; i++) await flush(); };
+
+const state = (o: Partial<FixturesState> = {}): FixturesState => ({
+  fixtures: {}, drafts: {}, rev: 1, watchChanged: [], ...o,
+});
+
+let fixturesCb: (s: FixturesState) => void = () => {};
+let musicCb: (s: MusicStatus) => void = () => {};
+let api: Record<string, ReturnType<typeof vi.fn>>;
+
+async function mount(st: FixturesState = state(), music: MusicStatus = { enabled: false, running: false, track: null }, sim = { enabled: false }) {
+  api = {
+    fixturesGet: vi.fn(async () => st),
+    fixturesSaveForm: vi.fn(async () => ({ ok: true, state: { ...st, rev: st.rev + 1 } })),
+    fixturesSaveAll: vi.fn(async () => ({ ok: true, state: { ...st, rev: st.rev + 1 } })),
+    onFixturesChanged: vi.fn((cb) => { fixturesCb = cb; return () => {}; }),
+    musicSetEnabled: vi.fn(async (on: boolean) => ({ ...music, enabled: on })),
+    musicStatus: vi.fn(async () => music),
+    onMusicStatus: vi.fn((cb) => { musicCb = cb; return () => {}; }),
+    simGet: vi.fn(async () => sim),
+  };
+  const view = createPhoneDataView(api as never);
+  document.body.replaceChildren(view.el);
+  await settle();
+  return view;
+}
+const form = (id: string) => document.querySelector<HTMLElement>(`[data-form="${id}"]`)!;
+const field = (id: string, name: string) => form(id).querySelector<HTMLInputElement>(`[data-field="${name}"]`)!;
+const type = (el: HTMLInputElement, v: string) => { el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); };
+const btn = (root: HTMLElement, text: string) =>
+  Array.from(root.querySelectorAll<HTMLElement>("button")).find((b) => b.textContent?.trim() === text)!;
+
+beforeEach(() => { document.body.innerHTML = ""; });
+afterEach(() => { document.body.innerHTML = ""; });
+
+describe("PhoneDataView", () => {
+  it("bad JSON shows error and keeps text", async () => {
+    await mount();
+    api.fixturesSaveAll.mockResolvedValueOnce({ ok: false, error: "Unexpected token" });
+    const ta = document.querySelector<HTMLTextAreaElement>(".pd-json textarea")!;
+    ta.value = "{ nope";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    btn(document.querySelector<HTMLElement>(".pd-json")!, "Save").click();
+    await settle();
+    expect(api.fixturesSaveAll).toHaveBeenCalledWith("{ nope", 1, undefined);
+    expect(document.querySelector(".pd-json .pd-error")!.textContent).toBe("Unexpected token");
+    expect(ta.value).toBe("{ nope");
+  });
+
+  it("watch change while dirty shows banner", async () => {
+    await mount();
+    type(field("music", "title"), "My song");
+    fixturesCb(state({ rev: 2, watchChanged: ["music/track"] }));
+    await settle();
+    expect(form("music").querySelector(".pd-banner")!.textContent).toContain("Changed on the watch");
+    expect(field("music", "title").value).toBe("My song");
+  });
+
+  it("clean form refreshes on change", async () => {
+    await mount();
+    expect(field("phone", "battery").value).toBe("87");
+    fixturesCb(state({ rev: 2, drafts: { phone: { battery: 42, wifi: true, cell: "LTE", mobileData: false } }, watchChanged: ["phone/phone_state"] }));
+    await settle();
+    expect(field("phone", "battery").value).toBe("42");
+    expect(form("phone").querySelector(".pd-banner")).toBeNull();
+  });
+
+  it("reset sends saveForm(form, null)", async () => {
+    await mount(state({ rev: 5 }));
+    btn(form("phone"), "Reset to defaults").click();
+    await settle();
+    expect(api.fixturesSaveForm).toHaveBeenCalledWith("phone", null, 5, undefined);
+  });
+
+  it("save sends the draft and a conflict offers Save anyway", async () => {
+    await mount(state({ rev: 3 }));
+    type(field("phone", "battery"), "55");
+    api.fixturesSaveForm.mockResolvedValueOnce({ ok: false, conflict: ["phone/phone_state"] });
+    btn(form("phone"), "Save").click();
+    await settle();
+    expect(api.fixturesSaveForm).toHaveBeenCalledWith("phone", { battery: 55, wifi: true, cell: "5G", mobileData: false }, 3, undefined);
+    expect(form("phone").querySelector(".pd-banner")!.textContent).toContain("Changed on the watch");
+    btn(form("phone"), "Save anyway").click();
+    await settle();
+    expect(api.fixturesSaveForm).toHaveBeenLastCalledWith("phone", expect.objectContaining({ battery: 55 }), 3, true);
+  });
+
+  it("pc music switch disables music fields and shows live track", async () => {
+    await mount(state(), { enabled: true, running: true, track: { title: "Live", artist: "Band", album: "LP", playing: true } });
+    expect(field("music", "title").disabled).toBe(true);
+    expect(field("music", "title").value).toBe("Live");
+    expect(form("music").textContent).toContain("Shows what's playing on this PC on the emulated watch.");
+    musicCb({ enabled: true, running: true, track: null });
+    await settle();
+    expect(form("music").textContent).toContain("Nothing playing");
+  });
+
+  it("music switch calls musicSetEnabled", async () => {
+    await mount();
+    form("music").querySelector<HTMLElement>(".ui-switch__btn")!.click();
+    await settle();
+    expect(api.musicSetEnabled).toHaveBeenCalledWith(true);
+    expect(field("music", "title").disabled).toBe(true);
+  });
+
+  it("fixture load error shows inline", async () => {
+    await mount(state({ error: "fixtures.json line 3: bad" }));
+    expect(document.querySelector(".pd-load-error")!.textContent).toBe("fixtures.json line 3: bad");
+  });
+
+  it("uses emulator defaults from fixtures when no draft", async () => {
+    await mount(state({ fixtures: { "phone/phone_state": [{ instanceId: "phone", properties: {
+      battery_level: { numericValue: { value: 12 } }, cell: { shortText: { text: "3G" } },
+      wifi: { boolean: { value: false } }, mobile_data: { boolean: { value: true } } } }] } }));
+    expect(field("phone", "battery").value).toBe("12");
+    expect(field("phone", "cell").value).toBe("3G");
+  });
+
+  it("weather follows the sim when it is on", async () => {
+    const view = await mount(state(), undefined, { enabled: true });
+    expect(form("weather").textContent).toContain("Follows Simulated location and weather in Emulator");
+    expect(form("weather").querySelector("input")).toBeNull();
+    view.dispose();
+  });
+
+  it("calendar rows add and delete, and save as drafts", async () => {
+    await mount();
+    btn(form("calendar"), "Add event").click();
+    type(form("calendar").querySelector<HTMLInputElement>('[data-field="name"]')!, "Standup");
+    btn(form("calendar"), "Save").click();
+    await settle();
+    const call = api.fixturesSaveForm.mock.calls.at(-1)!;
+    expect(call[0]).toBe("calendar");
+    expect(call[1][0]).toMatchObject({ name: "Standup", allDay: false });
+    btn(form("calendar"), "Add event").click();
+    expect(form("calendar").querySelectorAll('[data-field="name"]').length).toBe(1);
+    form("calendar").querySelector<HTMLElement>('[aria-label="Delete event"]')!.click();
+    expect(form("calendar").querySelector('[data-field="name"]')).toBeNull();
+  });
+
+  it("untrusted text goes through textContent", async () => {
+    await mount(state({ drafts: { notifications: [{ app: "<img src=x onerror=1>", title: "t", body: "b", color: "#000000" }] } }));
+    expect(form("notifications").querySelector("img")).toBeNull();
+    expect(form("notifications").querySelector<HTMLInputElement>('[data-field="app"]')!.value).toBe("<img src=x onerror=1>");
+  });
+
+  it("is mounted lazily by the plugins panel", async () => {
+    const studio = { pluginsList: vi.fn(async () => ({ rows: [], running: true })), pluginsInstall: vi.fn(), pluginsRemove: vi.fn(),
+      pluginsOpenSettings: vi.fn(), pickPbw: vi.fn(), pathForFile: vi.fn(),
+      fixturesGet: vi.fn(async () => state()), onFixturesChanged: vi.fn(() => () => {}), musicStatus: vi.fn(async () => ({ enabled: false, running: false, track: null })),
+      onMusicStatus: vi.fn(() => () => {}), simGet: vi.fn(async () => ({ enabled: false })) };
+    const panel = createPluginsPanel(studio as never, { openLog: vi.fn() });
+    document.body.replaceChildren(panel.el);
+    expect(studio.fixturesGet).not.toHaveBeenCalled();
+    panel.showPhoneData();
+    await settle();
+    expect(studio.fixturesGet).toHaveBeenCalled();
+    expect(panel.phoneDataEl.querySelector('[data-form="phone"]')).not.toBeNull();
+  });
+});

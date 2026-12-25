@@ -26,6 +26,11 @@ function mount(list: PluginListResult = { rows: ROWS, running: true }) {
     pluginsOpenSettings: vi.fn(async () => undefined),
     pickPbw: vi.fn(async () => [] as string[]),
     pathForFile: vi.fn((f: File) => `C:\\x\\${f.name}`),
+    fixturesGet: vi.fn(async () => ({ fixtures: {}, drafts: {}, rev: 1, watchChanged: [] })),
+    onFixturesChanged: vi.fn(() => () => {}),
+    musicStatus: vi.fn(async () => ({ enabled: false, running: false, track: null })),
+    onMusicStatus: vi.fn(() => () => {}),
+    simGet: vi.fn(async () => ({ enabled: false })),
   };
   (window as unknown as { studio: unknown }).studio = studio;
   const openLog = vi.fn();

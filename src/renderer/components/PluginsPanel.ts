@@ -7,9 +7,10 @@ import { holdButton } from "../ui/holdButton.js";
 import { iconButton } from "../ui/iconButton.js";
 import { icon } from "../ui/icons.js";
 import { showToast } from "../ui/toast.js";
+import { createPhoneDataView, type PhoneDataApi, type PhoneDataView } from "./PhoneDataView.js";
 
 /** The slice of the preload bridge this panel uses. */
-export interface PluginsApi {
+export interface PluginsApi extends PhoneDataApi {
   pluginsList(): Promise<PluginListResult>;
   pluginsInstall(path: string): Promise<PluginInstallResult>;
   pluginsRemove(uuid: string): Promise<void>;
@@ -20,10 +21,11 @@ export interface PluginsApi {
 
 export interface PluginsPanel {
   el: HTMLElement;
-  /** Where the Phone data view mounts. */
+  /** Where the Phone data view mounts (created on first show). */
   phoneDataEl: HTMLElement;
   refresh(): Promise<void>;
   showPhoneData(): void;
+  dispose(): void;
 }
 
 const GROUPS: { kind: PluginRow["kind"]; title: string }[] = [
@@ -43,7 +45,7 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
 
 export function createPluginsPanel(
   api: PluginsApi,
-  opts: { openLog: (uuid: string, name: string) => void },
+  opts: { openLog: (uuid: string, name: string) => void; showEmulatorTab?: () => void },
 ): PluginsPanel {
   const root = el("div", "plug-panel");
 
@@ -57,7 +59,15 @@ export function createPluginsPanel(
     installed.hidden = v !== "installed";
     phoneDataEl.hidden = v !== "phone";
     seg.set(v === "installed" ? "installed" : "phone");
+    if (v === "phone") {
+      if (phoneView) void phoneView.refresh();
+      else {
+        phoneView = createPhoneDataView(api, { showEmulatorTab: opts.showEmulatorTab });
+        phoneDataEl.append(phoneView.el);
+      }
+    }
   };
+  let phoneView: PhoneDataView | null = null;
   const seg = segmented<"installed" | "phone">({
     label: "Plugins view",
     options: [{ value: "installed", label: "Installed" }, { value: "phone", label: "Phone data" }],
@@ -195,5 +205,7 @@ export function createPluginsPanel(
     }
   }
 
-  return { el: root, phoneDataEl, refresh, showPhoneData: () => setView("phone") };
+  // Dispose the phone view (and its listeners) when the panel is torn down.
+  const tearDown = (): void => { phoneView?.dispose(); phoneView = null; };
+  return { el: root, phoneDataEl, refresh, showPhoneData: () => setView("phone"), dispose: tearDown };
 }

@@ -311,6 +311,7 @@ const pluginsPanel = createPluginsPanel(window.studio, {
     navRail.select("emulator");
     view.setLogFilter([name, uuid]);
   },
+  showEmulatorTab: () => navRail.select("emulator"),
 });
 
 const panes: Record<string, HTMLElement> = {
