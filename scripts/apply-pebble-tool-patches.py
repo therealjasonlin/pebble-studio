@@ -5,6 +5,7 @@ Usage:  python apply-pebble-tool-patches.py <site-packages-dir>
         python apply-pebble-tool-patches.py --self-test-missing-anchor <dir>
         python apply-pebble-tool-patches.py --self-test-present-anchor <dir>
         python apply-pebble-tool-patches.py --patch-pebble-manager <pebble_manager.py>
+        python apply-pebble-tool-patches.py --patch-builtin <plugins/builtin.py>
 (The --self-test-* modes run patch_file on <dir>/a.py; tests/scripts/patchScript.test.ts.)
 
 Idempotent: re-running is a no-op. Fails loudly ("anchor not found: <patch>",
@@ -44,6 +45,14 @@ Covers (validated Phase 1b, 2026-06-13/14):
                      pypkjs 3.1 then waits libpebble2's 15 s and dies, and its
                      websocket starts only after this call, so emu-control's ~5.5 s
                      connect window expires => "The watch stopped responding".
+  19   plugins/builtin.py - watch-side changes reach the host. FixtureStore gains
+                     _write_back(key): after the fake Music / Watch Settings actions
+                     change a reading it is merged into the fixtures file (atomic,
+                     mtime re-recorded so there is no self-reload) and one line
+                     {"t","by":"watch","keys":[...]} is appended to <fixtures>.events.
+                     When <fixtures>.pcmusic exists the three Music actions skip the
+                     fake store and append {"by":"watch","action","args"} instead,
+                     so Pebble Studio can drive the PC's real media session.
 (Patches 9-11 remove the Windows Defender firewall prompts for qemu-pebble.exe and
  python.exe, and the trio of console windows, by keeping every emulator listener on
  loopback and every child windowless. readline is handled by installing pyreadline3.)
@@ -107,6 +116,97 @@ PEBBLE_MANAGER_PATCHES = [
 ]
 
 
+# Patch 19 (see the module docstring). Data, like patch 18, so the build and the
+# --patch-builtin test mode apply the exact same text. The phrase "Pebble Studio
+# patch 19" appears once (in _write_back); the other sentinels are code.
+BUILTIN_PATCHES = [
+    ("builtin.py import time",
+     "import os\nimport uuid as uuid_mod\n",
+     "import os\nimport time\nimport uuid as uuid_mod\n",
+     "import os\nimport time\n"),
+    ("builtin.py FixtureStore._write_back / _pc_passthrough",
+     "    def watch_file(self, interval=1):",
+     "    def _append_event(self, event):\n"
+     "        try:\n"
+     "            with open(self.path + '.events', 'a') as f:\n"
+     "                f.write(json.dumps(event) + '\\n')\n"
+     "        except (IOError, OSError) as e:\n"
+     "            self._log_output(\"Couldn't append to %s.events: %s\" % (self.path, e))\n"
+     "\n"
+     "    def _write_back(self, key):\n"
+     "        # Pebble Studio patch 19: a change made from the watch (Music / Watch Settings\n"
+     "        # actions) is merged into the fixtures file so the host sees it, and logged\n"
+     "        # to <fixtures>.events. _mtime is re-recorded so watch_file doesn't reload it.\n"
+     "        if self.path is None:\n"
+     "            return\n"
+     "        try:\n"
+     "            try:\n"
+     "                with open(self.path) as f:\n"
+     "                    data = json.load(f)\n"
+     "                if not isinstance(data, dict):\n"
+     "                    data = {}\n"
+     "            except (IOError, OSError, ValueError):\n"
+     "                data = {}\n"
+     "            data[key] = self._current[key]\n"
+     "            tmp = self.path + '.tmp'\n"
+     "            with open(tmp, 'w') as f:\n"
+     "                json.dump(data, f)\n"
+     "            os.replace(tmp, self.path)\n"
+     "            self._mtime = os.path.getmtime(self.path)\n"
+     "        except (IOError, OSError, ValueError) as e:\n"
+     "            self._log_output(\"Couldn't write %s back to %s: %s\" % (key, self.path, e))\n"
+     "            return\n"
+     "        self._append_event({'t': time.time(), 'by': 'watch', 'keys': [key]})\n"
+     "\n"
+     "    def _pc_passthrough(self, action, args):\n"
+     "        \"\"\"True (after logging the action) when the PC's real media session is in charge.\"\"\"\n"
+     "        if self.path is None or not os.path.exists(self.path + '.pcmusic'):\n"
+     "            return False\n"
+     "        self._append_event({'t': time.time(), 'by': 'watch', 'action': action, 'args': args})\n"
+     "        return True\n"
+     "\n"
+     "    def watch_file(self, interval=1):",
+     "def _write_back(self, key):"),
+    ("builtin.py MusicPlugin.do_set_playing",
+     "        on = args.get('on') is True\n        tracks = self.store.instances('music/track')\n",
+     "        on = args.get('on') is True\n"
+     "        if self.store._pc_passthrough('set_playing', {'on': on}):\n"
+     "            return _ok('Playing.' if on else 'Paused.', ['music/track'])\n"
+     "        tracks = self.store.instances('music/track')\n",
+     "_pc_passthrough('set_playing'"),
+    ("builtin.py MusicPlugin.do_set_playing (write back)",
+     "            self.store.set('music/track', tracks)\n        return _ok('Playing.' if on else 'Paused.', ['music/track'])",
+     "            self.store.set('music/track', tracks)\n"
+     "            self.store._write_back('music/track')\n"
+     "        return _ok('Playing.' if on else 'Paused.', ['music/track'])",
+     "self.store._write_back('music/track')\n        return _ok('Playing.'"),
+    ("builtin.py MusicPlugin.do_next_track",
+     "        self._track += 1\n"
+     "        self.store.set('music/track', [music_track(self._track, self._playing())])\n",
+     "        if self.store._pc_passthrough('next_track', {}):\n"
+     "            return _ok('Skipped.', ['music/track'])\n"
+     "        self._track += 1\n"
+     "        self.store.set('music/track', [music_track(self._track, self._playing())])\n"
+     "        self.store._write_back('music/track')\n",
+     "_pc_passthrough('next_track'"),
+    ("builtin.py MusicPlugin.do_previous_track",
+     "        self._track -= 1\n"
+     "        self.store.set('music/track', [music_track(self._track, self._playing())])\n",
+     "        if self.store._pc_passthrough('previous_track', {}):\n"
+     "            return _ok('Back a track.', ['music/track'])\n"
+     "        self._track -= 1\n"
+     "        self.store.set('music/track', [music_track(self._track, self._playing())])\n"
+     "        self.store._write_back('music/track')\n",
+     "_pc_passthrough('previous_track'"),
+    ("builtin.py WatchSettingsPlugin._write (do_set_on / do_set_value)",
+     "        self.store.set(key, instances)\n        name = instance['properties']['name']['shortText']['text']\n",
+     "        self.store.set(key, instances)\n"
+     "        self.store._write_back(key)\n"
+     "        name = instance['properties']['name']['shortText']['text']\n",
+     "self.store._write_back(key)\n        name = instance"),
+]
+
+
 def self_test(mode, d):
     """--self-test-* modes: drive patch_file on <d>/a.py (contains `x = 1`)."""
     path = os.path.join(d, "a.py")
@@ -127,8 +227,12 @@ def main(sp):
     browser  = os.path.join(sp, "pebble_tool", "util", "browser.py")
 
     pmanager = os.path.join(sp, "pypkjs", "runner", "pebble_manager.py")
+    builtin  = os.path.join(sp, "pypkjs", "plugins", "builtin.py")
     print(f"pebble_manager.py:")
     patch_file(pmanager, PEBBLE_MANAGER_PATCHES)
+
+    print(f"plugins/builtin.py:")
+    patch_file(builtin, BUILTIN_PATCHES)
 
     print(f"emulator.py:")
     patch_file(emulator, [
@@ -722,6 +826,9 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--patch-pebble-manager":
         patch_file(sys.argv[2], PEBBLE_MANAGER_PATCHES)
+        raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--patch-builtin":
+        patch_file(sys.argv[2], BUILTIN_PATCHES)
         raise SystemExit(0)
     if len(sys.argv) != 2:
         raise SystemExit("usage: apply-pebble-tool-patches.py <site-packages-dir>")
