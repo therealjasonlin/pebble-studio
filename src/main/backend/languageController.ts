@@ -24,6 +24,7 @@
  */
 
 import { win32 as winPath } from "node:path";
+import { createHash } from "node:crypto";
 import { readFile, writeFile, copyFile, mkdir, stat, rename } from "node:fs/promises";
 import type { RunResult } from "./BackendDriver.js";
 import { spawnRunner } from "./spawnRunner.js";
@@ -43,6 +44,15 @@ export const BOARD_TO_HW = {
 const CATALOG_BASE = "https://lp.rebble.io/v1/languages";
 /** Base used to resolve a catalog entry's `file` when it is not an absolute URL. */
 const REBBLE_ORIGIN = "https://lp.rebble.io/";
+
+/** Core Devices (pebbleos-translations) manifest — the language catalog for the
+ * boards Rebble doesn't cover. Packs and the manifest may only come from CORE_ALLOWED_HOSTS. */
+export const CORE_MANIFEST_URL = "https://github.com/coredevices/pebbleos-translations/releases/latest/download/manifest.json";
+export const CORE_BOARDS = ["emery", "gabbro", "flint"];
+export const CORE_ALLOWED_HOSTS = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
+export const CORE_CHECKSUM_ERROR = "The downloaded pack didn't match its checksum. Nothing was installed.";
+const CORE_NOT_ALLOWED = "Language packs can only be downloaded from the official catalog.";
+const CORE_MAX_REDIRECTS = 5;
 
 /** Cache time-to-live: serve a cache younger than this without hitting the network. */
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -144,10 +154,12 @@ export interface LangFs {
 export interface FetchResponse {
   ok: boolean;
   status: number;
+  /** Present on real responses; read for the `location` of a manual redirect. */
+  headers?: { get(name: string): string | null };
   text(): Promise<string>;
   arrayBuffer(): Promise<ArrayBuffer>;
 }
-export type FetchFn = (url: string, opts?: { signal?: AbortSignal }) => Promise<FetchResponse>;
+export type FetchFn = (url: string, opts?: { signal?: AbortSignal; redirect?: "manual" | "follow" }) => Promise<FetchResponse>;
 
 export interface LanguageControllerDeps {
   /** app.getPath("userData") — writable root for lang-packs + cache + selections. */
@@ -180,6 +192,10 @@ export interface LanguageController {
   setSelection(board: string, sel: Selection | null): Promise<void>;
   reassertOnLive(board: string): Promise<void>;
   queryActive(board: string): Promise<{ language: string; languageVersion: number } | null>;
+  /** The Core Devices manifest (24 h cache; stale cache when offline; throws when neither). */
+  coreManifest(): Promise<CatalogEntry[]>;
+  /** Core packs Studio installed, with the manifest version each came from. */
+  installedCorePacks(): Promise<Record<string, { locale: string; version: number }[]>>;
 }
 
 // ---------------------------------------------------------------------------
@@ -217,6 +233,60 @@ export function reduceCatalog(raw: unknown): CatalogEntry[] {
     });
   }
   return [...byLocale.values()];
+}
+
+/** Parse the Core Devices manifest into catalog entries. Accepts a bare array or an
+ * object wrapping one (`languages`/`packs`/`entries`). Entries without a usable
+ * `url` or a 64-hex `sha256` are dropped; the newest version per locale wins. */
+export function parseCoreManifest(json: unknown): CatalogEntry[] {
+  const o = json as Record<string, unknown> | null;
+  const list = Array.isArray(json)
+    ? json
+    : [o?.languages, o?.packs, o?.entries].find((v) => Array.isArray(v)) as unknown[] | undefined;
+  if (!list) return [];
+  const byLocale = new Map<string, CatalogEntry>();
+  for (const r of list as Record<string, unknown>[]) {
+    if (!r || typeof r !== "object") continue;
+    const locale = typeof r.locale === "string" ? r.locale : "";
+    const url = typeof r.url === "string" ? r.url : "";
+    const sha256 = typeof r.sha256 === "string" ? r.sha256.toLowerCase() : "";
+    if (!locale || !url || !/^[0-9a-f]{64}$/.test(sha256)) continue;
+    const version = Number(r.version ?? 0) || 0;
+    const prev = byLocale.get(locale);
+    if (prev && prev.version >= version) continue;
+    const name = typeof r.name === "string" && r.name ? r.name : typeof r.englishName === "string" && r.englishName ? r.englishName : locale;
+    const entry: CatalogEntry = {
+      isoLocal: locale,
+      name,
+      localName: typeof r.nativeName === "string" && r.nativeName ? r.nativeName : name,
+      version,
+      file: url, // the renderer persists `file` as the selection url
+      url,
+      sha256,
+      source: "core",
+    };
+    const size = Number(r.size);
+    if (Number.isFinite(size) && size > 0) entry.size = size;
+    const translated = Number(r.translatedStrings), total = Number(r.totalStrings);
+    if (Number.isFinite(translated) && Number.isFinite(total) && total > 0) { entry.translated = translated; entry.total = total; }
+    byLocale.set(locale, entry);
+  }
+  return [...byLocale.values()];
+}
+
+/** "748 of 849 strings", or null when the entry carries no coverage figures. */
+export function coverageLabel(e: CatalogEntry): string | null {
+  if (typeof e.translated !== "number" || typeof e.total !== "number" || e.total <= 0) return null;
+  return `${e.translated} of ${e.total} strings`;
+}
+
+function isCoreUrl(u: string): boolean {
+  try {
+    const url = new URL(u);
+    return url.protocol === "https:" && !url.username && !url.password && CORE_ALLOWED_HOSTS.includes(url.hostname);
+  } catch {
+    return false;
+  }
 }
 
 /** True when `buf` looks like a real pbpack: ≥ 8 bytes and its first uint32-LE
@@ -303,7 +373,85 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     }
   }
 
+  /** GET `url`, following redirects by hand so every hop stays on CORE_ALLOWED_HOSTS. */
+  async function getCore(url: string): Promise<FetchResponse> {
+    let cur = url;
+    for (let hop = 0; hop <= CORE_MAX_REDIRECTS; hop++) {
+      if (!isCoreUrl(cur)) throw new Error(CORE_NOT_ALLOWED);
+      const res = await withTimeout((signal) => doFetch(cur, { signal, redirect: "manual" }), HTTP_TIMEOUT_MS);
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers?.get("location");
+        if (!loc) throw new Error(`Couldn't download the language pack (HTTP ${res.status}).`);
+        cur = new URL(loc, cur).toString();
+        continue;
+      }
+      return res;
+    }
+    throw new Error("Too many redirects.");
+  }
+
+  const coreManifestCache = winPath.join(catalogDir, "core-manifest.json");
+
+  async function coreManifest(): Promise<CatalogEntry[]> {
+    const cached = await readCache(coreManifestCache);
+    if (cached && now() - cached.fetchedAt < CACHE_TTL_MS) return cached.entries;
+    try {
+      const res = await getCore(CORE_MANIFEST_URL);
+      if (!res.ok) throw new Error(`manifest HTTP ${res.status}`);
+      const entries = parseCoreManifest(JSON.parse(await res.text()));
+      await fs.mkdirp(catalogDir).catch(() => {});
+      const tmp = `${coreManifestCache}.tmp`;
+      await fs.writeText(tmp, JSON.stringify({ fetchedAt: now(), entries }))
+        .then(() => fs.rename(tmp, coreManifestCache)).catch(() => {});
+      return entries;
+    } catch (e) {
+      if (cached) return cached.entries;
+      throw e;
+    }
+  }
+
+  // -- installed core packs (name → manifest version) ------------------------
+
+  const coreInstalledPath = winPath.join(langPacksDir, "core-installed.json");
+
+  async function installedCorePacks(): Promise<Record<string, { locale: string; version: number }[]>> {
+    const text = await fs.readText(coreInstalledPath).catch(() => null);
+    if (!text) return {};
+    try {
+      const o = JSON.parse(text) as Record<string, Record<string, number>>;
+      const out: Record<string, { locale: string; version: number }[]> = {};
+      for (const [board, m] of Object.entries(o ?? {})) {
+        if (!m || typeof m !== "object") continue;
+        out[board] = Object.entries(m).map(([locale, version]) => ({ locale, version: Number(version) || 0 }));
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  async function recordCoreInstalled(board: string, locale: string, version: number): Promise<void> {
+    const cur = await installedCorePacks();
+    const rows = (cur[board] ?? []).filter((r) => r.locale !== locale);
+    rows.push({ locale, version });
+    cur[board] = rows;
+    const flat: Record<string, Record<string, number>> = {};
+    for (const [b, rs] of Object.entries(cur)) flat[b] = Object.fromEntries(rs.map((r) => [r.locale, r.version]));
+    await fs.mkdirp(langPacksDir).catch(() => {});
+    const tmp = `${coreInstalledPath}.tmp`;
+    await fs.writeText(tmp, JSON.stringify(flat, null, 2));
+    await fs.rename(tmp, coreInstalledPath);
+  }
+
   async function fetchCatalog(board: string, fwVersion: string): Promise<CatalogResult> {
+    if (CORE_BOARDS.includes(board)) {
+      try {
+        return { entries: await coreManifest() };
+      } catch (e) {
+        log(`[lang] core manifest fetch failed (no cache): ${String(e)}`);
+        return { entries: [], catalogUnavailable: true };
+      }
+    }
     const hw = (BOARD_TO_HW as Record<string, string>)[board];
     if (!hw) return { entries: [] }; // sideload-only board → no network
 
@@ -367,6 +515,9 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     }
     const { entry } = pack;
     const boardDir = winPath.join(langPacksDir, board);
+    if (entry.source === "core" || isCoreUrl(entry.url ?? entry.file)) {
+      return resolveCorePack(board, boardDir, entry);
+    }
     const dst = winPath.join(boardDir, baseName(entry.file));
     const existing = await fs.stat(dst);
     if (existing && existing.size > 0) {
@@ -394,6 +545,39 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     await fs.mkdirp(boardDir).catch(() => {});
     // Temp-write + rename so a crash mid-write can't leave a torn file that the
     // size>0 check above would half-trust.
+    const tmp = `${dst}.download`;
+    await fs.writeFile(tmp, bytes);
+    await fs.rename(tmp, dst);
+    return dst;
+  }
+
+  /** Download (once) and verify a Core Devices pack. Everything is checked BEFORE a
+   * byte is written: size (when given), sha256, then the pbpack header. A pack
+   * without a sha256 (a re-assert of a persisted selection) is only accepted from
+   * Studio's own previously verified download. */
+  async function resolveCorePack(board: string, boardDir: string, entry: CatalogEntry): Promise<string> {
+    const url = entry.url ?? entry.file;
+    if (!isCoreUrl(url)) throw new Error(CORE_NOT_ALLOWED);
+    const tag = createHash("sha256").update(url).digest("hex").slice(0, 12);
+    const dst = winPath.join(boardDir, `core-${tag}-${baseName(url).replace(/[^\w.-]/g, "_")}`);
+    const existing = await fs.stat(dst);
+    if (existing && existing.size > 0) {
+      const cached = await fs.readFile(dst).catch(() => null);
+      if (cached && validatePbpackHeader(cached) &&
+          (!entry.sha256 || createHash("sha256").update(cached).digest("hex") === entry.sha256.toLowerCase())) {
+        return dst;
+      }
+    }
+    if (!entry.sha256) throw new Error("That language pack isn't downloaded — pick it again from the catalog.");
+    const res = await getCore(url);
+    if (!res.ok) throw new Error(`Couldn't download the language pack (HTTP ${res.status}).`);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (typeof entry.size === "number" && bytes.length !== entry.size) throw new Error(CORE_CHECKSUM_ERROR);
+    if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256.toLowerCase()) throw new Error(CORE_CHECKSUM_ERROR);
+    if (!validatePbpackHeader(bytes)) {
+      throw new Error("The downloaded language pack was corrupt or invalid — please try again.");
+    }
+    await fs.mkdirp(boardDir).catch(() => {});
     const tmp = `${dst}.download`;
     await fs.writeFile(tmp, bytes);
     await fs.rename(tmp, dst);
@@ -442,7 +626,12 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
         lastErr = new Error("The emulator isn't running yet."); // connection-class → retry
       } else {
         const res = await attemptInstall(port, pblPath);
-        if (res.ok) return { language: res.language };
+        if (res.ok) {
+          if (pack.source === "catalog" && pack.entry.source === "core" && pack.entry.version > 0) {
+            await recordCoreInstalled(board, pack.entry.isoLocal, pack.entry.version).catch(() => {});
+          }
+          return { language: res.language };
+        }
         lastErr = res.error;
         if (!res.retry) throw res.error; // NACK / other terminal fault
       }
@@ -539,6 +728,8 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     setSelection,
     reassertOnLive,
     queryActive,
+    coreManifest,
+    installedCorePacks,
   };
 }
 

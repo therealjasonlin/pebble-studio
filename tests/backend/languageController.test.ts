@@ -1,11 +1,15 @@
 import { describe, it, expect, vi } from "vitest";
 import { win32 as winPath } from "node:path";
+import { createHash } from "node:crypto";
 import {
   BOARD_TO_HW,
   reduceCatalog,
   validatePbpackHeader,
   makeLanguageController,
   NACK_HINT,
+  parseCoreManifest,
+  coverageLabel,
+  CORE_MANIFEST_URL,
   type LangFs,
   type FetchFn,
   type FetchResponse,
@@ -144,7 +148,7 @@ describe("fetchCatalog", () => {
   it("returns empty WITHOUT hitting the network for sideload-only boards (emery)", async () => {
     const fetchFn = vi.fn<FetchFn>();
     const { ctl } = make({ fetchFn });
-    const res = await ctl.fetchCatalog("emery", "4.4.2");
+    const res = await ctl.fetchCatalog("notaboard", "4.4.2");
     expect(res.entries).toEqual([]);
     expect(res.catalogUnavailable).toBeFalsy();
     expect(fetchFn).not.toHaveBeenCalled();
@@ -441,5 +445,96 @@ describe("BOARD_TO_HW", () => {
   it("maps the four catalog boards and omits sideload-only boards", () => {
     expect(BOARD_TO_HW).toEqual({ aplite: "ev2_4", basalt: "snowy_dvt", chalk: "spalding", diorite: "silk" });
     expect((BOARD_TO_HW as Record<string, string>).emery).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Core Devices packs
+// ---------------------------------------------------------------------------
+const GOOD_PACK = Buffer.from([0x13, 0, 0, 0, 1, 2, 3, 4, 5, 6]);
+const sha = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
+const rawCore = (over: Record<string, unknown> = {}) => ({
+  locale: "fr_FR", name: "French", nativeName: "Français", version: 7,
+  url: "https://github.com/coredevices/pebbleos-translations/releases/download/v1/fr_FR.pbl",
+  sha256: sha(GOOD_PACK), size: GOOD_PACK.length, translatedStrings: 748, totalStrings: 849, ...over,
+});
+const coreEntry = (over = {}) => parseCoreManifest([rawCore(over)])[0];
+const redirect = (to: string): FetchResponse => ({
+  ok: false, status: 302, headers: { get: (n) => (n.toLowerCase() === "location" ? to : null) },
+  text: async () => "", arrayBuffer: async () => new ArrayBuffer(0),
+});
+
+describe("parseCoreManifest / coverageLabel", () => {
+  it("maps fields and drops entries missing url or sha256", () => {
+    const out = parseCoreManifest([
+      rawCore(),
+      rawCore({ locale: "de_DE", nativeName: "Deutsch", name: "German", translatedStrings: 1, totalStrings: 2 }),
+      rawCore({ locale: "xx", url: undefined }),
+      rawCore({ locale: "yy", sha256: undefined }),
+    ]);
+    expect(out.map((e) => e.isoLocal)).toEqual(["fr_FR", "de_DE"]);
+    expect(out[0]).toMatchObject({ isoLocal: "fr_FR", localName: "Français", translated: 748, total: 849, source: "core", version: 7 });
+    expect(parseCoreManifest({ nope: 1 })).toEqual([]);
+    expect(coverageLabel(out[0])).toBe("748 of 849 strings");
+    expect(coverageLabel({ ...out[0], translated: undefined })).toBeNull();
+  });
+});
+
+describe("core catalog + install", () => {
+  it("fetchCatalog emery uses core manifest; basalt uses rebble", async () => {
+    const urls: string[] = [];
+    const fetchFn: FetchFn = async (url) => {
+      urls.push(url);
+      return url === CORE_MANIFEST_URL ? jsonResponse([rawCore()]) : jsonResponse([]);
+    };
+    const { ctl } = make({ fetchFn });
+    const em = await ctl.fetchCatalog("emery", "4.9");
+    expect(em.entries[0].source).toBe("core");
+    await ctl.fetchCatalog("basalt", "4.9");
+    expect(urls[0]).toBe(CORE_MANIFEST_URL);
+    expect(urls[1]).toMatch(/^https:\/\/lp\.rebble\.io\//);
+  });
+
+  it("core pack sha mismatch refuses and stores nothing", async () => {
+    const bad = Buffer.from(GOOD_PACK); bad[8] ^= 0xff;
+    const fetchFn: FetchFn = async () => bytesResponse(bad);
+    const spawn = vi.fn();
+    const { ctl, files } = make({ fetchFn, spawn });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry() }))
+      .rejects.toThrow("The downloaded pack didn't match its checksum. Nothing was installed.");
+    expect([...files.keys()].filter((k) => k.includes("lang-packs"))).toEqual([]);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("core pack size mismatch refuses", async () => {
+    const { ctl } = make({ fetchFn: async () => bytesResponse(GOOD_PACK) });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry({ size: 999 }) }))
+      .rejects.toThrow(/checksum/);
+  });
+
+  it("core pack redirect to a non-allowed host is refused", async () => {
+    const fetchFn: FetchFn = vi.fn(async (url) =>
+      url.startsWith("https://github.com/") ? redirect("https://evil.example.com/p.pbl") : bytesResponse(GOOD_PACK));
+    const { ctl } = make({ fetchFn });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry() })).rejects.toThrow(/official catalog/);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("core pack follows an allowed redirect, verifies, installs and records the version", async () => {
+    const fetchFn: FetchFn = async (url) =>
+      url.startsWith("https://github.com/") ? redirect("https://objects.githubusercontent.com/x/fr.pbl") : bytesResponse(GOOD_PACK);
+    const spawn = vi.fn(async () => ({ code: 0, stdout: '{"ok":true,"language":"fr_FR"}\n', stderr: "" }) as RunResult);
+    const { ctl, files } = make({ fetchFn, spawn });
+    expect(await ctl.installPack("emery", { source: "catalog", entry: coreEntry() })).toEqual({ language: "fr_FR" });
+    expect([...files.keys()].some((k) => /lang-packs\\emery\\core-/.test(k))).toBe(true);
+    expect(await ctl.installedCorePacks()).toEqual({ emery: [{ locale: "fr_FR", version: 7 }] });
+  });
+
+  it("core pack from a non-core host is refused without a fetch", async () => {
+    const fetchFn: FetchFn = vi.fn();
+    const { ctl } = make({ fetchFn });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry({ url: "https://evil.example.com/p.pbl" }) }))
+      .rejects.toThrow(/official catalog/);
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 });

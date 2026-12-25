@@ -30,6 +30,7 @@ import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherT
 import { mergeSdkRows, parseSdkIndex, classifyRemoteRow, BUNDLED_PEBBLE_TOOL_VERSION, type SdkListResult, type SdkRow } from "./backend/sdkCatalog.js";
 import { downloadSdk, cancelInFlightDownload, isDownloadInFlight, sweepDownloadTmp } from "./backend/sdkDownload.js";
 import { electronHttpGet } from "./backend/sdkHttp.js";
+import { UpdateCheck } from "./backend/updateCheck.js";
 import { pebbleDataDir, sdkBundleRoot } from "./backend/winRuntime.js";
 import { readSimEnv, writeSimEnv } from "./backend/simEnv.js";
 import { clearWeatherCacheArgv, refreshWeatherAfterSimChange } from "./backend/weatherCacheRefresh.js";
@@ -642,6 +643,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     return result.canceled ? [] : result.filePaths;
   });
 
+  let updateCheckScheduled = false;
+  const UPDATE_CHECK_DELAY_MS = 5000;
   ipcMain.handle("backend:init", async (_e, opts?: { prebootBoard?: PlatformId }) => {
     const { driver: d, kind } = await createDriver();
     driver = d;
@@ -730,6 +733,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       } catch (err) {
         console.error(`[warm] kick skipped: ${String(err)}`);
       }
+    }
+    // Once per launch, 5 s after init: quietly look for a newer SDK / language packs.
+    // Fire-and-forget; UpdateCheck.run never throws and shows nothing when offline.
+    if (!updateCheckScheduled) {
+      updateCheckScheduled = true;
+      setTimeout(() => { void updateCheck.run(); }, UPDATE_CHECK_DELAY_MS).unref();
     }
     return { kind };
   });
@@ -1361,6 +1370,18 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   const SDK_INDEX_URL = "https://sdk.repebble.com/v1/files/sdk-core?channel=";
   const sdkIndexUrl = (): string =>
     (!app.isPackaged && process.env.PEBBLE_STUDIO_SDK_INDEX_URL) || SDK_INDEX_URL;
+  const readSdkJson = async (url: string, max: number, signal: AbortSignal): Promise<unknown> => {
+    const res = await electronHttpGet(url, signal);
+    if (res.status !== 200) throw new Error(`${url} -> ${res.status}`);
+    const parts: Buffer[] = [];
+    let n = 0;
+    for await (const c of res.body) {
+      n += c.byteLength;
+      if (n > max) throw new Error("response too large");
+      parts.push(Buffer.from(c));
+    }
+    return JSON.parse(Buffer.concat(parts).toString("utf8"));
+  };
   const buildSdkList = async (): Promise<SdkListResult> => {
     const ctx = await defaultCtx();
     const info = await currentSdkInfo(ctx);
@@ -1371,18 +1392,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     const timer = setTimeout(() => ac.abort(), 6000); // one budget for index + details
     let remote: string[] | null = null;
     const classified = new Map<string, SdkRow>();
-    const readJson = async (url: string, max: number): Promise<unknown> => {
-      const res = await electronHttpGet(url, ac.signal);
-      if (res.status !== 200) throw new Error(`${url} -> ${res.status}`);
-      const parts: Buffer[] = [];
-      let n = 0;
-      for await (const c of res.body) {
-        n += c.byteLength;
-        if (n > max) throw new Error("response too large");
-        parts.push(Buffer.from(c));
-      }
-      return JSON.parse(Buffer.concat(parts).toString("utf8"));
-    };
+    const readJson = (url: string, max: number): Promise<unknown> => readSdkJson(url, max, ac.signal);
     try {
       remote = parseSdkIndex(await readJson(sdkIndexUrl(), 1024 * 1024));
     } catch (err) {
@@ -1409,6 +1419,21 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     assertMainSender(e);
     return buildSdkList();
   });
+  // ── Update flags (newer SDK / newer Core language packs) ─────────────────
+  const updateCheck = new UpdateCheck({
+    sdkRemoteVersions: async () => {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 6000);
+      try { return parseSdkIndex(await readSdkJson(sdkIndexUrl(), 1024 * 1024, ac.signal)); } finally { clearTimeout(timer); }
+    },
+    sdkLocalVersions: async () => (await listLocalSdks(await defaultCtx())).map((l) => l.version),
+    coreManifest: async () => { const c = await getLang(); if (!c) throw new Error("no language controller"); return c.coreManifest(); },
+    installedPacks: async () => { const c = await getLang(); return c ? c.installedCorePacks() : {}; },
+    seenFile: path.join(app.getPath("userData"), "updates-seen.json"),
+    emit: (f) => { getMainWindow()?.webContents.send("updates:changed", f); },
+  });
+  ipcMain.handle("updates:get", (e) => { assertMainSender(e); return updateCheck.flags(); });
+  ipcMain.handle("updates:seen", (e) => { assertMainSender(e); updateCheck.seen(); });
   ipcMain.handle("sdk:download", async (e, version: string) => {
     assertMainSender(e);
     if (isDownloadInFlight()) throw new Error("Already downloading an SDK.");
