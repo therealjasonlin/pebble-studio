@@ -489,3 +489,16 @@ export class PluginFixturesStore {
     } catch { /* best-effort */ }
   }
 }
+
+/** backend:init, before any driver start or warm-standby preboot: make the fixtures file carry the
+ *  sim's weather so pypkjs never serves Palo Alto/London for a simulated location. Sim off: write nothing
+ *  (only the first-write rule applies later). Never throws. */
+export async function seedFixturesFromSim(
+  store: Pick<PluginFixturesStore, "applySim" | "noteSim">,
+  readSim: () => Promise<SimEnvConfig>,
+): Promise<void> {
+  try {
+    const sim = await readSim();
+    if (sim.enabled) store.applySim(sim); else store.noteSim(sim);
+  } catch { /* best-effort */ }
+}

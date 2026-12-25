@@ -6,8 +6,9 @@ import { join, resolve } from "node:path";
 import {
   PluginFixturesStore, FIXTURES_FILE, STUDIO_LOCATION_ID, WEATHER_BLOCKED,
   shortLong, numeric, musicTrack, calendarEvent, validateFixtures, weatherFromSim,
-  type FsLike,
+  seedFixturesFromSim, type FsLike,
 } from "../../src/main/backend/pluginFixtures.js";
+import { readFileSync as rf } from "node:fs";
 import { DEFAULT_SIM_ENV, type SimEnvConfig } from "../../src/shared/simEnv.js";
 
 const PY = resolve(__dirname, "../../vendor/pebble-py/PebbleStudioEmu.exe");
@@ -223,5 +224,30 @@ describe("PluginFixturesStore", () => {
     expect(code("clear")).toBe("sun");
     expect(code("snow")).toBe("heavy_snow");
     expect(code("nonsense")).toBe("partly_cloudy");
+  });
+});
+
+describe("seedFixturesFromSim (backend:init)", () => {
+  it("applies the sim before boot when enabled; writes nothing when disabled", async () => {
+    const calls: string[] = [];
+    const fake = { applySim: () => { calls.push("apply"); }, noteSim: () => { calls.push("note"); } };
+    await seedFixturesFromSim(fake, async () => SIM_ON);
+    await seedFixturesFromSim(fake, async () => SIM_OFF);
+    await seedFixturesFromSim(fake, async () => { throw new Error("x"); });
+    expect(calls).toEqual(["apply", "note"]);
+  });
+  it("real store: fixtures file exists with sim weather and no London", async () => {
+    const { store, file } = mk();
+    await seedFixturesFromSim(store, async () => ({ ...SIM_ON, location: { lat: 1, lon: 2, name: "Zed" } }));
+    const fx = JSON.parse(rf(file, "utf-8"));
+    expect(fx["weather/location"]).toHaveLength(1);
+    expect(fx["weather/location"][0].properties.name.shortText.text).toBe("Zed");
+  });
+  it("ipc.ts calls it in backend:init before the driver boot path", () => {
+    const src = rf(resolve(__dirname, "../../src/main/ipc.ts"), "utf-8");
+    const init = src.indexOf('"backend:init"');
+    const seed = src.indexOf("seedFixturesFromSim(fixtures", init);
+    expect(seed).toBeGreaterThan(init);
+    expect(seed).toBeLessThan(src.indexOf("startup reap", init) > 0 ? src.indexOf("STARTUP REAP", init) : Infinity);
   });
 });

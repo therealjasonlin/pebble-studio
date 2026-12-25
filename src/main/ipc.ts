@@ -12,7 +12,7 @@ import { EMU_INFO_PATH } from "./backend/hostPaths.js";
 import { clayThemeIsDark, openClayWindow, parsePhonesimPort } from "./clayWindow.js";
 import { createBacklightController, parseMonitorPort, preserveAlways } from "./backend/backlight.js";
 import { makeTimeController, isNonSystemTime, detectHostTimezone, tzOffsetMinutes, type TimeConfig } from "./backend/timeController.js";
-import { PluginFixturesStore } from "./backend/pluginFixtures.js";
+import { PluginFixturesStore, seedFixturesFromSim } from "./backend/pluginFixtures.js";
 import { FORM_KEYS, type FormDrafts, type FormId, type FixturesSaveResult, type FixturesState } from "../shared/phone.js";
 import { installWithBridgeRetry } from "./backend/installRetry.js";
 import { makeBatteryController } from "./backend/batteryController.js";
@@ -591,6 +591,9 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     driver = d;
     driverKind = kind;
     console.log(`[backend] initialized kind=${kind}`);
+    // Before any driver start / warm-standby preboot: the fixtures file must carry the sim's weather
+    // before pypkjs first spawns (no "weather in two places that disagree").
+    await seedFixturesFromSim(fixtures, () => readSimEnv(app.getPath("userData")));
     // STARTUP REAP (windows-native): clear orphaned emulator processes left by a
     // prior session — a crash, Task Manager "End process" (TerminateProcess can't
     // run before-quit), or a teardown that failed (e.g. the historic `taskkill /T`
