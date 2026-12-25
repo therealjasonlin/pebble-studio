@@ -10,6 +10,9 @@ export function normalizeUuid(u: unknown): string | null {
   return UUID_RE.test(l) ? l : null;
 }
 
+/** One emu-permission may not stall the shared permission queue forever. */
+export const PERMISSION_TIMEOUT_MS = 20_000;
+
 /**
  * Run `pebble emu-permission` for one app. The `--emulator <board>` pair is REQUIRED:
  * without it the driver's withVnc() doesn't add --vnc and pebble-tool kills the live VNC qemu.
@@ -22,12 +25,17 @@ export async function applyMicPermission(
   p: MicPermission,
 ): Promise<string | null> {
   if (!runPebble || !boardHasMic(board)) return "The emulator isn't running on a board with a microphone.";
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const r = await runPebble([...permissionArgs(uuid, p), "--emulator", board as string]);
+    const timedOut = new Promise<"timeout">((res) => { timer = setTimeout(() => res("timeout"), PERMISSION_TIMEOUT_MS); });
+    const r = await Promise.race([runPebble([...permissionArgs(uuid, p), "--emulator", board as string]), timedOut]);
+    if (r === "timeout") return `emu-permission timed out after ${PERMISSION_TIMEOUT_MS / 1000} s.`;
     if (r.code !== 0) return `emu-permission failed (code ${r.code}): ${(r.stderr || r.stdout).trim().split("\n").pop() ?? ""}`;
     return null;
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
