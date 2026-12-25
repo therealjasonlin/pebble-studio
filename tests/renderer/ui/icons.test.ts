@@ -27,8 +27,8 @@ describe("icons", () => {
     expect(icon("gear", { size: 20 }).getAttribute("width")).toBe("20");
     expect(icon("gear", { size: 20 }).getAttribute("height")).toBe("20");
   });
-  it("has no min/max and has 22 names", () => {
-    expect(ICON_NAMES).toHaveLength(22);
+  it("has no min/max and has 23 names", () => {
+    expect(ICON_NAMES).toHaveLength(23);
     expect(ICON_NAMES).not.toContain("min" as never);
     expect(ICON_NAMES).not.toContain("max" as never);
   });

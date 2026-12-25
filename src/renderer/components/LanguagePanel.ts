@@ -67,6 +67,13 @@ export function catalogOptionLabel(entry: CatalogEntry): string {
   return local && eng && local !== eng ? `${local} — ${eng}` : local;
 }
 
+/** "748 of 849 strings", or null unless both numbers are present (Core packs). */
+export function coverageLabel(entry: CatalogEntry): string | null {
+  const { translated, total } = entry;
+  if (typeof translated !== "number" || typeof total !== "number") return null;
+  return `${translated} of ${total} strings`;
+}
+
 /** The note to show INSTEAD of the dropdown, or null when there are packs to
  * pick. `catalogUnavailable` (network failed, no cache) and a surfaced `error`
  * (unsupported backend / bad board — shown verbatim) each get their own copy;
@@ -111,6 +118,10 @@ export class LanguagePanel {
   private readonly installBtn: HTMLButtonElement;
   private readonly sideloadBtn: HTMLButtonElement;
   private readonly resetBtn: HTMLButtonElement;
+  private readonly updateBtn: HTMLButtonElement;
+  private readonly coverageLine: HTMLParagraphElement;
+  /** board -> locales with a newer pack available (from UpdateFlags). */
+  private packUpdates: Record<string, string[]> = {};
   private readonly activeLine: HTMLParagraphElement;
   private readonly statusLine: HTMLParagraphElement;
   private readonly errorLine: HTMLParagraphElement;
@@ -169,9 +180,20 @@ export class LanguagePanel {
     this.resetBtn.textContent = "Reset to English";
     this.resetBtn.addEventListener("click", () => this.onReset());
 
+    this.updateBtn = document.createElement("button");
+    this.updateBtn.type = "button";
+    this.updateBtn.className = "ui-btn lang-update";
+    this.updateBtn.textContent = "Update";
+    this.updateBtn.hidden = true;
+    this.updateBtn.addEventListener("click", () => this.onInstall());
+
+    this.coverageLine = document.createElement("p");
+    this.coverageLine.className = "settings-row-desc type-caption lang-coverage";
+    this.coverageLine.hidden = true;
+
     const actions = document.createElement("div");
     actions.className = "settings-row-actions";
-    actions.append(this.installBtn, this.sideloadBtn, this.resetBtn);
+    actions.append(this.installBtn, this.updateBtn, this.sideloadBtn, this.resetBtn);
 
     this.activeLine = document.createElement("p");
     this.activeLine.className = "settings-row-desc type-caption lang-active";
@@ -180,7 +202,7 @@ export class LanguagePanel {
     this.errorLine = document.createElement("p");
     this.errorLine.className = "settings-row-desc type-caption lang-error";
 
-    this.el.append(heading, this.catalogHost, actions, this.activeLine, this.statusLine, this.errorLine);
+    this.el.append(heading, this.catalogHost, this.coverageLine, actions, this.activeLine, this.statusLine, this.errorLine);
 
     // Board switches → full reload; Live (apps-changed) → refresh the active line
     // (the backend re-asserts the selection on boot; we just re-read it). Both
@@ -215,7 +237,23 @@ export class LanguagePanel {
     return this.injectedApi ?? window.studio.lang;
   }
 
+  /** Feed the update check's per-board list of locales with a newer pack. */
+  setPackUpdates(updates: Record<string, string[]>): void {
+    this.packUpdates = updates ?? {};
+    this.syncEntryInfo();
+  }
+
+  /** Coverage line + Update button for the entry the dropdown points at. */
+  private syncEntryInfo(): void {
+    const entry = this.selectedEntry();
+    const cov = entry ? coverageLabel(entry) : null;
+    this.coverageLine.textContent = cov ?? "";
+    this.coverageLine.hidden = cov === null;
+    this.updateBtn.hidden = !(entry && (this.packUpdates[this.entriesBoard] ?? []).includes(entry.isoLocal));
+  }
+
   private setBusy(busy: boolean): void {
+    this.updateBtn.disabled = busy;
     this.installBtn.disabled = busy;
     this.sideloadBtn.disabled = busy;
     this.resetBtn.disabled = busy;
@@ -272,6 +310,7 @@ export class LanguagePanel {
   private renderCatalog(result: LangCatalogResult): void {
     this.catalogHost.replaceChildren();
     this.select = null;
+    this.syncEntryInfo();
     const note = catalogNote(result);
     if (note !== null) {
       const noteEl = document.createElement("p");
@@ -297,7 +336,9 @@ export class LanguagePanel {
     control.append(label, select);
     this.catalogHost.append(control);
     this.select = select;
+    select.addEventListener("change", () => this.syncEntryInfo());
     this.installBtn.hidden = false;
+    this.syncEntryInfo();
   }
 
   /** Preselect the dropdown to the persisted catalog selection (if it's still in
@@ -315,6 +356,7 @@ export class LanguagePanel {
     if (sel?.source === "catalog" && sel.isoLocal && this.entries.some((e) => e.isoLocal === sel!.isoLocal)) {
       this.select.value = sel.isoLocal;
     }
+    this.syncEntryInfo();
   }
 
   /** Re-query and render the active-language line for `board`. Defaults to the

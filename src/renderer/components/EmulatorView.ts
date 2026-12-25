@@ -386,6 +386,8 @@ export class EmulatorView {
    * no longer costs an extra bridge client. */
   private emuLogsEnabled = localStorage.getItem(EMU_LOGS_KEY) !== "false";
   private emuLogsExpanded = false;
+  /** Lower-cased terms; a line shows when it contains any. Null = show everything. */
+  private emuLogFilter: string[] | null = null;
   private readonly emuLogLines: string[] = [];
   private appLogDispose: (() => void) | null = null;
   /** Throttle for the collapsed-panel line-count summary (coalesces bursts). */
@@ -479,6 +481,7 @@ export class EmulatorView {
           <pre class="emu-diag-log" id="emu-logs-log"></pre>
           <div class="emu-diag-actions">
             <button class="ui-btn ui-btn--quiet emu-diag-btn" id="emu-logs-copy" type="button">Copy log</button>
+            <button class="ui-btn ui-btn--quiet emu-diag-btn" id="emu-logs-clear-filter" type="button" hidden>Clear filter</button>
           </div>
         </div>
       </div>
@@ -563,6 +566,8 @@ export class EmulatorView {
     const logsCopy = this.el.querySelector<HTMLButtonElement>("#emu-logs-copy")!;
     logsToggle.addEventListener("click", () => this.setEmuLogsExpanded(!this.emuLogsExpanded));
     logsCopy.addEventListener("click", () => void this.copyEmuLog());
+    this.el.querySelector<HTMLButtonElement>("#emu-logs-clear-filter")!
+      .addEventListener("click", () => this.setLogFilter(null));
     window.addEventListener(EMU_LOGS_EVENT, this.onEmuLogsChanged);
     // Always subscribe to live lines (cheap); the panel visibility is separate.
     this.appLogDispose = window.studio.onAppLog((line) => {
@@ -1404,6 +1409,23 @@ export class EmulatorView {
     }, 250);
   }
 
+  /** Filter the emulator log to lines containing any of the given terms (case-insensitive),
+   * or clear it with null. A filter opens the panel so the result is visible. */
+  setLogFilter(text: string | string[] | null): void {
+    const terms = (text === null ? [] : Array.isArray(text) ? text : [text])
+      .map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0);
+    this.emuLogFilter = terms.length > 0 ? terms : null;
+    this.el.querySelector<HTMLElement>("#emu-logs-clear-filter")!.hidden = this.emuLogFilter === null;
+    if (this.emuLogFilter && this.emuLogsEnabled) this.setEmuLogsExpanded(true);
+    else if (this.emuLogsExpanded) this.renderEmuLog();
+    this.renderEmuLogSummary();
+  }
+
+  private visibleEmuLogLines(): string[] {
+    const f = this.emuLogFilter;
+    return f ? this.emuLogLines.filter((l) => { const x = l.toLowerCase(); return f.some((t) => x.includes(t)); }) : this.emuLogLines;
+  }
+
   private setEmuLogsExpanded(expanded: boolean): void {
     this.emuLogsExpanded = expanded;
     const body = this.el.querySelector<HTMLElement>("#emu-logs-body")!;
@@ -1417,18 +1439,18 @@ export class EmulatorView {
   private renderEmuLogSummary(): void {
     const n = this.emuLogLines.length;
     const summary = this.el.querySelector<HTMLElement>("#emu-logs-summary")!;
-    summary.textContent = `Emulator logs, ${n} ${n === 1 ? "line" : "lines"}`;
+    summary.textContent = `Emulator logs, ${n} ${n === 1 ? "line" : "lines"}${this.emuLogFilter ? " (filtered)" : ""}`;
   }
 
   private renderEmuLog(): void {
     const pre = this.el.querySelector<HTMLElement>("#emu-logs-log")!;
-    pre.textContent = this.emuLogLines.join("\n") || "(no logs yet)";
+    pre.textContent = this.visibleEmuLogLines().join("\n") || (this.emuLogFilter ? "(no matching lines)" : "(no logs yet)");
     pre.scrollTop = pre.scrollHeight;
     this.renderEmuLogSummary();
   }
 
   private async copyEmuLog(): Promise<void> {
-    const ok = await this.writeClipboard(this.emuLogLines.join("\n"));
+    const ok = await this.writeClipboard(this.visibleEmuLogLines().join("\n"));
     const btn = this.el.querySelector<HTMLButtonElement>("#emu-logs-copy")!;
     const prev = btn.textContent;
     btn.textContent = ok ? "Copied!" : "Copy failed";

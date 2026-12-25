@@ -27,6 +27,7 @@ import {
 } from "../../shared/simEnv.js";
 import { LIVE_SUNLIGHT_KEY, LIVE_SUNLIGHT_EVENT } from "../liveSunlight.js";
 import { loadBacklightAlways, loadBacklightMethod, saveBacklightMethod, type KeepaliveMethod } from "../backlightPref.js";
+import { createMicSection, type MicSection } from "./MicSection.js";
 import { LanguagePanel } from "./LanguagePanel.js";
 import { openDialog } from "./ConfirmDialog.js";
 import { planFullLauncherApply } from "../fullLauncherPlan.js";
@@ -35,6 +36,8 @@ import { segmented, type Segmented } from "../ui/segmented.js";
 import { scrubNumber, type ScrubNumber } from "../ui/scrubNumber.js";
 import { button, type UiButton } from "../ui/button.js";
 import { createSdkList } from "./SdkList.js";
+import { makeDisclosure } from "../ui/disclosure.js";
+import type { UpdateFlags } from "../../shared/phone.js";
 import { statusDot } from "../ui/statusDot.js";
 import { icon } from "../ui/icons.js";
 
@@ -310,7 +313,7 @@ export class SettingsPane {
   private themeMode: ThemeChoice;
   private readonly watchSelect: HTMLSelectElement;
   private readonly captureDirValue: HTMLSpanElement;
-  private readonly sdkList: { el: HTMLElement; refresh(): Promise<void> };
+  private readonly sdkList: { el: HTMLElement; refresh(): Promise<void>; setNewSdk(version: string | null): void };
   private readonly sdkStatus: HTMLSpanElement;
   private sdkFull = false;
   private sdkSource: "custom" | "bundled" = "bundled";
@@ -1175,9 +1178,14 @@ export class SettingsPane {
       : undefined;
     const language = this.languagePanel?.el;
 
+    // Microphone (v3.4.0): only does anything on boards with a mic; follows board changes.
+    const mic: MicSection = createMicSection(window.studio, () => options.getBoard?.() ?? null);
+    const onMicBoard = (): void => mic.onBoardChange(options.getBoard?.() ?? null);
+    window.addEventListener("pebble-studio:board-changed", onMicBoard);
+
     // #18: mount each section on its tab (Emulator / Settings / Capture).
     const sections: Record<SettingsSectionId, HTMLElement | undefined> = {
-      appearance, watch, time, battery, sim, language,
+      appearance, watch, time, battery, sim, mic: mic.el, language,
       health, capture, sdk, keyboard, advanced,
     };
     const hosts: Record<SettingsTab, HTMLElement> = {
@@ -1188,7 +1196,10 @@ export class SettingsPane {
     for (const tab of Object.keys(SETTINGS_LAYOUT) as SettingsTab[]) {
       for (const id of SETTINGS_LAYOUT[tab]) {
         const section = sections[id];
-        if (section) hosts[tab].appendChild(section);
+        if (!section) continue;
+        // Every Settings and Emulator section collapses; Captures sits under the capture bar.
+        if (tab !== "capture") makeDisclosure(section, id);
+        hosts[tab].appendChild(section);
       }
     }
 
@@ -1217,6 +1228,12 @@ export class SettingsPane {
     void window.studio.setBackgroundThrottling(
       localStorage.getItem("pebble-studio:no-throttle") === "false",
     ).catch(() => {});
+  }
+
+  /** Update-check flags: the "New" SDK row and the Language panel's Update button. */
+  setUpdateFlags(flags: UpdateFlags): void {
+    this.sdkList.setNewSdk(flags.newSdk);
+    this.languagePanel?.setPackUpdates(flags.packUpdates);
   }
 
   /** Current state of the 24-hour toggle. */

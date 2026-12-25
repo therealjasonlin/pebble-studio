@@ -338,3 +338,15 @@ describe("SdkList errors and status", () => {
     await flush();
   });
 });
+
+describe("SdkList New tag", () => {
+  it("sdk row with newSdk version has New tag", async () => {
+    const list = await mount(makeApi());
+    expect(list.el.textContent).not.toContain("New");
+    list.setNewSdk("4.33.1");
+    expect(rowEl(list.el, "4.33.1").querySelector(".sdk-new-tag")?.textContent).toBe("New");
+    expect(rowEl(list.el, "4.44").querySelector(".sdk-new-tag")).toBeNull();
+    list.setNewSdk(null);
+    expect(list.el.querySelector(".sdk-new-tag")).toBeNull();
+  });
+});

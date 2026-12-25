@@ -2,7 +2,7 @@
 // Stroke/fill attributes live on the root <svg>; children override only where needed.
 
 export type IconName =
-  | "apps" | "capture" | "watch" | "settings" | "plugin" | "tap" | "shake"
+  | "apps" | "capture" | "watch" | "settings" | "plugin" | "plug" | "tap" | "shake"
   | "timeline" | "light" | "play" | "stop" | "gear" | "reinstall" | "trash"
   | "check" | "down" | "chev" | "add" | "grip" | "close" | "warn" | "info";
 
@@ -33,6 +33,11 @@ const SHAPES: Record<IconName, Shape[]> = {
     ["path", { d: "M4 7h9M17 7h3M4 17h3M11 17h9" }],
     ["circle", { cx: "15", cy: "7", r: "2" }],
     ["circle", { cx: "9", cy: "17", r: "2" }],
+  ],
+  plug: [
+    ["path", { d: "M9 3.5v4.5M15 3.5v4.5" }],
+    ["path", { d: "M6 8h12v3a6 6 0 0 1-12 0z" }],
+    ["path", { d: "M12 17v3.5" }],
   ],
   plugin: [
     ["path", { d: "M9 3.5v4M15 3.5v4" }],
