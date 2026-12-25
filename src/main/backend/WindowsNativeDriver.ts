@@ -49,6 +49,12 @@ export interface WindowsNativeDriverDeps {
    * own pb-activate-health.py next to helperPath. Absent → activation is a no-op
    * ("python helper not provisioned"). */
   healthHelper?: WinTimeHelper;
+  /** Resolved python + the deployed pb-sync-clock.py (winHelpers). When set,
+   * timeFormat follows `emu-time-format` with one SetUTC push of the (faked) clock:
+   * pebble-tool 5.5.1's post_connect no longer sends it on every command, which is
+   * what used to carry a live custom/system time change onto the running watch.
+   * Absent → timeFormat only sets the 12/24h style. */
+  clockSync?: WinTimeHelper;
   /** Persistent input channel. When set, button/accelTap go through the long-lived
    * helper (a stdin write, ~0ms) instead of a per-press `pebble emu-button` spawn.
    * Falls back to the inner CLI path when the channel is unavailable (not booted,
@@ -261,7 +267,26 @@ export class WindowsNativeDriver implements BackendDriver {
     await writeWinFakeTime(ts.ctlPath, targetUnix, rate);
   }
 
-  async timeFormat(hour24: boolean): Promise<void> { return this.inner.timeFormat(hour24); }
+  async timeFormat(hour24: boolean): Promise<void> {
+    try {
+      await this.inner.timeFormat(hour24);
+    } finally {
+      await this.syncClock();
+    }
+  }
+
+  /** Push SetUTC(fake-or-real now) so a live time change reaches the watch (see
+   * deps.clockSync). Best-effort and bounded; never throws. */
+  private async syncClock(): Promise<void> {
+    const h = this.deps.clockSync;
+    if (!h) return;
+    try {
+      const r = await (this.deps.run as TimedRunner)(h.pythonExe, [h.helperPath, winHostPaths().emuInfo], undefined, TZ_PUSH_TIMEOUT_MS);
+      if (r.code !== 0) console.warn(`[time] clock sync exit ${r.code}: ${(r.stderr || r.stdout).trim()}`);
+    } catch (e) {
+      console.warn(`[time] clock sync failed to spawn: ${String(e)}`);
+    }
+  }
   async bluetooth(connected: boolean): Promise<void> { return this.inner.bluetooth(connected); }
   async battery(percent: number, charging: boolean): Promise<void> {
     // Retry past the first-boot bridge-readiness race (see BATTERY_PUSH_* above):

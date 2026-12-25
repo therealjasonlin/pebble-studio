@@ -15,6 +15,40 @@ const ep = { host: "localhost", port: 6080, wsPath: "/" };
 const healthHelper = { pythonExe: "C:\\py\\python.exe", helperPath: join(tmpdir(), "pb-set-tz.py") };
 
 describe("WindowsNativeDriver", () => {
+  describe("timeFormat clock re-sync (pebble-tool 5.5.1 post_connect pushes SetUTC only when it spawned the emulator)", () => {
+    const clockSync = { pythonExe: "C:\\py\\python.exe", helperPath: "C:\\helpers\\pb-sync-clock.py" };
+    it("runs emu-time-format, then the clock-sync helper with the native state file", async () => {
+      const calls: { cmd: string; args: string[] }[] = [];
+      const run = vi.fn(async (cmd: string, args: string[]) => { calls.push({ cmd, args }); return { code: 0, stdout: "", stderr: "" }; });
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync });
+      d.setPlatform("emery");
+      await d.timeFormat(true);
+      expect(calls).toHaveLength(2);
+      expect(calls[0].args).toContain("emu-time-format");
+      expect(calls[1].cmd).toBe(clockSync.pythonExe);
+      expect(calls[1].args[0]).toBe(clockSync.helperPath);
+      expect(calls[1].args[1]).toMatch(/pb-emulator\.json$/);
+    });
+    it("still re-syncs the clock when emu-time-format fails, and never throws for the sync", async () => {
+      const run = vi.fn(async (cmd: string) => {
+        if (cmd === "pebble") throw new Error("bridge busy");
+        return { code: 1, stdout: "", stderr: "refused" };
+      });
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync });
+      d.setPlatform("emery");
+      await expect(d.timeFormat(false)).rejects.toThrow("bridge busy");
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(run.mock.calls[1][0]).toBe(clockSync.pythonExe);
+    });
+    it("without a clockSync helper, only emu-time-format runs", async () => {
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {} });
+      d.setPlatform("emery");
+      await d.timeFormat(true);
+      expect(run).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("runs discrete pebble commands via a plain runner (no bash wrapping)", async () => {
     const calls: { cmd: string; args: string[] }[] = [];
     const run = vi.fn(async (cmd: string, args: string[]) => { calls.push({ cmd, args }); return { code: 0, stdout: "", stderr: "" }; });
