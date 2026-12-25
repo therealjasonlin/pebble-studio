@@ -31,6 +31,8 @@ export interface BackendDriver {
    * Optional: only the windows-native driver implements it. */
   reap?(): Promise<void>;
   install(pbwPath: string): Promise<void>;
+  /** Run a raw `pebble <args>` against the live emulator (e.g. `plugins list`). Optional: native drivers only. */
+  runPebble?(args: string[]): Promise<RunResult>;
   button(id: ButtonId, action: ButtonAction): Promise<void>;
   accelTap(): Promise<void>;
   setTime(value: string, opts?: { utc?: boolean }): Promise<void>;

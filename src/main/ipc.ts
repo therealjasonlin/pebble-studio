@@ -45,7 +45,9 @@ import { ThumbStore } from "./thumbs.js";
 import { listEntries } from "./libraryEntries.js";
 import { assertPbwExists } from "./pbwExists.js";
 import { revealCapture } from "./capturePath.js";
-import { installLibrary } from "./libraryInstall.js";
+import { installLibrary, addToApps } from "./libraryInstall.js";
+import { PluginLibrary } from "./pluginLibrary.js";
+import { PluginController, kickPluginReassert } from "./backend/pluginController.js";
 
 let driver: BackendDriver | null = null;
 
@@ -190,6 +192,7 @@ export function nextIndexedName(existingNames: string[], base: string, ext: stri
 export function registerIpc(getMainWindow: () => BrowserWindow | null = () => null): { shutdown: () => Promise<void> } {
   const library = new LibraryStore(path.join(app.getPath("userData"), "library.json"));
   const pbwCache = new PbwInfoCache();
+  const pluginLibrary = new PluginLibrary(path.join(app.getPath("userData"), "plugins.json"));
   const thumbStore = new ThumbStore(path.join(app.getPath("userData"), "thumbs"));
   const libraryEntries = () => listEntries(library.list(), pbwCache, thumbStore, currentPlatform ?? undefined);
   // Default capture target is the user's Downloads; settings:setCaptureDir can
@@ -517,7 +520,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // Reject a moved/deleted .pbw up front, so a queued (not-live) add or ⟳ shows
     // "file not found" instead of promising an install that can't happen.
     await assertPbwExists(pbwPath);
-    library.add(pbwPath);
+    // Plugin-only pbws belong in the plugin library (plugins:install), never in Apps.
+    await addToApps(pbwPath, (p) => library.add(p), (p) => pbwCache.get(p));
     return library.list();
   });
   ipcMain.handle("lib:list", async () => libraryEntries());
@@ -711,6 +715,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // backends and when no language is selected. runPostLive runs exactly once per
     // launch (cold boot + warm-standby claim), so this reassert does too.
     kickLangReassert(getLang, id, (m) => console.error(m));
+    // Same for plugins: they live in the emulator's pypkjs cache, so reinstall the library after every boot.
+    kickPluginReassert(() => plugins, (m) => console.error(m));
     // Arm the health monitor only if this boot wasn't superseded by a force-close
     // mid-flight: emu:abort/emu:stop flip token.cancelled and call bridgeMonitor.stop(),
     // and a boot that resolves in that same window would otherwise re-start a monitor
@@ -934,6 +940,40 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       console.error(`[sim] weather refresh failed: ${e instanceof Error ? e.message : String(e)}`);
       return { rebooted: false };
     }
+  });
+  const plugins = new PluginController({
+    runPebble: (args) => {
+      const d = requireDriver();
+      if (!d.runPebble) throw new Error("Plugins need the native Windows backend.");
+      return d.runPebble(args);
+    },
+    install: (p) => withAppLogPaused(() => installWithBridgeRetry(() => requireDriver().install(p))),
+    library: pluginLibrary,
+    readInfo: (p) => pbwCache.get(p, currentPlatform ?? undefined),
+    isRunning: () => emuLive && currentPlatform !== null,
+    appNames: () => {
+      const m = new Map<string, string>();
+      for (const p of library.list()) {
+        const info = pbwCache.peek(p);
+        if (info?.uuid) m.set(info.uuid, info.name);
+      }
+      return m;
+    },
+  });
+  ipcMain.handle("plugins:list", async (e) => {
+    assertMainSender(e);
+    return plugins.list();
+  });
+  ipcMain.handle("plugins:install", async (e, pbwPath: unknown) => {
+    assertMainSender(e);
+    if (typeof pbwPath !== "string") throw new Error("invalid plugins:install arguments");
+    await assertPbwExists(pbwPath);
+    return plugins.install(pbwPath);
+  });
+  ipcMain.handle("plugins:remove", async (e, uuid: unknown) => {
+    assertMainSender(e);
+    if (typeof uuid !== "string" || !uuid) throw new Error("invalid plugins:remove arguments");
+    await plugins.remove(uuid);
   });
   ipcMain.handle("emu:install", async (e, pbwPath: string) => {
     assertMainSender(e);

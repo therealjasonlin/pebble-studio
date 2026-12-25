@@ -244,6 +244,10 @@ export class WindowsNativeDriver implements BackendDriver {
     return this.inner.install(winPath(pbwPath));
   }
 
+  async runPebble(args: string[]): Promise<RunResult> {
+    return this.inner.runPebble(args);
+  }
+
   async button(id: ButtonId, action: ButtonAction): Promise<void> {
     // Fast path: write one line to the persistent helper (~0ms) instead of
     // spawning a fresh `pebble emu-button` per press. The helper sends the same

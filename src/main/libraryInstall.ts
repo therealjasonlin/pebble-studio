@@ -29,3 +29,22 @@ export async function installLibrary(
   }
   return result;
 }
+
+/**
+ * Add a .pbw to the Apps library unless it is plugin-only (those belong in the
+ * plugin library). Returns whether it was added. An unreadable pbw is added as
+ * before: the existing install path reports the read error.
+ */
+export async function addToApps(
+  pbwPath: string,
+  add: (p: string) => void,
+  readInfo: (p: string) => Promise<{ pluginOnly?: boolean }>,
+): Promise<boolean> {
+  try {
+    if ((await readInfo(pbwPath)).pluginOnly) return false;
+  } catch {
+    /* fall through: add as before */
+  }
+  add(pbwPath);
+  return true;
+}

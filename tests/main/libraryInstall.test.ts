@@ -22,3 +22,15 @@ describe("installLibrary", () => {
     expect(result.failed).toEqual([{ path: "a.pbw", error: "bridge timeout" }]);
   });
 });
+
+describe("installLibrary plugin-only", () => {
+  it("plugin-only pbw is not added to Apps", async () => {
+    const { addToApps } = await import("../../src/main/libraryInstall.js");
+    const add = vi.fn();
+    const info = async (p: string) => ({ pluginOnly: p === "plug.pbw" }) as any;
+    expect(await addToApps("plug.pbw", add, info)).toBe(false);
+    expect(add).not.toHaveBeenCalled();
+    expect(await addToApps("face.pbw", add, info)).toBe(true);
+    expect(add).toHaveBeenCalledWith("face.pbw");
+  });
+});

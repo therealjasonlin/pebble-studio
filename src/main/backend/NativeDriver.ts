@@ -147,6 +147,11 @@ export class NativeDriver implements BackendDriver {
     await this.exec(cli.timelineQuickViewCmd(on));
   }
 
+  /** Raw `pebble <args>` (callers pass a pebbleCli builder's args); --vnc is injected like exec. Never throws on a nonzero exit. */
+  async runPebble(args: string[]): Promise<RunResult> {
+    return this.deps.run("pebble", withVnc(args));
+  }
+
   streamLogs(id: PlatformId, onLine: (line: string) => void): { kill(): void } | null {
     const spawnFn = this.deps.logSpawn ?? spawnLineStream;
     // --vnc is REQUIRED: a `--emulator` command without it makes pebble-tool

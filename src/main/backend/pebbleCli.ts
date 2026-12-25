@@ -20,6 +20,12 @@ export function installCmd(pbwPath: string): PebbleCommand {
   return { ...base("install", pbwPath), env: { PEBBLE_EMULATOR: activePlatform } };
 }
 
+/** `pebble plugins list` (pypkjs opcode 0x0d, LIST). */
+export function pluginsListCmd(): PebbleCommand { return base("plugins", "list"); }
+
+/** `pebble plugins remove <uuid>` (pypkjs opcode 0x0d, REMOVE). */
+export function pluginsRemoveCmd(uuid: string): PebbleCommand { return base("plugins", "remove", uuid); }
+
 /**
  * Maps ButtonAction to the CLI's action vocabulary.
  * Real CLI: pebble emu-button {click,push,release} [BUTTON ...]

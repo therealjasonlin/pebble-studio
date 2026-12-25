@@ -35,4 +35,8 @@ export interface PbwInfo {
   platforms: string[];
   configurable: boolean;
   icon?: string;
+  plugin?: { sources: string[]; actions: string[]; permissions: string[]; configurable: boolean };
+  pluginOnly?: boolean;
+  configPage?: string;
+  usesMicrophone?: boolean;
 }

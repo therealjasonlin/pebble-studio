@@ -233,3 +233,58 @@ describe("PbwInfoCache", () => {
     expect(read).toHaveBeenCalledTimes(3);
   });
 });
+
+describe("readPbwInfo plugin detection", () => {
+  const pluginInfo = (o: object = {}) =>
+    appinfo({
+      manifestVersion: 2,
+      watchapp: undefined,
+      plugin: { sources: [{ category: "weather", item: "location" }], actions: [{ name: "refresh" }] },
+      ...o,
+    });
+
+  it("detects a plugin-only pbw", async () => {
+    const f = await writePbw({ "appinfo.json": pluginInfo(), "plugin.js": strToU8("//") });
+    const info = await readPbwInfo(f);
+    expect(info.pluginOnly).toBe(true);
+    expect(info.plugin?.sources).toEqual(["weather/location"]);
+    expect(info.plugin?.actions).toEqual(["refresh"]);
+  });
+
+  it("a watchapp with a plugin block is not plugin-only", async () => {
+    const f = await writePbw({ "appinfo.json": pluginInfo(), "emery/pebble-app.bin": new Uint8Array([1]) });
+    const info = await readPbwInfo(f);
+    expect(info.pluginOnly).toBe(false);
+    expect(info.plugin).toBeTruthy();
+  });
+
+  it("manifestVersion 1 never counts as a plugin", async () => {
+    const f = await writePbw({ "appinfo.json": pluginInfo({ manifestVersion: 1 }) });
+    const info = await readPbwInfo(f);
+    expect(info.plugin).toBeUndefined();
+    expect(info.pluginOnly).toBeFalsy();
+  });
+
+  it("collects caller permissions and configPage", async () => {
+    const f = await writePbw({
+      "appinfo.json": pluginInfo({
+        configPage: "config.html",
+        plugin: { sources: [{ category: "a", item: "b", callerPermissions: ["Read", { name: "Read" }] }] },
+      }),
+    });
+    const info = await readPbwInfo(f);
+    expect(info.plugin?.permissions).toEqual(["Read"]);
+    expect(info.configPage).toBe("config.html");
+    expect(info.plugin?.configurable).toBe(true);
+  });
+
+  it("usesMicrophone needs manifestVersion 2", async () => {
+    const uses = [{ name: "WatchMicrophone" }];
+    const v2 = await readPbwInfo(await writePbw({ "appinfo.json": appinfo({ manifestVersion: 2, usesPermissions: uses }) }, "a.pbw"));
+    const v1 = await readPbwInfo(await writePbw({ "appinfo.json": appinfo({ manifestVersion: 1, usesPermissions: uses }) }, "b.pbw"));
+    const bare = await readPbwInfo(await writePbw({ "appinfo.json": appinfo({ manifestVersion: 2, usesPermissions: ["WatchMicrophone"] }) }, "c.pbw"));
+    expect(v2.usesMicrophone).toBe(true);
+    expect(v1.usesMicrophone).toBeFalsy();
+    expect(bare.usesMicrophone).toBe(true);
+  });
+});
