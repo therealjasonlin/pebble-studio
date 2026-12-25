@@ -859,6 +859,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   ipcMain.handle("fixtures:saveAll", async (e, json: string, baseRev: number, force?: boolean): Promise<FixturesSaveResult> => {
     assertMainSender(e);
     if (typeof json !== "string") return { ok: false, error: "Expected JSON text." };
+    await syncSim();
     const r = fixtures.saveAll(json, Number(baseRev) || 0, !!force);
     if (r.ok) broadcastFixtures();
     return r;

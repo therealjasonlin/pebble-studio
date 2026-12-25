@@ -253,6 +253,7 @@ export class PluginFixturesStore {
   private watchRev = new Map<string, number>();
   private watchChanged: string[] = [];
   private loadError: string | undefined;
+  private keyErrorInLoad = false; // a per-key "Plugin fixtures:" error was logged in the current load
   private sim: SimEnvConfig | null = null;
   private eventsOffset = 0;
 
@@ -339,9 +340,17 @@ export class PluginFixturesStore {
   noteLoadError(line: string): boolean {
     for (const pre of ERROR_PREFIXES) {
       const at = line.indexOf(pre);
-      if (at >= 0) { this.loadError = line.slice(at).trim(); return true; }
+      if (at >= 0) {
+        // pypkjs logs "Loaded plugin fixtures…" unconditionally after per-key errors in the same load.
+        if (pre === "Plugin fixtures:") this.keyErrorInLoad = true;
+        this.loadError = line.slice(at).trim();
+        return true;
+      }
     }
-    if (line.includes(LOADED_PREFIX) && this.loadError) { this.loadError = undefined; return true; }
+    if (line.includes(LOADED_PREFIX)) {
+      if (this.keyErrorInLoad) { this.keyErrorInLoad = false; return false; } // this load had errors: keep them
+      if (this.loadError) { this.loadError = undefined; return true; }
+    }
     return false;
   }
 
@@ -368,6 +377,7 @@ export class PluginFixturesStore {
   private commit(fx: Fixtures): void {
     this.saveFile(fx);
     this.loadError = undefined;
+    this.keyErrorInLoad = false;
   }
 
   saveForm<F extends FormId>(form: F, draft: FormDrafts[F] | null, baseRev: number, force?: boolean): FixturesSaveResult {
@@ -385,8 +395,10 @@ export class PluginFixturesStore {
     const first = fx === null;
     fx = fx ?? {};
     if (first && form !== "weather") {
-      if (this.sim?.enabled !== false) this.simWeather(fx);
-      else if (this.drafts.weather) this.applyWeatherDraft(fx, this.drafts.weather);
+      // London is always dropped once Studio first writes: sim weather when the sim is on, else the
+      // weather draft, else one Studio location built from the stored sim config.
+      if (this.sim?.enabled === false && this.drafts.weather) this.applyWeatherDraft(fx, this.drafts.weather);
+      else this.simWeather(fx);
     }
     const prevDrafts = this.drafts;
     const nextDrafts: FormDrafts = { ...this.drafts };
@@ -431,6 +443,7 @@ export class PluginFixturesStore {
     }
     const v = validateFixtures(parsed);
     if (!v.ok) return { ok: false, error: v.error };
+    if (this.sim?.enabled) this.simWeather(v.value); // weather keeps following the sim; other instances stay
     const old = this.cur();
     const touched = [...new Set([...Object.keys(old), ...Object.keys(v.value)])]
       .filter((k) => JSON.stringify(old[k]) !== JSON.stringify(v.value[k]));
@@ -447,7 +460,7 @@ export class PluginFixturesStore {
   }
 
   /** Make weather follow the sim: rewrites instance 0 of weather/location, weather/hour
-   *  and preferences/weather_location only. Sim off: those revert to the weather draft or defaults. */
+   *  and preferences/weather_location only. Sim off: the weather draft wins, else the single Studio instance stays. */
   applySim(sim: SimEnvConfig): void {
     this.sim = sim;
     let fx: Fixtures;
@@ -456,8 +469,7 @@ export class PluginFixturesStore {
     else {
       if (!this.fs.existsSync(this.file)) return;
       if (this.drafts.weather) this.applyWeatherDraft(fx, this.drafts.weather);
-      else { delete fx["weather/location"]; delete fx["weather/hour"]; }
-      delete fx["preferences/weather_location"];
+      else this.simWeather(fx); // keep the single Studio instance (from the stored sim config)
     }
     try { this.commit(fx); this.revN++; } catch { /* best-effort */ }
   }

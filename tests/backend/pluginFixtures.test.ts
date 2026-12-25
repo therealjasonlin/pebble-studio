@@ -204,6 +204,41 @@ describe("PluginFixturesStore", () => {
     expect(ctx.store.read().error).toBeUndefined();
   });
 
+  it("a per-key 'Plugin fixtures:' error survives the 'Loaded' line of the same load, and clears on the next clean load", () => {
+    ctx.store.noteLoadError("Plugin fixtures: instances for x/y must be a list");
+    ctx.store.noteLoadError("Loaded plugin fixtures for music/track, x/y from C:\\x.json");
+    expect(ctx.store.read().error).toBe("Plugin fixtures: instances for x/y must be a list");
+    ctx.store.noteLoadError("Loaded plugin fixtures for music/track from C:\\x.json");
+    expect(ctx.store.read().error).toBeUndefined();
+  });
+
+  it("saveAll with the sim on re-applies sim weather (omitted keys come back; user instances stay)", () => {
+    const user = { instanceId: "x", properties: {} };
+    const r = ctx.store.saveAll(JSON.stringify({ "music/track": [], "weather/location": [user] }), 0);
+    expect(r.ok).toBe(true);
+    const fx = JSON.parse(readFileSync(ctx.file, "utf-8"));
+    expect(fx["weather/location"][0].instanceId).toBe(STUDIO_LOCATION_ID);
+    expect(fx["weather/location"].some((i: any) => i.instanceId === "x")).toBe(true);
+    expect(fx["weather/hour"]).toHaveLength(6);
+    expect(fx["preferences/weather_location"][0].instanceId).toBe(STUDIO_LOCATION_ID);
+    const r2 = ctx.store.saveAll(JSON.stringify({ "music/track": [] }), r.state!.rev);
+    expect(JSON.parse(readFileSync(ctx.file, "utf-8"))["weather/location"]).toHaveLength(1);
+    expect(r2.ok).toBe(true);
+  });
+
+  it("first write with the sim off and no draft writes one Studio location (no London); applySim(off) keeps it", () => {
+    ctx.store.noteSim(SIM_OFF);
+    ctx.store.saveForm("phone", PHONE, 0);
+    let fx = JSON.parse(readFileSync(ctx.file, "utf-8"));
+    expect(fx["weather/location"]).toHaveLength(1);
+    expect(fx["weather/location"][0].instanceId).toBe(STUDIO_LOCATION_ID);
+    ctx.store.applySim(SIM_OFF);
+    fx = JSON.parse(readFileSync(ctx.file, "utf-8"));
+    expect(fx["weather/location"]).toHaveLength(1);
+    expect(fx["weather/location"][0].instanceId).toBe(STUDIO_LOCATION_ID);
+    expect(fx["weather/hour"]).toHaveLength(6);
+  });
+
   it("setPcMusicMarker creates and removes <path>.pcmusic", () => {
     ctx.store.setPcMusicMarker(true);
     expect(existsSync(ctx.file + ".pcmusic")).toBe(true);
