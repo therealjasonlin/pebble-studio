@@ -113,4 +113,21 @@ describe("PluginController", () => {
     await expect(c.reinstallAll()).resolves.toBeUndefined();
     expect(install).toHaveBeenCalledTimes(2);
   });
+  it("reinstallAll stops once cancelled", async () => {
+    let cancelled = false;
+    const install = vi.fn(async () => { cancelled = true; });
+    const { c, lib } = mk({ install });
+    lib.add("a.pbw"); lib.add("b.pbw");
+    await c.reinstallAll(() => cancelled);
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+  it("re-asserts time after a plugin install and after reinstallAll", async () => {
+    const afterInstall = vi.fn();
+    const { c, lib } = mk({ afterInstall });
+    await c.install("p.pbw");
+    expect(afterInstall).toHaveBeenCalledTimes(1);
+    await c.reinstallAll();
+    expect(afterInstall).toHaveBeenCalledTimes(2);
+    expect(lib.list()).toEqual(["p.pbw"]);
+  });
 });

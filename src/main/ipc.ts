@@ -45,7 +45,8 @@ import { ThumbStore } from "./thumbs.js";
 import { listEntries } from "./libraryEntries.js";
 import { assertPbwExists } from "./pbwExists.js";
 import { revealCapture } from "./capturePath.js";
-import { installLibrary, addToApps } from "./libraryInstall.js";
+import { makeInstallQueue } from "./installQueue.js";
+import { installLibrary, addToApps, assertNotPluginOnly } from "./libraryInstall.js";
 import { PluginLibrary } from "./pluginLibrary.js";
 import { PluginController, kickPluginReassert } from "./backend/pluginController.js";
 
@@ -192,6 +193,7 @@ export function nextIndexedName(existingNames: string[], base: string, ext: stri
 export function registerIpc(getMainWindow: () => BrowserWindow | null = () => null): { shutdown: () => Promise<void> } {
   const library = new LibraryStore(path.join(app.getPath("userData"), "library.json"));
   const pbwCache = new PbwInfoCache();
+  const queueInstall = makeInstallQueue(); // ONE queue for every `pebble install` (bridge slot + time re-sync)
   const pluginLibrary = new PluginLibrary(path.join(app.getPath("userData"), "plugins.json"));
   const thumbStore = new ThumbStore(path.join(app.getPath("userData"), "thumbs"));
   const libraryEntries = () => listEntries(library.list(), pbwCache, thumbStore, currentPlatform ?? undefined);
@@ -516,11 +518,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     pickPblFile,
   });
 
-  ipcMain.handle("lib:add", async (_e, pbwPath: string) => {
+  ipcMain.handle("lib:add", async (e, pbwPath: string) => {
+    assertMainSender(e);
     // Reject a moved/deleted .pbw up front, so a queued (not-live) add or ⟳ shows
     // "file not found" instead of promising an install that can't happen.
     await assertPbwExists(pbwPath);
-    // Plugin-only pbws belong in the plugin library (plugins:install), never in Apps.
+    // Plugin-only pbws belong in the plugin library (plugins:install): this throws for them.
     await addToApps(pbwPath, (p) => library.add(p), (p) => pbwCache.get(p));
     return library.list();
   });
@@ -546,11 +549,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     loaded.delete(p);
     return library.list();
   });
-  ipcMain.handle("lib:installAll", async () => {
-    await withAppLogPaused(async () => {
+  ipcMain.handle("lib:installAll", async (e) => {
+    assertMainSender(e);
+    await queueInstall(() => withAppLogPaused(async () => {
       const { installed } = await installLibrary(library.list(), (p) => installWithBridgeRetry(() => driver!.install(p)));
       for (const p of installed) loaded.add(p);
-    });
+    }));
     // Each `pebble install` re-syncs host time on connect (post_connect),
     // clobbering any custom/timezone offset. installAll runs AFTER emu:start's
     // applyAll() (the renderer reinstalls once VNC is up), so without this the
@@ -716,7 +720,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // launch (cold boot + warm-standby claim), so this reassert does too.
     kickLangReassert(getLang, id, (m) => console.error(m));
     // Same for plugins: they live in the emulator's pypkjs cache, so reinstall the library after every boot.
-    kickPluginReassert(() => plugins, (m) => console.error(m));
+    if (!token.cancelled) kickPluginReassert(() => plugins, (m) => console.error(m), () => token.cancelled);
     // Arm the health monitor only if this boot wasn't superseded by a force-close
     // mid-flight: emu:abort/emu:stop flip token.cancelled and call bridgeMonitor.stop(),
     // and a boot that resolves in that same window would otherwise re-start a monitor
@@ -923,10 +927,10 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           if (!token.cancelled) { emuLive = true; startAppLog(currentPlatform!); }
         },
         reinstall: async () => {
-          await withAppLogPaused(async () => {
+          await queueInstall(() => withAppLogPaused(async () => {
             const { installed } = await installLibrary(library.list(), (p) => installWithBridgeRetry(() => driver!.install(p)));
             for (const p of installed) loaded.add(p);
-          });
+          }));
           // Re-assert the chosen battery level so a weather change doesn't revert it
           // to the firmware default. Before reassertTime() because emu-battery's
           // pebble connect re-syncs host time, so the time push must run last.
@@ -947,7 +951,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       if (!d.runPebble) throw new Error("Plugins need the native Windows backend.");
       return d.runPebble(args);
     },
-    install: (p) => withAppLogPaused(() => installWithBridgeRetry(() => requireDriver().install(p))),
+    install: (p) => queueInstall(() => withAppLogPaused(() => installWithBridgeRetry(() => requireDriver().install(p)))),
+    afterInstall: () => reassertTime(),
     library: pluginLibrary,
     appPaths: () => library.list(),
     readInfo: (p) => pbwCache.get(p, currentPlatform ?? undefined),
@@ -979,6 +984,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   ipcMain.handle("emu:install", async (e, pbwPath: string) => {
     assertMainSender(e);
     await assertPbwExists(pbwPath);
+    await assertNotPluginOnly(pbwPath, (p) => pbwCache.get(p)); // plugins install via plugins:install
     // After a pypkjs/WebSocket timeout the bridge is wedged and plain retries keep
     // failing: stop + reboot the emulator ONCE, then retry the install (see
     // installRetry.ts). Only wired when a platform is selected; otherwise the
@@ -1005,9 +1011,9 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           emuLive = true;
         })
       : undefined;
-    await withAppLogPaused(() =>
+    await queueInstall(() => withAppLogPaused(() =>
       installWithBridgeRetry(() => requireDriver().install(pbwPath), { recoverBridge }),
-    );
+    ));
     loaded.add(pbwPath);
     reassertTime();
   });

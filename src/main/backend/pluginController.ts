@@ -75,6 +75,8 @@ export interface PluginControllerDeps {
   appNames: () => Map<string, string>;
   /** Apps-library pbw paths, read for permissions/configurable of kind "app" rows. */
   appPaths?: () => string[];
+  /** Called after an install (and after reinstallAll finishes): the host re-asserts watch time here. */
+  afterInstall?: () => void;
 }
 
 const firstLine = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0].trim();
@@ -151,6 +153,7 @@ export class PluginController {
     }
     this.deps.library.add(pbwPath);
     this.deps.library.noteUuid(pbwPath, info.uuid);
+    this.deps.afterInstall?.();
     return { ok: true, name: info.name };
   }
 
@@ -169,20 +172,34 @@ export class PluginController {
     }
   }
 
-  async reinstallAll(): Promise<void> {
+  async reinstallAll(isCancelled: () => boolean = () => false): Promise<void> {
+    let any = false;
     for (const p of this.deps.library.list()) {
+      if (isCancelled()) return;
       try {
         await this.deps.install(p);
+        any = true;
       } catch (e) {
         console.error(`[plugins] reinstall of ${p} failed: ${firstLine(e)}`);
+      }
+    }
+    if (any && !isCancelled()) {
+      try {
+        this.deps.afterInstall?.();
+      } catch {
+        /* non-fatal */
       }
     }
   }
 }
 
 /** Fire-and-forget post-live hook, like kickLangReassert: never throws, never awaited. */
-export function kickPluginReassert(get: () => PluginController | null, log: (m: string) => void = () => {}): void {
+export function kickPluginReassert(
+  get: () => PluginController | null,
+  log: (m: string) => void = () => {},
+  isCancelled: () => boolean = () => false,
+): void {
   void (async () => {
-    await get()?.reinstallAll();
+    await get()?.reinstallAll(isCancelled);
   })().catch((e) => log(`[plugins] reinstall kick failed: ${String(e)}`));
 }
