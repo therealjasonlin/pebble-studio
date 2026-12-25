@@ -258,11 +258,16 @@ describe("the previous SDK survives a swap that can't finish (re-review fix)", (
   it("init ignores entries that aren't a version-id name", async () => {
     const t = await setup();
     try {
-      const odd = join(t.persist, ".sdk-restore", "..-x");
-      await mkdir(join(t.persist, ".sdk-restore", "notes"), { recursive: true });
+      // Not <version>-<lowercase hex>: neither may be restored or deleted.
+      const notes = join(t.persist, ".sdk-restore", "notes");
+      const odd = join(t.persist, ".sdk-restore", "4.17-NOT-HEX");
+      await mkdir(notes, { recursive: true });
+      await mkdir(join(odd, "sdk-core"), { recursive: true });
+      await writeFile(join(odd, "sdk-core", ".complete"), "4.17");
       await restorePendingSdks(t.persist);
-      expect(existsSync(join(t.persist, ".sdk-restore", "notes"))).toBe(true);
-      expect(existsSync(odd)).toBe(false);
+      expect(existsSync(notes)).toBe(true);
+      expect(existsSync(join(odd, "sdk-core", ".complete"))).toBe(true);
+      expect(existsSync(join(t.persist, "SDKs", "4.17"))).toBe(false);
     } finally { await rm(t.root, { recursive: true, force: true }); }
   });
 });
