@@ -11,6 +11,10 @@ import type { PlatformId, LibraryEntry } from "../shared/types.js";
 import { logoMark } from "./ui/logo.js";
 import { getPlatform, PLATFORMS } from "../main/backend/emulatorRegistry.js";
 import { detectHostTimezone, type TimeConfig } from "../main/backend/timeController.js";
+import type {
+  PluginListResult, PluginInstallResult, FixturesState, FixturesSaveResult, FormId, FormDrafts,
+  MicSource, MicStatus, MicPermission, MicPermissionRow, MusicStatus, UpdateFlags,
+} from "../shared/phone.js";
 
 interface StudioApi {
   initBackend(opts?: { prebootBoard?: string }): Promise<{ kind: string }>;
@@ -44,6 +48,29 @@ interface StudioApi {
   onAppLog(cb: (line: string) => void): () => void;
   getAppLogHistory(): Promise<string[]>;
   setLogCapture(on: boolean): Promise<void>;
+  // v3.4.0 contract.
+  pluginsList(): Promise<PluginListResult>;
+  pluginsInstall(path: string): Promise<PluginInstallResult>;
+  pluginsRemove(uuid: string): Promise<void>;
+  pluginsOpenSettings(uuid: string): Promise<void>;
+  clayOpenConfigPage(uuid: string): Promise<void>;
+  fixturesGet(): Promise<FixturesState>;
+  fixturesSaveForm<F extends FormId>(form: F, draft: FormDrafts[F] | null, baseRev: number, force?: boolean): Promise<FixturesSaveResult>;
+  fixturesSaveAll(json: string, baseRev: number, force?: boolean): Promise<FixturesSaveResult>;
+  onFixturesChanged(cb: (s: FixturesState) => void): () => void;
+  micStart(src: MicSource): Promise<MicStatus>;
+  micStop(): Promise<MicStatus>;
+  micStatus(): Promise<MicStatus>;
+  onMicStatus(cb: (s: MicStatus) => void): () => void;
+  micPickWav(): Promise<string | null>;
+  micPermissions(): Promise<MicPermissionRow[]>;
+  micSetPermission(uuid: string, p: MicPermission): Promise<void>;
+  musicSetEnabled(on: boolean): Promise<MusicStatus>;
+  musicStatus(): Promise<MusicStatus>;
+  onMusicStatus(cb: (s: MusicStatus) => void): () => void;
+  updatesGet(): Promise<UpdateFlags>;
+  updatesSeen(): Promise<void>;
+  onUpdates(cb: (f: UpdateFlags) => void): () => void;
   nextCaptureName(base: string, ext: string): Promise<string>;
   captureReveal(file: string): Promise<void>;
   backlightAlways(on: boolean): Promise<void>;

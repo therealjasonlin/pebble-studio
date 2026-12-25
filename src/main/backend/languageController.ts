@@ -79,6 +79,12 @@ export interface CatalogEntry {
   localName: string;
   version: number;
   file: string;
+  sha256?: string;
+  size?: number;
+  translated?: number;
+  total?: number;
+  url?: string;
+  source?: "rebble" | "core";
 }
 
 /** fetchCatalog result. `catalogUnavailable` is set only when the network failed

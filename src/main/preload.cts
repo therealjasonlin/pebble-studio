@@ -15,6 +15,17 @@ import type {
 // Type-only (erased) — SDK picker payloads.
 import type { SdkListResult } from "./backend/sdkCatalog.js";
 import type { DownloadProgress as SdkDownloadProgress } from "./backend/sdkDownload.js";
+// Type-only (erased) — v3.4.0 plugins/fixtures/mic/music/updates contract.
+import type {
+  PluginListResult, PluginInstallResult, FixturesState, FixturesSaveResult, FormId, FormDrafts,
+  MicSource, MicStatus, MicPermission, MicPermissionRow, MusicStatus, UpdateFlags,
+} from "../shared/phone.js";
+
+function onEvent<T>(channel: string, cb: (v: T) => void): () => void {
+  const handler = (_e: unknown, v: T): void => cb(v);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
 
 const studio = {
   // Task 5: `prebootBoard` (when passed) asks main to warm-boot that board right
@@ -175,6 +186,32 @@ const studio = {
   // Enable/disable the emulator app-log stream (driven by the Settings toggle). Off
   // by default so the stream never contends for the pypkjs bridge unless requested.
   setLogCapture: (on: boolean): Promise<void> => ipcRenderer.invoke("emu:logCapture", on),
+  // v3.4.0 contract (handlers registered by later tasks).
+  pluginsList: (): Promise<PluginListResult> => ipcRenderer.invoke("plugins:list"),
+  pluginsInstall: (path: string): Promise<PluginInstallResult> => ipcRenderer.invoke("plugins:install", path),
+  pluginsRemove: (uuid: string): Promise<void> => ipcRenderer.invoke("plugins:remove", uuid),
+  pluginsOpenSettings: (uuid: string): Promise<void> => ipcRenderer.invoke("plugins:openSettings", uuid),
+  clayOpenConfigPage: (uuid: string): Promise<void> => ipcRenderer.invoke("clay:openConfigPage", uuid),
+  fixturesGet: (): Promise<FixturesState> => ipcRenderer.invoke("fixtures:get"),
+  fixturesSaveForm: <F extends FormId>(
+    form: F, draft: FormDrafts[F] | null, baseRev: number, force?: boolean,
+  ): Promise<FixturesSaveResult> => ipcRenderer.invoke("fixtures:saveForm", form, draft, baseRev, force),
+  fixturesSaveAll: (json: string, baseRev: number, force?: boolean): Promise<FixturesSaveResult> =>
+    ipcRenderer.invoke("fixtures:saveAll", json, baseRev, force),
+  onFixturesChanged: (cb: (s: FixturesState) => void): (() => void) => onEvent("fixtures:changed", cb),
+  micStart: (src: MicSource): Promise<MicStatus> => ipcRenderer.invoke("mic:start", src),
+  micStop: (): Promise<MicStatus> => ipcRenderer.invoke("mic:stop"),
+  micStatus: (): Promise<MicStatus> => ipcRenderer.invoke("mic:status"),
+  onMicStatus: (cb: (s: MicStatus) => void): (() => void) => onEvent("mic:status", cb),
+  micPickWav: (): Promise<string | null> => ipcRenderer.invoke("mic:pickWav"),
+  micPermissions: (): Promise<MicPermissionRow[]> => ipcRenderer.invoke("mic:permissions"),
+  micSetPermission: (uuid: string, p: MicPermission): Promise<void> => ipcRenderer.invoke("mic:setPermission", uuid, p),
+  musicSetEnabled: (on: boolean): Promise<MusicStatus> => ipcRenderer.invoke("music:setEnabled", on),
+  musicStatus: (): Promise<MusicStatus> => ipcRenderer.invoke("music:status"),
+  onMusicStatus: (cb: (s: MusicStatus) => void): (() => void) => onEvent("music:status", cb),
+  updatesGet: (): Promise<UpdateFlags> => ipcRenderer.invoke("updates:get"),
+  updatesSeen: (): Promise<void> => ipcRenderer.invoke("updates:seen"),
+  onUpdates: (cb: (f: UpdateFlags) => void): (() => void) => onEvent("updates:changed", cb),
 };
 
 contextBridge.exposeInMainWorld("studio", studio);
