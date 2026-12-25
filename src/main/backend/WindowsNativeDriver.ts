@@ -153,6 +153,9 @@ export class WindowsNativeDriver implements BackendDriver {
 
   /** The board start() brought up, until stop()/stopFast(). Null when no emulator runs. */
   private running: PlatformId | null = null;
+  /** One-shot clock-sync helper in flight: a sync while one runs is skipped (not
+   * queued), so a hung bridge can't pile up helpers under the 5 s keepalive. */
+  private clockSyncInFlight = false;
   /** Id of the demo pin insertSamplePin last added, until deleteSamplePin. */
   private samplePinId: string | null = null;
 
@@ -311,11 +314,15 @@ export class WindowsNativeDriver implements BackendDriver {
     if (!h) return;
     const port = h.readPort ? h.readPort(board) : readPypkjsPort(winHostPaths().emuInfo, undefined, board);
     if (port === null) return; // bridge not up yet; the next boot's post_connect sets the clock
+    if (this.clockSyncInFlight) return; // one already running: skip, don't queue
+    this.clockSyncInFlight = true;
     try {
       const r = await (this.deps.run as TimedRunner)(h.pythonExe, [h.helperPath, String(port)], undefined, TZ_PUSH_TIMEOUT_MS);
       if (r.code !== 0) console.warn(`[time] clock sync exit ${r.code}: ${(r.stderr || r.stdout).trim()}`);
     } catch (e) {
       console.warn(`[time] clock sync failed to spawn: ${String(e)}`);
+    } finally {
+      this.clockSyncInFlight = false;
     }
   }
   async bluetooth(connected: boolean): Promise<void> { return this.inner.bluetooth(connected); }

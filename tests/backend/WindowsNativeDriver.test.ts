@@ -108,6 +108,36 @@ describe("WindowsNativeDriver", () => {
       await d.stop();
       expect(d.runningBoard()).toBeNull();
     });
+    it("one-shot fallback has an in-flight latch: a second sync while one runs is skipped, not queued", async () => {
+      let release: (() => void) | null = null;
+      const run = vi.fn((cmd: string) => cmd === "pebble"
+        ? Promise.resolve({ code: 0, stdout: "", stderr: "" })
+        : new Promise<{ code: number; stdout: string; stderr: string }>((r) => { release = () => r({ code: 0, stdout: "", stderr: "" }); }));
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync: { ...base, readPort: () => 50001 } });
+      await d.start("emery");
+      run.mockClear();
+      const first = d.syncClock();
+      await d.syncClock();                      // hung helper still running → skipped
+      await d.syncClock();
+      expect(run).toHaveBeenCalledTimes(1);
+      release!();
+      await first;
+      const second = d.syncClock();             // latch released → spawns again
+      expect(run).toHaveBeenCalledTimes(2);
+      release!();
+      await second;
+    });
+    it("the latch is released even when the helper spawn throws", async () => {
+      const run = vi.fn(async (cmd: string) => { if (cmd !== "pebble") throw new Error("spawn EPERM"); return { code: 0, stdout: "", stderr: "" }; });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, clockSync: { ...base, readPort: () => 50001 } });
+      await d.start("emery");
+      run.mockClear();
+      await d.syncClock();
+      await d.syncClock();
+      expect(run).toHaveBeenCalledTimes(2);
+      warn.mockRestore();
+    });
     it("running but no pypkjs port for the board: skips the helper silently", async () => {
       const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
