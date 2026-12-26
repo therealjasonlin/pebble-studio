@@ -41,7 +41,7 @@ export class UpdateCheck {
     try {
       const [remote, local] = await Promise.all([this.deps.sdkRemoteVersions(), this.deps.sdkLocalVersions()]);
       const top = max(remote);
-      if (top && local.every((v) => compareSdkVersions(top, v) > 0)) newSdk = top;
+      if (top && local.length > 0 && local.every((v) => compareSdkVersions(top, v) > 0)) newSdk = top;
     } catch { /* offline → no SDK flag */ }
 
     let packUpdates = this.cur.packUpdates;

@@ -10,9 +10,9 @@
  * the resource COUNT, which for a real pack is a small number (1..256). We push it
  * to the watch RAW via the helper's `PutBytes(File, filename="lang")` path.
  *
- * DESIGN: catalog is available only for the four boards Rebble ships packs for
- * (BOARD_TO_HW); emery/gabbro/flint are sideload-only, so fetchCatalog returns
- * empty for them WITHOUT any network call. The install retry mirrors
+ * DESIGN: the Rebble catalog covers only the four boards in BOARD_TO_HW; emery/
+ * gabbro/flint use the Core Devices manifest instead (CORE_BOARDS), and any other
+ * board is sideload-only, so fetchCatalog returns empty for it WITHOUT any network call. The install retry mirrors
  * WindowsNativeDriver.activateHealth / batteryController: the pypkjs bridge lags
  * "Live" for a few seconds after boot, so a connection-class helper failure is
  * retried up to 8 × 400ms; a NACK (the watch rejected the pack) is terminal.
@@ -31,8 +31,8 @@ import { spawnRunner } from "./spawnRunner.js";
 import { isPathInside } from "./sdkController.js";
 
 /** Boards Rebble publishes language packs for → their catalog `hw` code. Boards
- * absent here (emery/gabbro/flint) are sideload-only: fetchCatalog returns empty
- * for them without touching the network. */
+ * absent here: emery/gabbro/flint get their packs from the Core Devices manifest
+ * (CORE_BOARDS); any other board is sideload-only (no network). */
 export const BOARD_TO_HW = {
   aplite: "ev2_4",
   basalt: "snowy_dvt",
@@ -51,6 +51,10 @@ export const CORE_MANIFEST_URL = "https://github.com/coredevices/pebbleos-transl
 export const CORE_BOARDS = ["emery", "gabbro", "flint"];
 export const CORE_ALLOWED_HOSTS = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
 export const CORE_CHECKSUM_ERROR = "The downloaded pack didn't match its checksum. Nothing was installed.";
+/** A Core pack's FIRST hop (the manifest `url`) must live under this prefix; GitHub's
+ * own redirect to release-assets.githubusercontent.com is then followed as usual. */
+export const CORE_PACK_PREFIX = "https://github.com/coredevices/pebbleos-translations/releases/";
+const CORE_PIN_ERROR = "Language packs can only be downloaded from the official catalog. This one isn't from the Core Devices releases page, so it wasn't installed.";
 const CORE_NOT_ALLOWED = "Language packs can only be downloaded from the official catalog.";
 const CORE_MAX_REDIRECTS = 5;
 /** Hard caps on what a core download may buffer. */
@@ -402,10 +406,20 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     }
   }
 
-  /** GET `url` (following redirects by hand so every hop stays on CORE_ALLOWED_HOSTS)
+  /** Cancel an unread response body so the connection is released. Best-effort. */
+  async function discardBody(res: FetchResponse): Promise<void> {
+    try { await res.body?.getReader().cancel(); } catch { /* best-effort */ }
+  }
+
+  /** GET `url` (following redirects by hand so every hop is checked by `hopOk`)
    * and read the body with a running byte count that aborts past `maxBytes`. The
-   * whole thing — redirects AND body — is bounded by one timeout. */
-  async function getCoreBytes(url: string, maxBytes: number): Promise<{ ok: boolean; status: number; bytes: Buffer }> {
+   * whole thing — redirects AND body — is bounded by one timeout. Used for Core
+   * (hosts pinned to CORE_ALLOWED_HOSTS) and Rebble downloads. */
+  async function getBoundedBytes(
+    url: string,
+    maxBytes: number,
+    hopOk: (u: string, hop: number) => boolean = (u) => isCoreUrl(u),
+  ): Promise<{ ok: boolean; status: number; bytes: Buffer }> {
     const ctrl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<never>((_, reject) => {
@@ -414,17 +428,21 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     const work = (async () => {
       let cur = url;
       for (let hop = 0; hop <= CORE_MAX_REDIRECTS; hop++) {
-        if (!isCoreUrl(cur)) throw new Error(CORE_NOT_ALLOWED);
+        if (!hopOk(cur, hop)) throw new Error(CORE_NOT_ALLOWED);
         const res = await doFetch(cur, { signal: ctrl.signal, redirect: "manual" });
         if (res.status >= 300 && res.status < 400) {
+          await discardBody(res);
           const loc = res.headers?.get("location");
           if (!loc) throw new Error(`Couldn't download the language pack (HTTP ${res.status}).`);
           cur = new URL(loc, cur).toString();
           continue;
         }
-        if (!res.ok) return { ok: false, status: res.status, bytes: Buffer.alloc(0) };
+        if (!res.ok) {
+          await discardBody(res);
+          return { ok: false, status: res.status, bytes: Buffer.alloc(0) };
+        }
         const declared = Number(res.headers?.get("content-length"));
-        if (Number.isFinite(declared) && declared > maxBytes) throw new Error(CORE_TOO_LARGE);
+        if (Number.isFinite(declared) && declared > maxBytes) { await discardBody(res); throw new Error(CORE_TOO_LARGE); }
         if (!res.body) {
           const all = Buffer.from(await res.arrayBuffer());
           if (all.length > maxBytes) throw new Error(CORE_TOO_LARGE);
@@ -464,11 +482,13 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     const cached = await readCache(coreManifestCache);
     if (cached && now() - cached.fetchedAt < CACHE_TTL_MS) return cached.entries;
     try {
-      const res = await getCoreBytes(CORE_MANIFEST_URL, CORE_MANIFEST_MAX_BYTES);
+      const res = await getBoundedBytes(CORE_MANIFEST_URL, CORE_MANIFEST_MAX_BYTES);
       if (!res.ok) throw new Error(`manifest HTTP ${res.status}`);
       const entries = parseCoreManifest(JSON.parse(res.bytes.toString("utf8")));
-      await fs.mkdirp(catalogDir).catch(() => {});
-      await atomicWrite(coreManifestCache, JSON.stringify({ fetchedAt: now(), entries })).catch(() => {});
+      if (entries.length > 0) { // never cache an empty/garbled result for 24 h
+        await fs.mkdirp(catalogDir).catch(() => {});
+        await atomicWrite(coreManifestCache, JSON.stringify({ fetchedAt: now(), entries })).catch(() => {});
+      }
       return entries;
     } catch (e) {
       if (cached) return cached.entries;
@@ -496,15 +516,22 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     }
   }
 
-  async function recordCoreInstalled(board: string, locale: string, version: number): Promise<void> {
-    const cur = await installedCorePacks();
-    const rows = (cur[board] ?? []).filter((r) => r.locale !== locale);
-    rows.push({ locale, version });
-    cur[board] = rows;
-    const flat: Record<string, Record<string, number>> = {};
-    for (const [b, rs] of Object.entries(cur)) flat[b] = Object.fromEntries(rs.map((r) => [r.locale, r.version]));
-    await fs.mkdirp(langPacksDir).catch(() => {});
-    await atomicWrite(coreInstalledPath, JSON.stringify(flat, null, 2));
+  /** Promise-chain mutex: read-modify-write of core-installed.json must not interleave. */
+  let recordChain: Promise<unknown> = Promise.resolve();
+
+  function recordCoreInstalled(board: string, locale: string, version: number): Promise<void> {
+    const run = async (): Promise<void> => {
+      const cur = await installedCorePacks();
+      // A board holds one language at a time: the new pack replaces the old record.
+      cur[board] = [{ locale, version }];
+      const flat: Record<string, Record<string, number>> = {};
+      for (const [b, rs] of Object.entries(cur)) flat[b] = Object.fromEntries(rs.map((r) => [r.locale, r.version]));
+      await fs.mkdirp(langPacksDir).catch(() => {});
+      await atomicWrite(coreInstalledPath, JSON.stringify(flat, null, 2));
+    };
+    const next = recordChain.then(run, run);
+    recordChain = next.catch(() => {});
+    return next;
   }
 
   async function fetchCatalog(board: string, fwVersion: string): Promise<CatalogResult> {
@@ -528,10 +555,10 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     const url = `${CATALOG_BASE}?hw=${encodeURIComponent(hw)}&firmware=${encodeURIComponent(fwVersion)}`;
     try {
       const res = await withTimeout((signal) => doFetch(url, { signal }), HTTP_TIMEOUT_MS);
-      if (!res.ok) throw new Error(`catalog HTTP ${res.status}`);
+      if (!res.ok) { await discardBody(res); throw new Error(`catalog HTTP ${res.status}`); }
       const entries = reduceCatalog(JSON.parse(await res.text()));
       await fs.mkdirp(catalogDir).catch(() => {});
-      await fs.writeText(p, JSON.stringify({ fetchedAt: now(), entries })).catch(() => {});
+      await atomicWrite(p, JSON.stringify({ fetchedAt: now(), entries })).catch(() => {});
       return { entries };
     } catch (e) {
       // Network/parse failure: serve any cache regardless of age; else unavailable.
@@ -598,9 +625,14 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     if (url.protocol !== "https:" || url.host !== new URL(REBBLE_ORIGIN).host) {
       throw new Error("Language packs can only be downloaded from the official catalog.");
     }
-    const res = await withTimeout((signal) => doFetch(url.toString(), { signal }), HTTP_TIMEOUT_MS);
+    const rebbleHost = new URL(REBBLE_ORIGIN).host;
+    const res = await getBoundedBytes(
+      url.toString(),
+      CORE_PACK_MAX_BYTES,
+      (u, hop) => { const h = new URL(u); return h.protocol === "https:" && (hop > 0 || h.host === rebbleHost); },
+    );
     if (!res.ok) throw new Error(`Couldn't download the language pack (HTTP ${res.status}).`);
-    const bytes = Buffer.from(await res.arrayBuffer());
+    const bytes = res.bytes;
     if (!validatePbpackHeader(bytes)) {
       // Do NOT write the bad body — leave nothing on disk so the next attempt
       // re-downloads. Distinct message from NACK_HINT: the watch never saw this.
@@ -620,6 +652,7 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
   async function resolveCorePack(board: string, boardDir: string, entry: CatalogEntry): Promise<string> {
     const url = entry.url ?? entry.file;
     if (!isCoreUrl(url)) throw new Error(CORE_NOT_ALLOWED);
+    if (!url.startsWith(CORE_PACK_PREFIX)) throw new Error(CORE_PIN_ERROR);
     const tag = createHash("sha256").update(url).digest("hex").slice(0, 12);
     const dst = winPath.join(boardDir, `core-${tag}-${baseName(url).replace(/[^\w.-]/g, "_")}`);
     const existing = await fs.stat(dst);
@@ -632,7 +665,7 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     }
     if (!entry.sha256) throw new Error("That language pack isn't downloaded — pick it again from the catalog.");
     const limit = Math.min(entry.size ?? CORE_PACK_MAX_BYTES, CORE_PACK_MAX_BYTES);
-    const res = await getCoreBytes(url, limit);
+    const res = await getBoundedBytes(url, limit);
     if (!res.ok) throw new Error(`Couldn't download the language pack (HTTP ${res.status}).`);
     const bytes = res.bytes;
     if (typeof entry.size === "number" && bytes.length !== entry.size) throw new Error(CORE_CHECKSUM_ERROR);
