@@ -1,6 +1,6 @@
 import { app, BrowserWindow, ipcMain, Menu, dialog, session, shell } from "electron";
 import { isAllowedExternalUrl } from "./externalLinks.js";
-import { allowPermission, allowPermissionCheck } from "./permissionPolicy.js";
+import { allowPermission, allowPermissionCheck, allowDevicePermission, denyDeviceChoosers } from "./permissionPolicy.js";
 import { writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -136,10 +136,10 @@ function createWindow(): void {
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
-    void win.loadURL(devServerUrl);
+    win.loadURL(devServerUrl).catch((err) => console.error(`[main] dev server load failed: ${String(err)}`));
   } else {
     // dist/main/index.cjs -> dist/renderer/index.html
-    void win.loadFile(join(__dirname, "../renderer/index.html"));
+    win.loadFile(join(__dirname, "../renderer/index.html")).catch((err) => console.error(`[main] renderer load failed: ${String(err)}`));
   }
 
   // TEMP, env-gated UI-screenshot hook. Inert unless PEBBLE_UISHOT is set.
@@ -247,6 +247,10 @@ if (gotSingleInstanceLock) {
     session.defaultSession.setPermissionCheckHandler((wc, permission) =>
       allowPermissionCheck(permission, isMain(wc)),
     );
+    // No webContents ever gets a device: Web Bluetooth's unhandled default would
+    // auto-pick the first nearby device for an untrusted Clay/config page.
+    session.defaultSession.setDevicePermissionHandler(() => allowDevicePermission());
+    app.on("web-contents-created", (_e, wc) => denyDeviceChoosers(wc));
 
     const { shutdown } = registerIpc(() => mainWindow);
     // before-quit fires for the X button, app.quit(), and Task Manager "End

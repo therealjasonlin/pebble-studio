@@ -278,7 +278,9 @@ export function openClayWindow(
       .catch(() => { /* window closed mid-load */ });
   });
 
-  void win.loadURL(loadUrl);
+  // A Clay page can't outlive its pypkjs either: teardown closes it (= cancel).
+  trackConfigWindow(win);
+  win.loadURL(loadUrl).catch(() => { /* did-fail-load closes the window (= cancel) */ });
   return win;
 }
 
@@ -324,7 +326,13 @@ export function configUuidFromUrl(url: string): string | null {
   return CONFIG_UUID_RE.exec(url)?.[1]?.toLowerCase() ?? null;
 }
 
-/** Close every open config page window (emulator teardown). */
+/** Register a window that closeConfigPageWindows() must close; forgotten once closed. */
+export function trackConfigWindow(win: Pick<BrowserWindow, "on" | "isDestroyed" | "close">): void {
+  openConfigWindows.add(win as BrowserWindow);
+  win.on("closed", () => { openConfigWindows.delete(win as BrowserWindow); });
+}
+
+/** Close every open config page or Clay window (emulator teardown). */
 export function closeConfigPageWindows(): void {
   for (const w of [...openConfigWindows]) {
     try { if (!w.isDestroyed()) w.close(); } catch { /* already gone */ }

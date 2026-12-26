@@ -250,3 +250,24 @@ describe("configUuidFromUrl", () => {
     expect(configUuidFromUrl("http://localhost:5000/other/")).toBeNull();
   });
 });
+
+// Security round A3: a Clay window must close on emulator teardown like a config page,
+// so a Save can't be sent to a pypkjs that is gone or muted by a phone link.
+describe("trackConfigWindow", () => {
+  it("closeConfigPageWindows closes a tracked window; a closed window is forgotten", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { trackConfigWindow, closeConfigPageWindows } = await import("../../src/main/clayWindow.js");
+    const mk = () => {
+      const w = Object.assign(new EventEmitter(), { destroyed: false, closes: 0,
+        isDestroyed() { return this.destroyed; },
+        close() { this.closes++; this.destroyed = true; this.emit("closed"); } });
+      return w;
+    };
+    const a = mk(); const b = mk();
+    trackConfigWindow(a as never); trackConfigWindow(b as never);
+    b.close(); // user closed it first
+    closeConfigPageWindows();
+    expect(a.closes).toBe(1);
+    expect(b.closes).toBe(1);
+  });
+});

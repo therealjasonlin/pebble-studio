@@ -24,3 +24,23 @@ describe("allowPermission (ruling 13)", () => {
     expect(allowPermissionCheck("geolocation", true)).toBe(false);
   });
 });
+
+// Security round A2: an untrusted Clay/config page calling navigator.bluetooth.requestDevice
+// must never get a device. Electron auto-picks the first device when the event is unhandled.
+describe("denyDeviceChoosers", () => {
+  it("cancels every Web Bluetooth chooser without picking a device", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { denyDeviceChoosers } = await import("../../src/main/permissionPolicy.js");
+    const wc = new EventEmitter();
+    denyDeviceChoosers(wc as never);
+    let prevented = false;
+    let picked: string | undefined;
+    wc.emit("select-bluetooth-device", { preventDefault: () => { prevented = true; } }, [{ deviceId: "watch-1", deviceName: "Pebble" }], (id: string) => { picked = id; });
+    expect(prevented).toBe(true);
+    expect(picked).toBe("");
+  });
+  it("denies every device permission", async () => {
+    const { allowDevicePermission } = await import("../../src/main/permissionPolicy.js");
+    expect(allowDevicePermission()).toBe(false);
+  });
+});
