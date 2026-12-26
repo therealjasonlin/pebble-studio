@@ -24,6 +24,9 @@ let start: ReturnType<typeof vi.fn>;
 let releaseStart: (() => void) | null;
 let holdStart: boolean;
 let reduce: boolean;
+/** Resolvers for stop() calls held open while `holdStops` is set. */
+let heldStops: Array<() => void>;
+let holdStops: boolean;
 const proto = Element.prototype as unknown as { animate?: unknown };
 
 beforeEach(() => {
@@ -32,11 +35,14 @@ beforeEach(() => {
   holdStart = false;
   releaseStart = null;
   reduce = false;
+  heldStops = [];
+  holdStops = false;
   start = vi.fn(() => holdStart
     ? new Promise((r) => { releaseStart = () => r(EP); })
     : Promise.resolve(EP));
   const known: Record<string, unknown> = {
     start,
+    stop: () => (holdStops ? new Promise<void>((r) => { heldStops.push(r); }) : Promise.resolve()),
     libList: () => Promise.resolve([]),
     getAppLogHistory: () => Promise.resolve([]),
     activateHealth: () => Promise.resolve({ ok: true, status: 0 }),
@@ -176,5 +182,77 @@ describe("watch-switch motion", () => {
     expect(host(view).hidden).toBe(false);
     expect(host(view).style.opacity).toBe("");
     expect(host(view).classList.contains("emu-screen--waking")).toBe(false);
+  });
+});
+
+describe("switching away from a running watch (final fix wave)", () => {
+  const bootEl = (view: EmulatorView): HTMLElement => view.el.querySelector<HTMLElement>(".emu-boot")!;
+  const caption = (view: EmulatorView): string => view.el.querySelector(".emu-caption__name")?.textContent ?? "";
+
+  async function liveEmery(): Promise<EmulatorView> {
+    const view = makeView();
+    await view.show("emery", { boot: true }); // first mount: instant
+    await flush();
+    expect(view.isLive()).toBe(true);
+    return view;
+  }
+
+  it("the slide starts at the pick, before the old watch has stopped", async () => {
+    const anim = stubAnimate();
+    const view = await liveEmery();
+    holdStops = true;
+    void view.show("basalt", { boot: true });
+    await flush();
+    expect(heldStops).toHaveLength(1); // the stop is still running
+    expect(anim.calls.length).toBeGreaterThan(0);
+    // Emery -> basalt is backwards in the picker: the old frame slides out right.
+    expect(anim.calls[0].frames[1]).toMatchObject({ transform: "translateX(40px) scale(0.94)" });
+    anim.finishAll();
+    await flush();
+    expect(watchLabel(view)).toMatch(/^Pebble Time,/);
+    expect(start).toHaveBeenCalledTimes(1); // only the first emery boot so far
+    holdStops = false;
+    heldStops.shift()!();
+    await flush();
+    expect(start).toHaveBeenLastCalledWith("basalt");
+    expect(view.el.querySelectorAll(".emu-layer")).toHaveLength(1);
+  });
+
+  it("the new watch's boot steps never show in the outgoing frame", async () => {
+    const anim = stubAnimate();
+    const view = await liveEmery();
+    holdStart = true;
+    void view.show("basalt", { boot: true }); // stop resolves at once, the slide-out is still running
+    await flush();
+    expect(start).toHaveBeenLastCalledWith("basalt"); // basalt is booting...
+    expect(bootEl(view).hidden).toBe(true); // ...but its steps are not in emery's frame
+    expect(host(view).classList.contains("emu-screen--waking")).toBe(false);
+    expect(caption(view)).toBe("");
+    anim.finishAll(); // the new layer mounts
+    await flush();
+    expect(watchLabel(view)).toMatch(/^Pebble Time,/);
+    expect(bootEl(view).hidden).toBe(false);
+    expect(host(view).classList.contains("emu-screen--waking")).toBe(true);
+    expect(caption(view)).not.toBe("");
+    releaseStart!();
+    await flush();
+    expect(view.isLive()).toBe(true);
+  });
+
+  it("the old screen is gone once the new frame is in, even if the stop is still running", async () => {
+    const anim = stubAnimate();
+    const view = await liveEmery();
+    view.el.querySelector("#emu-screen")!.appendChild(document.createElement("canvas")); // emery's pixels
+    holdStops = true;
+    void view.show("basalt", { boot: false });
+    await flush();
+    expect(view.el.querySelector("#emu-screen canvas")).toBeTruthy(); // still sliding out with emery
+    anim.finishAll();
+    await flush();
+    expect(view.el.querySelector("#emu-screen canvas")).toBeNull();
+    holdStops = false;
+    heldStops.shift()!();
+    await flush();
+    expect(view.isLive()).toBe(false);
   });
 });

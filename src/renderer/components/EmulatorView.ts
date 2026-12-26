@@ -277,6 +277,8 @@ export class EmulatorView {
   private finishKey = "";
   /** True while the old layer's fade-out runs; the latest framePlatform is built after it. */
   private swapping = false;
+  /** The waking sweep was asked for; it is held back while the old layer slides out. */
+  private wakingWanted = false;
   /** The action-button row; watched so group dividers update when buttons wrap. */
   private readonly actionsRow: HTMLElement;
   /** The logical button groups (Tap/Shake, Timeline/Backlight, Relaunch/Force-close). */
@@ -1002,6 +1004,9 @@ export class EmulatorView {
    * the picker slides left, an earlier one right. Purely visual: VNC teardown and
    * boot never wait on it. A switch that arrives mid-slide-out just retargets the
    * layer built after it (its in-slide direction is from the old layer's model).
+   * A model switch starts this at the pick (see show()), so the slide runs while the
+   * old watch stops. While the old layer slides out it holds only the old watch: the
+   * new watch's caption, boot steps and waking sweep wait for its layer (layerIn).
    */
   private showFrame(p: PlatformId): void {
     // Relaunching the same watch keeps its frame (no crossfade for a non-switch).
@@ -1010,6 +1015,7 @@ export class EmulatorView {
     const old = this.layer;
     if (!old || reducedMotion() || typeof old.animate !== "function") {
       this.mountLayer(p);
+      this.layerIn(p);
       return;
     }
     if (this.swapping) return;
@@ -1027,8 +1033,28 @@ export class EmulatorView {
       this.layer?.animate(inn, inOpts);
       this.screenFrame.animate(inn, inOpts);
       this.hits.animate(inn, inOpts);
+      this.layerIn(target);
     };
     void anims[0].finished.then(next, next);
+  }
+
+  /**
+   * `p`'s layer is mounted: it owns the screen now. Drop the old watch's pixels if its
+   * stop is still running (a switch slides before the stop ends), then show what the
+   * slide-out held back: the caption, the boot steps and the waking sweep.
+   */
+  private layerIn(p: PlatformId): void {
+    if (this.vnc && this.currentPlatform !== p) this.disconnectVnc();
+    this.paintCaption();
+    this.syncBootOverlay();
+    this.setWaking(this.wakingWanted);
+  }
+
+  /** Name the mounted watch in the caption; blank while a layer slides out. */
+  private paintCaption(): void {
+    const m = this.swapping || !this.layerPlatform ? null : frameModel(this.layerPlatform);
+    this.captionName.textContent = m?.name ?? "";
+    this.captionSpec.textContent = m?.spec ?? "";
   }
 
   /** Replace the mounted layer with a fresh one for `p` (its saved finish), set the hit
@@ -1241,9 +1267,11 @@ export class EmulatorView {
   /** Show the stepper while booting, and the plain-word notice when stopped responding or a launch failed. */
   private syncBootOverlay(): void {
     const s = this.state;
-    this.bootEl.hidden = !(s === "booting" || (s === "live" && this.installing));
+    // Nothing of the new watch shows on the old layer while it slides out (layerIn
+    // re-syncs once the new layer is in).
+    this.bootEl.hidden = this.swapping || !(s === "booting" || (s === "live" && this.installing));
     const failed = s === "stopped" && this.launchFailed;
-    const notice = failed || s === "unresponsive";
+    const notice = !this.swapping && (failed || s === "unresponsive");
     this.noticeEl.hidden = !notice;
     if (!notice) return;
     this.noticeMsg.textContent = failed ? "The watch didn't start" : "The watch stopped responding";
@@ -2159,8 +2187,9 @@ export class EmulatorView {
    * Never under reduced motion. Purely visual: nothing in boot or VNC waits on it.
    */
   private setWaking(on: boolean): void {
+    this.wakingWanted = on;
     if (on) this.screenFrame.classList.remove(REVEAL_CLASS);
-    this.screenFrame.classList.toggle(WAKING_CLASS, on && !reducedMotion());
+    this.screenFrame.classList.toggle(WAKING_CLASS, on && !this.swapping && !reducedMotion());
   }
 
   /** First VNC frame: end the sweep and run the one-shot power-on reveal (the class is
@@ -2172,10 +2201,8 @@ export class EmulatorView {
 
   /** Show the new watch's frame (slide, see showFrame), caption and finish row. */
   private applyGeometry(platformId: PlatformId): void {
-    const m = frameModel(platformId);
-    this.captionName.textContent = m.name;
-    this.captionSpec.textContent = m.spec;
     this.showFrame(platformId);
+    this.paintCaption();
     this.buildFinishRow(platformId);
   }
 
@@ -2241,6 +2268,11 @@ export class EmulatorView {
     // disruptive. Relaunch/retry and weather-apply reboots don't route through
     // show(), so they are never suppressed here (see shouldSkipReselect).
     if (shouldSkipReselect(this.currentPlatform, platformId, this.state)) return;
+    // A switch away from a running watch slides to the picked one now, at the pick:
+    // the stop below runs behind the slide and never waits on it. loadChrome/boot
+    // stay after the stop (they take a new bootGen and set the state); their own
+    // applyGeometry then finds the frame already showing (or sliding to) this watch.
+    if (this.state !== "stopped") this.applyGeometry(platformId);
     if (!opts.boot) {
       // Manual mode: switching the model must not orphan a running backend.
       // loadChrome() only disconnects VNC — it leaves qemu/pypkjs/websockify alive
