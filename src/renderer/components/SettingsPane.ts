@@ -28,6 +28,7 @@ import {
 import { LIVE_SUNLIGHT_KEY, LIVE_SUNLIGHT_EVENT } from "../liveSunlight.js";
 import { loadBacklightAlways, loadBacklightMethod, saveBacklightMethod, type KeepaliveMethod } from "../backlightPref.js";
 import { createMicSection, type MicSection } from "./MicSection.js";
+import { createPhoneSection } from "./PhoneSection.js";
 import { LanguagePanel } from "./LanguagePanel.js";
 import { openDialog } from "./ConfirmDialog.js";
 import { planFullLauncherApply } from "../fullLauncherPlan.js";
@@ -1183,9 +1184,12 @@ export class SettingsPane {
     const onMicBoard = (): void => mic.onBoardChange(options.getBoard?.() ?? null);
     window.addEventListener("pebble-studio:board-changed", onMicBoard);
 
+    // Real phone (v3.5.0): connect your own Android phone over USB.
+    const phone = createPhoneSection(window.studio).el;
+
     // #18: mount each section on its tab (Emulator / Settings / Capture).
     const sections: Record<SettingsSectionId, HTMLElement | undefined> = {
-      appearance, watch, time, battery, sim, mic: mic.el, language,
+      appearance, watch, time, battery, sim, mic: mic.el, phone, language,
       health, capture, sdk, keyboard, advanced,
     };
     const hosts: Record<SettingsTab, HTMLElement> = {

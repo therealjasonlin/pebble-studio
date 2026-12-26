@@ -1,9 +1,8 @@
-import type { AdbDevice, PhoneLinkStatus } from "../../shared/phone.js";
+import { ADB_LINK, PHONE_PAUSED, type AdbDevice, type PhoneLinkStatus } from "../../shared/phone.js";
 import { PHONE_APP_PACKAGE, parseDevices, reverseArgs, reverseRemoveArgs, broadcastArgs, type AdbRun } from "./adb.js";
 
-export const PHONE_PAUSED = "Your phone is connected, so Studio's built-in phone is paused. Disconnect it to use this.";
+export { ADB_LINK, PHONE_PAUSED };
 export const ADB_MISSING = "Install Android platform-tools to connect over USB";
-export const ADB_LINK = "https://developer.android.com/tools/releases/platform-tools";
 export const NO_DEVICE = "Plug in your phone and turn on USB debugging";
 export const UNAUTHORIZED = "Accept the USB debugging prompt on your phone";
 export const NO_APP = "Install the Pebble app on your phone first";

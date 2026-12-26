@@ -73,6 +73,25 @@ describe("plugins tab", () => {
     expect(openLog).toHaveBeenCalledWith("u1", "Transit Times");
   });
 
+  it("plugin settings button is disabled with the paused text while a real phone is connected", async () => {
+    let phoneCb: (s: { state: string }) => void = () => {};
+    const { panel } = mount();
+    // mount() built the panel already; re-create it with a phone subscription.
+    Object.assign(studio, { onPhoneStatus: vi.fn((cb: (s: { state: string }) => void) => { phoneCb = cb; return () => {}; }),
+      phoneStatus: vi.fn(async () => ({ state: "connected" })) });
+    panel.dispose();
+    const p2 = createPluginsPanel(studio as never, { openLog: vi.fn() });
+    document.body.replaceChildren(p2.el);
+    await p2.refresh();
+    await settle();
+    const gear = () => p2.el.querySelector<HTMLButtonElement>('[aria-label="Settings for Transit Times"]')!;
+    expect(gear().disabled).toBe(true);
+    expect(gear().title).toBe("Your phone is connected, so Studio's built-in phone is paused. Disconnect it to use this.");
+    phoneCb({ state: "idle" });
+    expect(gear().disabled).toBe(false);
+    expect(gear().title).toBe("");
+  });
+
   it("a rejected settings open is shown as a toast, minus Electron's remote-method prefix", async () => {
     const { panel } = mount();
     await panel.refresh();

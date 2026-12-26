@@ -108,6 +108,25 @@ describe("AppLibrary rows", () => {
     expect(lib.el.querySelector(".lib-error")!.textContent).toBe("Start the emulator to open settings.");
   });
 
+  it("gear is disabled with the paused text while a real phone is connected", async () => {
+    let phoneCb: (s: { state: string }) => void = () => {};
+    Object.assign(studio, {
+      phoneStatus: vi.fn().mockResolvedValue({ state: "idle" }),
+      onPhoneStatus: vi.fn((cb: (s: { state: string }) => void) => { phoneCb = cb; return () => {}; }),
+    });
+    const lib = mount();
+    await lib.refresh();
+    expect(btn(lib, "Settings for a").disabled).toBe(false);
+    phoneCb({ state: "connected" });
+    expect(btn(lib, "Settings for a").disabled).toBe(true);
+    expect(btn(lib, "Settings for a").title).toBe("Your phone is connected, so Studio's built-in phone is paused. Disconnect it to use this.");
+    await lib.refresh(); // a repaint keeps the pause
+    expect(btn(lib, "Settings for a").disabled).toBe(true);
+    phoneCb({ state: "idle" });
+    expect(btn(lib, "Settings for a").disabled).toBe(false);
+    expect(btn(lib, "Settings for a").title).toBe("");
+  });
+
   it("hides Settings while the watch is not live", async () => {
     live = false;
     const lib = mount();

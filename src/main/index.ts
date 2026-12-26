@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, Menu, dialog, session, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, dialog, session, shell, type IpcMainInvokeEvent } from "electron";
+import { isAllowedExternalUrl } from "./externalLinks.js";
 import { allowPermission, allowPermissionCheck } from "./permissionPolicy.js";
 import { writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -82,7 +83,11 @@ function createWindow(): void {
   // popups, so lock both down. A stray link or future XSS therefore cannot
   // navigate this (preload-bearing) window to a remote origin or spawn a new
   // window. The Clay child window has its own equivalent guards.
-  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // The one exception: an allow-listed help link opens in the system browser.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedExternalUrl(url)) void shell.openExternal(url).catch(() => {});
+    return { action: "deny" };
+  });
   win.webContents.on("will-navigate", (e, url) => {
     const allowed = process.env.VITE_DEV_SERVER_URL;
     if (!(allowed && url.startsWith(allowed))) e.preventDefault();

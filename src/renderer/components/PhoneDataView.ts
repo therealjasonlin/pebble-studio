@@ -5,7 +5,7 @@
 import {
   FORM_KEYS,
   type CalendarEventDraft, type FixturesSaveResult, type FixturesState, type FormDrafts, type FormId,
-  type MusicStatus, type MusicTrack, type NotificationDraft, type PhoneStateDraft, type SlotDraft, type WeatherDraft,
+  type MusicStatus, type MusicTrack, type NotificationDraft, type PhoneLinkStatus, type PhoneStateDraft, type SlotDraft, type WeatherDraft,
 } from "../../shared/phone.js";
 import type { SimEnvConfig } from "../../shared/simEnv.js";
 import { button } from "../ui/button.js";
@@ -21,6 +21,9 @@ export interface PhoneDataApi {
   musicStatus(): Promise<MusicStatus>;
   onMusicStatus(cb: (s: MusicStatus) => void): () => void;
   simGet(): Promise<SimEnvConfig>;
+  /** v3.5.0: while a real phone is connected this data is paused (optional for older callers). */
+  phoneStatus?(): Promise<PhoneLinkStatus>;
+  onPhoneStatus?(cb: (s: PhoneLinkStatus) => void): () => void;
 }
 export interface PhoneDataView { el: HTMLElement; dispose(): void; refresh(): Promise<void> }
 
@@ -189,7 +192,11 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
   const loadError = h("p", "pd-load-error pd-error");
   loadError.hidden = true;
   const hint = h("p", "pd-hint", "Values the emulated phone reports to watchfaces and apps.");
-  root.append(loadError, hint);
+  const phoneBanner = h("div", "pd-banner pd-phone-banner", "Your phone is connected, so this data is paused.");
+  phoneBanner.setAttribute("role", "status");
+  phoneBanner.hidden = true;
+  root.append(phoneBanner, loadError, hint);
+  let phonePaused = false;
 
   let st: FixturesState = { fixtures: {}, drafts: {}, rev: 0, watchChanged: [] };
   let music: MusicStatus = { enabled: false, running: false, track: null };
@@ -233,6 +240,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     showError(rt, null);
     const ro = rt.def.readOnly?.() ?? false;
     rt.saveBtn.el.hidden = ro; rt.resetBtn.el.hidden = ro;
+    rt.saveBtn.el.disabled = phonePaused; rt.resetBtn.el.disabled = phonePaused;
   };
   async function reloadForm(rt: FormRuntime): Promise<void> {
     try { st = await api.fixturesGet(); } catch { /* keep the old state */ }
@@ -593,6 +601,18 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     music = m;
     liveMusic?.();
   }));
+
+  // Real phone connected: show the banner and disable every save (main refuses them anyway).
+  const applyPhone = (p: PhoneLinkStatus | null | undefined): void => {
+    if (disposed || !p) return;
+    phonePaused = p.state === "connected";
+    phoneBanner.hidden = !phonePaused;
+    for (const rt of runtimes.values()) { rt.saveBtn.el.disabled = phonePaused; rt.resetBtn.el.disabled = phonePaused; }
+    jsonSave.el.disabled = phonePaused;
+  };
+  const unsubPhone = api.onPhoneStatus?.(applyPhone);
+  if (unsubPhone) unsubs.push(unsubPhone);
+  void api.phoneStatus?.().then(applyPhone).catch(() => {});
 
   void load();
 

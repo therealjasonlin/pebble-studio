@@ -5,6 +5,7 @@ import {
   BridgeUnreachableError,
 } from "../clayClient.js";
 import type { LibraryEntry, PlatformId } from "../../shared/types.js";
+import { PHONE_PAUSED, type PhoneLinkStatus } from "../../shared/phone.js";
 import { icon } from "../ui/icons.js";
 import { segmented, type Segmented } from "../ui/segmented.js";
 import { showToast } from "../ui/toast.js";
@@ -74,6 +75,9 @@ export class AppLibrary {
   /** True while a Clay config round-trip is running — all gears disabled
    * (prevents a second Setup overwriting pypkjs' pending config_callback). */
   private clayInFlight = false;
+  /** True while a real phone is connected (v3.5.0): Studio's built-in phone is
+   * paused, so every gear (Clay / plugin config page) is disabled. */
+  private phonePaused = false;
   /** True while a reinstall is running — all Reinstall buttons disabled. */
   private reinstallInFlight = false;
   /** Monotonic token for refresh(): concurrent refreshes (the apps-changed event
@@ -111,6 +115,14 @@ export class AppLibrary {
     this.isLive = isLive;
     this.onForeground = onForeground;
     this.filter = loadFilter(window.localStorage);
+
+    const onPhone = (st: PhoneLinkStatus | null | undefined): void => {
+      if (!st) return;
+      this.phonePaused = st.state === "connected";
+      this.updateGearButtons();
+    };
+    window.studio.onPhoneStatus?.(onPhone);
+    void window.studio.phoneStatus?.().then(onPhone).catch(() => {});
 
     this.el = document.createElement("div");
     this.el.className = "lib-panel";
@@ -594,9 +606,10 @@ export class AppLibrary {
   /** Re-apply the disabled state to every gear without a full refresh —
    * used to lock the gears while a config round-trip is in flight. */
   private updateGearButtons(): void {
-    const disabled = this.clayInFlight || !this.live();
+    const disabled = this.clayInFlight || this.phonePaused || !this.live();
     for (const btn of this.groupsEl.querySelectorAll<HTMLButtonElement>(".lib-gear")) {
       btn.disabled = disabled;
+      this.applyPausedTitle(btn);
     }
     // The hold-to-clear button stays available at all times; never gate it on liveness.
   }
@@ -706,7 +719,19 @@ export class AppLibrary {
     return section;
   }
 
+  private applyPausedTitle(btn: HTMLButtonElement): void {
+    if (this.phonePaused) btn.title = PHONE_PAUSED;
+    else btn.removeAttribute("title");
+  }
+
   private buildRow(e: LibraryEntry): HTMLLIElement {
+    const li = this.buildRowEl(e);
+    const gear = li.querySelector<HTMLButtonElement>(".lib-gear");
+    if (gear) { gear.disabled ||= this.phonePaused; this.applyPausedTitle(gear); }
+    return li;
+  }
+
+  private buildRowEl(e: LibraryEntry): HTMLLIElement {
     return buildRow(
       e,
       {

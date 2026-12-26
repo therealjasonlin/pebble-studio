@@ -1,4 +1,5 @@
 import type { PlatformId, ButtonId } from "../../shared/types.js";
+import type { PhoneLinkStatus } from "../../shared/phone.js";
 import { FINISHES, frameModel, frameSvg, pusherRect, resolveFinish, type FrameModel } from "../chrome/frames.js";
 import { loadFinish, saveFinish, migrateBezel } from "../chrome/finishStore.js";
 import { frameLayout, fitCaseScale } from "../chrome/frameLayout.js";
@@ -439,6 +440,7 @@ export class EmulatorView {
       <div class="emu-caption" id="emu-caption">
         <b class="emu-caption__name"></b>
         <span class="emu-caption__spec"></span>
+        <span class="emu-phone-chip" role="status" hidden>Phone connected</span>
       </div>
       <div class="emu-finish" id="emu-finish" role="group" aria-label="Finish">
         <div class="emu-finish__swatches"></div>
@@ -570,6 +572,12 @@ export class EmulatorView {
       .addEventListener("click", () => this.setLogFilter(null));
     window.addEventListener(EMU_LOGS_EVENT, this.onEmuLogsChanged);
     // Always subscribe to live lines (cheap); the panel visibility is separate.
+    // Real phone (v3.5.0): the header chip shows only while a phone is connected.
+    const phoneChip = this.caption.querySelector<HTMLElement>(".emu-phone-chip")!;
+    const paintPhone = (st: PhoneLinkStatus | null | undefined): void => { phoneChip.hidden = st?.state !== "connected"; };
+    window.studio.onPhoneStatus?.(paintPhone);
+    void window.studio.phoneStatus?.().then(paintPhone).catch(() => {});
+
     this.appLogDispose = window.studio.onAppLog((line) => {
       this.emuLogLines.push(line);
       const overflow = this.emuLogLines.length - EMU_LOGS_CAP;

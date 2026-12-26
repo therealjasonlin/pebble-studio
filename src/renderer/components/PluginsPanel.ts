@@ -1,7 +1,7 @@
 // Plugins tab. "Installed" lists the emulator's phone-side plugins in three groups
 // (yours, bundled with an app, built in) with a drop zone to add one; "Phone data"
 // is an empty mount point that the phone-data view fills in.
-import type { PluginRow, PluginListResult, PluginInstallResult } from "../../shared/phone.js";
+import { PHONE_PAUSED, type PluginRow, type PluginListResult, type PluginInstallResult, type PhoneLinkStatus } from "../../shared/phone.js";
 import { segmented } from "../ui/segmented.js";
 import { holdButton } from "../ui/holdButton.js";
 import { iconButton } from "../ui/iconButton.js";
@@ -134,6 +134,20 @@ export function createPluginsPanel(
     void install(files.map((f) => api.pathForFile(f)));
   });
 
+  // Real phone connected (v3.5.0): plugin settings pages are paused.
+  let phonePaused = false;
+  const paintGear = (b: HTMLButtonElement): void => {
+    b.disabled = phonePaused;
+    if (phonePaused) b.title = PHONE_PAUSED; else b.removeAttribute("title");
+  };
+  const onPhone = (st: PhoneLinkStatus | null | undefined): void => {
+    if (!st) return;
+    phonePaused = st.state === "connected";
+    for (const b of root.querySelectorAll<HTMLButtonElement>(".plug-settings")) paintGear(b);
+  };
+  const unsubPhone = api.onPhoneStatus?.(onPhone);
+  void api.phoneStatus?.().then(onPhone).catch(() => {});
+
   const buildRow = (r: PluginRow): HTMLElement => {
     const li = el("li", "plug-item");
     li.dataset.uuid = r.uuid;
@@ -155,14 +169,17 @@ export function createPluginsPanel(
 
     const actions = el("div", "plug-actions");
     if (r.configurable) {
-      actions.append(iconButton({
+      const gear = iconButton({
         icon: "gear", label: `Settings for ${r.name}`,
         onClick: () => {
           api.pluginsOpenSettings(r.uuid).catch((err: unknown) => {
             showToast({ message: ipcMessage(err) || "Couldn't open the settings page." });
           });
         },
-      }));
+      });
+      gear.classList.add("plug-settings");
+      paintGear(gear);
+      actions.append(gear);
     }
     const log = el("button", "ui-btn ui-btn--quiet plug-log", "Open log");
     log.type = "button";
@@ -215,6 +232,6 @@ export function createPluginsPanel(
   }
 
   // Dispose the phone view (and its listeners) when the panel is torn down.
-  const tearDown = (): void => { phoneView?.dispose(); phoneView = null; };
+  const tearDown = (): void => { phoneView?.dispose(); phoneView = null; unsubPhone?.(); };
   return { el: root, phoneDataEl, refresh, showPhoneData: () => setView("phone"), dispose: tearDown };
 }

@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createPhoneDataView } from "../../src/renderer/components/PhoneDataView.js";
 import { createPluginsPanel } from "../../src/renderer/components/PluginsPanel.js";
-import type { FixturesState, MusicStatus } from "../../src/shared/phone.js";
+import type { FixturesState, MusicStatus, PhoneLinkStatus } from "../../src/shared/phone.js";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const settle = async () => { for (let i = 0; i < 6; i++) await flush(); };
@@ -13,6 +13,7 @@ const state = (o: Partial<FixturesState> = {}): FixturesState => ({
 
 let fixturesCb: (s: FixturesState) => void = () => {};
 let musicCb: (s: MusicStatus) => void = () => {};
+let phoneCb: (s: PhoneLinkStatus) => void = () => {};
 let api: Record<string, ReturnType<typeof vi.fn>>;
 
 async function mount(st: FixturesState = state(), music: MusicStatus = { enabled: false, running: false, track: null }, sim = { enabled: false }) {
@@ -25,6 +26,8 @@ async function mount(st: FixturesState = state(), music: MusicStatus = { enabled
     musicStatus: vi.fn(async () => music),
     onMusicStatus: vi.fn((cb) => { musicCb = cb; return () => {}; }),
     simGet: vi.fn(async () => sim),
+    phoneStatus: vi.fn(async () => ({ state: "idle" })),
+    onPhoneStatus: vi.fn((cb) => { phoneCb = cb; return () => {}; }),
   };
   const view = createPhoneDataView(api as never);
   document.body.replaceChildren(view.el);
@@ -41,6 +44,27 @@ beforeEach(() => { document.body.innerHTML = ""; });
 afterEach(() => { document.body.innerHTML = ""; });
 
 describe("PhoneDataView", () => {
+  it("phone data banner and disabled saves while connected", async () => {
+    await mount();
+    const banner = () => document.querySelector<HTMLElement>(".pd-phone-banner")!;
+    const saves = () => Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+      .filter((b) => b.textContent?.trim() === "Save" || b.textContent?.trim() === "Reset to defaults");
+    expect(banner().hidden).toBe(true);
+    expect(saves().length).toBeGreaterThan(6);
+    expect(saves().every((b) => !b.disabled)).toBe(true);
+    phoneCb({ state: "connected", label: "Pixel 8" });
+    expect(banner().hidden).toBe(false);
+    expect(banner().textContent).toBe("Your phone is connected, so this data is paused.");
+    expect(saves().every((b) => b.disabled)).toBe(true);
+    // A repaint (watch change) keeps them disabled.
+    fixturesCb(state({ rev: 2, watchChanged: ["phone/phone_state"] }));
+    await settle();
+    expect(saves().every((b) => b.disabled)).toBe(true);
+    phoneCb({ state: "idle" });
+    expect(banner().hidden).toBe(true);
+    expect(saves().every((b) => !b.disabled)).toBe(true);
+  });
+
   it("bad JSON shows error and keeps text", async () => {
     await mount();
     api.fixturesSaveAll.mockResolvedValueOnce({ ok: false, error: "Unexpected token" });

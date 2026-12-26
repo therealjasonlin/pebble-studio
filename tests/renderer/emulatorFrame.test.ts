@@ -19,6 +19,7 @@ const STAGE = { w: 800, h: 700 };
 const px = (n: number): string => `${Math.round(n * 100) / 100}px`;
 
 let button: ReturnType<typeof vi.fn>;
+let phoneCb: ((s: { state: string; label?: string }) => void) | null = null;
 
 function stubStudio(): void {
   button = vi.fn(() => Promise.resolve());
@@ -27,6 +28,7 @@ function stubStudio(): void {
     start: vi.fn(() => Promise.resolve({ host: "localhost", port: 6080, wsPath: "/" })),
     getAppLogHistory: () => Promise.resolve([]),
     activateHealth: () => Promise.resolve({ ok: true, status: 0 }),
+    onPhoneStatus: (cb: (s: { state: string }) => void) => { phoneCb = cb; return () => {}; },
   };
   // Every other StudioApi call: on* subscriptions return a disposer, the rest resolve.
   (window as unknown as { studio: unknown }).studio = new Proxy(known, {
@@ -59,6 +61,21 @@ beforeEach(() => {
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = NoopResizeObserver;
 });
 afterEach(() => { document.body.innerHTML = ""; });
+
+describe("EmulatorView phone chip", () => {
+  it("header chip only while connected", () => {
+    const view = makeView();
+    const chip = view.el.querySelector<HTMLElement>(".emu-phone-chip")!;
+    expect(chip.textContent).toBe("Phone connected");
+    expect(chip.hidden).toBe(true);
+    phoneCb!({ state: "waiting" });
+    expect(chip.hidden).toBe(true);
+    phoneCb!({ state: "connected", label: "Pixel 8" });
+    expect(chip.hidden).toBe(false);
+    phoneCb!({ state: "error" });
+    expect(chip.hidden).toBe(true);
+  });
+});
 
 describe("EmulatorView watch frame", () => {
   it("mounts the frame svg and positions the screen host from frameLayout", async () => {
