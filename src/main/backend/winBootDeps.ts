@@ -166,7 +166,29 @@ export interface WinBootDepsImpl {
    * Provided by createDriver from the SnapshotManager; absent ⇒ no restore.
    */
   restore?: { beforeAttempt: (attempt: number, board: PlatformId) => Promise<string | null> };
+  /**
+   * Whether a pid is running, for the boot's websockify/pypkjs liveness check
+   * (SpawnDeps.deadChild). Injected for tests. Default = {@link isPidAlive}.
+   */
+  pidAlive?: (pid: number) => boolean;
 }
+
+/**
+ * Is `pid` running? Node's `process.kill(pid, 0)` sends no signal, only checks:
+ * ESRCH means gone; EPERM means it exists but isn't ours to signal (alive). Any
+ * other error reads as alive so a probe glitch never fails a good boot.
+ */
+export function isPidAlive(pid: number, kill: (pid: number, signal: 0) => unknown = process.kill.bind(process)): boolean {
+  try {
+    kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as { code?: unknown } | null)?.code !== "ESRCH";
+  }
+}
+
+/** The emulator children whose early exit fails a boot attempt, in spawn order. */
+const BOOT_CHILDREN = ["pypkjs", "websockify"] as const;
 
 /**
  * OUR emulator image names, in TEARDOWN ORDER. The PebbleStudioEmu.exe supervisor
@@ -284,6 +306,17 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
       const raw = await readFile(paths.emuInfo);
       return raw.trim().length > 0 && stateHasLivePid(raw, id);
     }, { timeoutMs, token, timeoutMessage: `timeout waiting for emulator info for ${id}` });
+
+  // A websockify/pypkjs that emu-control recorded for this boot and that has since
+  // exited (bootEmulator checks while waiting for ws :6080 and once at Live).
+  const pidAlive = impl.pidAlive ?? ((pid: number) => isPidAlive(pid));
+  const deadChild = async (id: PlatformId): Promise<string | null> => {
+    const raw = await readFile(paths.emuInfo);
+    for (const name of BOOT_CHILDREN) {
+      if (parseStatePids(raw, { platform: id, names: [name] }).some((pid) => !pidAlive(pid))) return name;
+    }
+    return null;
+  };
 
   const waitForPort = (host: string, port: number, timeoutMs: number, token?: BootToken): Promise<void> =>
     pollUntil(() => checkPortOpen(host, port), {
@@ -448,6 +481,7 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
     diagnose,
     waitForPort,
     waitForEmuInfo,
+    deadChild,
     killAll,
     reap,
     restore: impl.restore,

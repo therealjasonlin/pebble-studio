@@ -756,3 +756,62 @@ describe("bootControl wrapper routing (PEBBLE_QEMU_PATH)", () => {
     expect(wrapped).not.toContain("PEBBLE_QEMU_PATH");
   });
 });
+
+describe("bootEmulator child liveness (websockify / pypkjs exit during boot)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const base = (over: Record<string, unknown>) => ({
+    killAll: async () => {},
+    ensureKeymap: async () => {},
+    bootControl: vi.fn(async () => {}),
+    diagnose: NOPROBE,
+    readBootLog: async () => "",
+    waitForEmuInfo: async () => {},
+    wipe: undefined, // no last-resort wipe: three attempts, then the error
+    ...over,
+  });
+
+  it("dead websockify fails the attempt fast", async () => {
+    vi.useFakeTimers();
+    const steps: string[] = [];
+    // ws :6080 never opens: on its own each attempt would wait the full 30 s.
+    const waitForPort = async (_h: string, port: number) => {
+      if (port !== 6080) return;
+      await new Promise((_, rej) => setTimeout(() => rej(new Error("timeout waiting for localhost:6080")), 30_000));
+    };
+    const deadChild = vi.fn(async () => "websockify");
+    const d = base({ waitForPort, deadChild });
+    const boot = bootEmulator("basalt", d, undefined, (m) => steps.push(m));
+    const settled = boot.catch((e: Error) => e);
+    await vi.advanceTimersByTimeAsync(400); // within one poll interval
+    expect(steps).toContain("Attempt 1 of 3 failed: websockify exited during boot");
+    await vi.advanceTimersByTimeAsync(2_000);
+    const err = await settled;
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe("websockify exited during boot");
+    expect(d.bootControl).toHaveBeenCalledTimes(3);
+    expect(deadChild).toHaveBeenCalledWith("basalt");
+  });
+
+  it("dead pypkjs at Live fails the attempt", async () => {
+    const steps: string[] = [];
+    let wsOpen = false;
+    const waitForPort = async (_h: string, port: number) => { if (port === 6080) wsOpen = true; };
+    // Alive while the ports come up; gone by the time the boot would report Live.
+    const deadChild = vi.fn(async () => (wsOpen ? "pypkjs" : null));
+    await expect(
+      bootEmulator("basalt", base({ waitForPort, deadChild }), undefined, (m) => steps.push(m)),
+    ).rejects.toThrow("pypkjs exited during boot");
+    expect(steps).toContain("Attempt 1 of 3 failed: pypkjs exited during boot");
+    expect(steps).not.toContain("Ready");
+  });
+
+  it("a healthy stack still reaches Ready with the child check wired", async () => {
+    const deadChild = vi.fn(async () => null);
+    const ep = await bootEmulator("basalt", base({ waitForPort: async () => {}, deadChild }));
+    expect(ep).toEqual({ host: "localhost", port: 6080, wsPath: "/" });
+    expect(deadChild).toHaveBeenCalled();
+  });
+});

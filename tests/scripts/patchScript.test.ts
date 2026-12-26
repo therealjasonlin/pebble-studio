@@ -639,8 +639,10 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
       withPatched((text) => {
         const body = method(text, "ManagedEmulatorTransport", "connect");
         expect(body).toContain("time.sleep(0.5 if i else 0)");
-        // The retry window stays 10 x 0.5 s: one extra (immediate) attempt.
-        expect(body).toContain("for i in range(11):");
+        // 15 tries keep the window from the pypkjs spawn at about 7 s, as before.
+        expect(body).toContain("for i in range(15):");
+        // Before each try, a websockify/pypkjs that has exited fails the launch.
+        expect(body).toMatch(/for i in range\(15\):\n[ \t]*time\.sleep\(0\.5 if i else 0\)\n[ \t]*self\._studio_check_children\(\)\n/);
         expect(body).not.toContain("time.sleep(0.5)\n");
         expect(method(text, "ExternalQemuTransport", "connect")).toContain("time.sleep(0.5)\n");
       });
@@ -653,9 +655,9 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
         expect(first.status, first.stderr).toBe(0);
         expect(first.stdout).not.toContain("[skip]");
         const applied = first.stdout.split("\n").filter((l) => l.includes("[apply]"));
-        expect(applied.length).toBeGreaterThanOrEqual(6);
+        expect(applied.length).toBe(6);
         const once = readFileSync(file);
-        expect(once.toString("utf-8").split("Pebble Studio patch 21").length - 1).toBeGreaterThanOrEqual(6);
+        expect(once.toString("utf-8").split("Pebble Studio patch 21").length - 1).toBe(7);
         const c = spawnSync(python, ["-I", "-c", "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[1]+'.pyc', doraise=True)", file], { encoding: "utf-8" });
         expect(c.status, c.stderr).toBe(0);
         const second = spawnSync(python, ["-I", script, "--patch-emulator-timing", file], { encoding: "utf-8" });
@@ -664,6 +666,28 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
         expect(lines.length).toBe(applied.length);
         for (const l of lines) expect(l).toContain("[skip]");
         expect(readFileSync(file).equals(once)).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it.skipIf(noVendor)("full emulator.py patch list twice never re-inserts the tasklist probe", () => {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch21f-"));
+      try {
+        const file = join(dir, "emulator.py");
+        writeFileSync(file, readFileSync(fixture));
+        const first = spawnSync(python, ["-I", script, "--patch-emulator", file], { encoding: "utf-8" });
+        expect(first.status, first.stderr).toBe(0);
+        // The earlier patches are already in the fixture; only patch 21 applies.
+        expect(first.stdout.split("\n").filter((l) => l.includes("[apply]"))).toHaveLength(6);
+        const once = readFileSync(file);
+        const second = spawnSync(python, ["-I", script, "--patch-emulator", file], { encoding: "utf-8" });
+        expect(second.status, second.stderr).toBe(0);
+        expect(second.stdout).not.toContain("[apply]");
+        expect(readFileSync(file).equals(once)).toBe(true);
+        const text = once.toString("utf-8");
+        expect(text).not.toContain('["tasklist"');
+        expect(text.split("# Pebble Studio patch 21 (pid check)").length - 1).toBe(2);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -757,6 +781,60 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
       expect(raised(after.out)).toEqual(raised(before.out));
       expect(after.out).toContain("_spawn_websockify raised \"Couldn't launch websockify:\\nboom: websockify\"");
       expect(after.out).toContain("_spawn_pypkjs raised \"Couldn't launch pypkjs:\\nboom: pypkjs\"");
+    });
+
+    // A Python child takes longer than the 0.05 s post-spawn check to die (bare
+    // interpreter ~60 ms, websockify bad-arg ~190 ms, pypkjs ~530 ms), so connect()
+    // polls the spawned websockify/pypkjs before each try and reports the same error.
+    it.skipIf(noPkg)("child crash during connect is reported", () => {
+      const r = runProbe(true, [
+        "class Child(object):",
+        "    def __init__(self): self.pid = 4242; self.polls = 0; self.returncode = None",
+        "    def poll(self):",
+        "        self.polls += 1",
+        "        if self.polls > 1: self.returncode = 1",
+        "        return self.returncode",
+        "def check_output(cmd, **k): raise subprocess.CalledProcessError(1, cmd, output='boom: ' + cmd[2])",
+        "E.subprocess = types.SimpleNamespace(Popen=lambda *a, **k: Child(), check_output=check_output,",
+        "    STDOUT=subprocess.STDOUT, CalledProcessError=subprocess.CalledProcessError, list2cmdline=subprocess.list2cmdline)",
+        "E.sdk_manager = types.SimpleNamespace(path_for_sdk=lambda v: sys.argv[1])",
+        "E.get_sdk_persist_dir = lambda p, v: sys.argv[1]",
+        "E.get_default_account = lambda: types.SimpleNamespace(is_logged_in=False)",
+        "E.pypkjs_env = lambda account: {}",
+        "slept = []",
+        "E.time = types.SimpleNamespace(sleep=slept.append, time=time.time)",
+        "tries = []",
+        "def refuse(self): tries.append(1); raise E.ConnectionError('refused')",
+        "E.WebsocketTransport.connect = refuse",
+        "def make():",
+        "    t = E.ManagedEmulatorTransport.__new__(E.ManagedEmulatorTransport)",
+        "    t.platform, t.version, t.qemu_port, t.qemu_serial_port, t.pypkjs_port = 'basalt', '4.9', 1, 2, 3",
+        "    t.websockify_pid = t.pypkjs_pid = None",
+        "    return t",
+        "for name in ('_spawn_pypkjs', '_spawn_websockify'):",
+        "    t = make()",
+        "    getattr(t, name)()  # poll() is None at the post-spawn check",
+        "    t._spawn_processes = lambda: None",
+        "    del slept[:], tries[:]",
+        "    try:",
+        "        t.connect()",
+        "    except E.MissingEmulatorError as e:",
+        "        print('%s connect raised %r after %d tries' % (name, str(e), len(tries)))",
+        "    else:",
+        "        raise AssertionError(name + ': connect did not report the crash')",
+        // A healthy stack connects on the first try with no sleep and no extra polls.
+        "t = make(); t._spawn_pypkjs(); t._spawn_websockify()",
+        "t._studio_pypkjs[0].polls = t._studio_websockify[0].polls = -100",
+        "t._spawn_processes = lambda: None",
+        "E.WebsocketTransport.connect = lambda self: tries.append(1)",
+        "del slept[:], tries[:]",
+        "t.connect()",
+        "assert slept == [0] and tries == [1], (slept, tries)",
+      ].join("\n"));
+      expect(r.status, r.out).toBe(0);
+      expect(r.out).toContain("_spawn_pypkjs connect raised \"Couldn't launch pypkjs:\\nboom: pypkjs\" after 0 tries");
+      expect(r.out).toContain("_spawn_websockify connect raised \"Couldn't launch websockify:\\nboom: websockify\" after 0 tries");
+      expect(r.out).toContain("ok");
     });
   });
 });

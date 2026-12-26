@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { makeWinBootDeps, tasklistPids, anythingAlive } from "../../src/main/backend/winBootDeps.js";
+import { makeWinBootDeps, tasklistPids, anythingAlive, isPidAlive } from "../../src/main/backend/winBootDeps.js";
 
 /** Minimal stand-in for a spawned child process (stdout + close/error + kill). */
 function fakeChild() {
@@ -397,5 +397,40 @@ describe("makeWinBootDeps preflight — foreign port-collision guard", () => {
     const portOpen = vi.fn(async (_h: string, p: number) => p === 5901);
     const b = makeWinBootDeps(deps({ portOpen }));
     await expect(b.preflight!()).rejects.toThrow(/5901/);
+  });
+});
+
+describe("makeWinBootDeps deadChild — boot-time child liveness", () => {
+  const state = JSON.stringify({
+    basalt: { "4.9.169": { qemu: { pid: 11 }, pypkjs: { pid: 12 }, websockify: { pid: 13 } } },
+    emery: { "4.9.169": { qemu: { pid: 21 }, pypkjs: { pid: 22 }, websockify: { pid: 23 } } },
+  });
+
+  it("names a dead websockify or pypkjs from this platform's state entry", async () => {
+    const dead = new Set<number>([13]);
+    const pidAlive = vi.fn((pid: number) => !dead.has(pid));
+    const b = makeWinBootDeps(deps({ readFile: vi.fn(async () => state), pidAlive }));
+    expect(await b.deadChild!("basalt")).toBe("websockify");
+    dead.clear(); dead.add(12);
+    expect(await b.deadChild!("basalt")).toBe("pypkjs");
+    dead.clear(); dead.add(22); dead.add(11);
+    // Another platform's dead pypkjs and this platform's qemu are not its business.
+    expect(await b.deadChild!("basalt")).toBeNull();
+    expect(pidAlive).not.toHaveBeenCalledWith(11);
+  });
+
+  it("is null when the state file is missing or has no entry for the platform", async () => {
+    const pidAlive = vi.fn(() => false);
+    expect(await makeWinBootDeps(deps({ pidAlive })).deadChild!("basalt")).toBeNull();
+    const b = makeWinBootDeps(deps({ readFile: vi.fn(async () => state), pidAlive }));
+    expect(await b.deadChild!("chalk")).toBeNull();
+  });
+
+  it("isPidAlive: ESRCH is dead, EPERM and success are alive", () => {
+    const err = (code: string) => () => { throw Object.assign(new Error(code), { code }); };
+    expect(isPidAlive(5, err("ESRCH"))).toBe(false);
+    expect(isPidAlive(5, err("EPERM"))).toBe(true);
+    expect(isPidAlive(5, () => true)).toBe(true);
+    expect(isPidAlive(process.pid)).toBe(true);
   });
 });

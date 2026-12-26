@@ -8,6 +8,7 @@ Usage:  python apply-pebble-tool-patches.py <site-packages-dir>
         python apply-pebble-tool-patches.py --patch-builtin <plugins/builtin.py>
         python apply-pebble-tool-patches.py --patch-websocket <runner/websocket.py>
         python apply-pebble-tool-patches.py --patch-emulator-timing <sdk/emulator.py>
+        python apply-pebble-tool-patches.py --patch-emulator <sdk/emulator.py>   (all emulator.py patches)
 (The --self-test-* modes run patch_file on <dir>/a.py; tests/scripts/patchScript.test.ts.)
 
 Idempotent: re-running is a no-op. Fails loudly ("anchor not found: <patch>",
@@ -67,10 +68,13 @@ Covers (validated Phase 1b, 2026-06-13/14):
                      0x10 0x00 or close (Studio's short-lived helper sockets) does not.
   21   emulator.py  - emu-control timing. ManagedEmulatorTransport drops its fixed
                      sleeps: no 1 s "Codespaces" pause after websockify, the qemu /
-                     websockify / pypkjs post-spawn crash checks wait 0.05 s (a child
-                     that dies at once is still caught by poll()), and connect() tries
-                     at once and sleeps 0.5 s only between retries (11 tries, so the
-                     retry window stays 10 x 0.5 s). _is_pid_running (both transports)
+                     websockify / pypkjs post-spawn crash checks wait 0.05 s, and
+                     connect() tries at once, sleeps 0.5 s only between retries (15
+                     tries: the window from the pypkjs spawn stays about 7 s) and,
+                     before every try, polls the spawned websockify/pypkjs: one that
+                     has exited raises the same "Couldn't launch <name>:" error with
+                     its output (a Python child takes 60-530 ms to die, longer than
+                     the 0.05 s check). _is_pid_running (both transports)
                      asks kernel32 OpenProcess/GetExitCodeProcess instead of spawning
                      tasklist per call. Applied after patches 1+2/9/10, whose text it
                      anchors on. ExternalQemuTransport's own sleeps are unchanged.
@@ -344,141 +348,10 @@ WEBSOCKET_PATCHES = [
 ]
 
 
-# Patch 21 (see the module docstring). Data, like patches 18-20, so the build and
-# the --patch-emulator-timing test mode apply the exact same text. Every anchor is
-# unique in emulator.py (patch_file replaces every occurrence), except the pid
-# probe, which is meant to change in both transports. The pid entry rewrites the
-# earlier "_is_pid_running (both)" patch's output instead of editing that entry,
-# so an already-patched tree re-runs cleanly; its comment keeps the word that
-# entry's sentinel looks for, so re-running never re-inserts the old probe.
-EMULATOR_TIMING_PATCHES = [
-    ("emulator.py connect first, sleep between retries",
-     '        self._spawn_processes()\n'
-     '        for i in range(10):\n'
-     '            time.sleep(0.5)\n',
-     '        self._spawn_processes()\n'
-     '        # Pebble Studio patch 21 (connect): try at once, sleep only between retries;\n'
-     '        # 11 tries keep the old 10 x 0.5 s retry window.\n'
-     '        for i in range(11):\n'
-     '            time.sleep(0.5 if i else 0)\n',
-     "# Pebble Studio patch 21 (connect)"),
-    ("emulator.py no Codespaces pause after websockify",
-     '                self._spawn_websockify()\n'
-     '                # Pause to avoid Connection Refused error in GitHub Codespaces\n'
-     '                time.sleep(1)\n',
-     '                self._spawn_websockify()\n'
-     '                # Pebble Studio patch 21 (codespaces): no fixed pause; Studio waits\n'
-     '                # for the VNC and websocket ports itself.\n',
-     "# Pebble Studio patch 21 (codespaces)"),
-    ("emulator.py qemu crash-check 0.05 s",
-     '                                   **_CHILD_POPEN_KW)\n'
-     '        time.sleep(0.2)\n'
-     '        if process.poll() is not None:\n',
-     '                                   **_CHILD_POPEN_KW)\n'
-     '        # Pebble Studio patch 21 (qemu crash-check): poll() still catches a child that dies at once.\n'
-     '        time.sleep(0.05)\n'
-     '        if process.poll() is not None:\n',
-     "# Pebble Studio patch 21 (qemu crash-check)"),
-    ("emulator.py websockify crash-check 0.05 s",
-     '                                   **_CHILD_POPEN_KW)\n'
-     '        time.sleep(0.5)\n'
-     '        if process.poll() is not None:\n',
-     '                                   **_CHILD_POPEN_KW)\n'
-     '        # Pebble Studio patch 21 (websockify crash-check): poll() still catches a child that dies at once.\n'
-     '        time.sleep(0.05)\n'
-     '        if process.poll() is not None:\n',
-     "# Pebble Studio patch 21 (websockify crash-check)"),
-    # Anchored through the method's end: ExternalQemuTransport._spawn_pypkjs has the
-    # same spawn lines but goes on to record _spawned_pypkjs, and stays unchanged.
-    ("emulator.py pypkjs crash-check 0.05 s",
-     '                                   **_CHILD_POPEN_KW, env=pypkjs_env(account))\n'
-     '        time.sleep(0.5)\n'
-     '        if process.poll() is not None:\n'
-     '            try:\n'
-     "                subprocess.check_output(command, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')\n"
-     '            except subprocess.CalledProcessError as e:\n'
-     "                out = getattr(e, 'stdout', None) or getattr(e, 'output', None)\n"
-     '                raise MissingEmulatorError("Couldn\'t launch pypkjs:\\n{}".format(_to_text(out).strip()))\n'
-     '        self.pypkjs_pid = process.pid\n'
-     '\n'
-     '    def _get_output(self):\n',
-     '                                   **_CHILD_POPEN_KW, env=pypkjs_env(account))\n'
-     '        # Pebble Studio patch 21 (pypkjs crash-check): poll() still catches a child that dies at once.\n'
-     '        time.sleep(0.05)\n'
-     '        if process.poll() is not None:\n'
-     '            try:\n'
-     "                subprocess.check_output(command, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')\n"
-     '            except subprocess.CalledProcessError as e:\n'
-     "                out = getattr(e, 'stdout', None) or getattr(e, 'output', None)\n"
-     '                raise MissingEmulatorError("Couldn\'t launch pypkjs:\\n{}".format(_to_text(out).strip()))\n'
-     '        self.pypkjs_pid = process.pid\n'
-     '\n'
-     '    def _get_output(self):\n',
-     "# Pebble Studio patch 21 (pypkjs crash-check)"),
-    ("emulator.py _is_pid_running via OpenProcess (both)",
-     '        if sys.platform == "win32":\n'
-     '            out = subprocess.run(\n'
-     '                ["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"],\n'
-     '                capture_output=True, text=True,\n'
-     '            ).stdout\n'
-     '            return (\'"%d"\' % pid) in out\n',
-     '        if sys.platform == "win32":\n'
-     '            # Pebble Studio patch 21 (pid check): one kernel32 query instead of\n'
-     '            # spawning tasklist per call. A private WinDLL with typed prototypes:\n'
-     '            # HANDLE is pointer-sized, and the shared windll.kernel32 is untouched.\n'
-     '            import ctypes\n'
-     '            from ctypes import wintypes\n'
-     '            k32 = ctypes.WinDLL("kernel32", use_last_error=True)\n'
-     '            k32.OpenProcess.restype = wintypes.HANDLE\n'
-     '            k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)\n'
-     '            k32.GetExitCodeProcess.restype = wintypes.BOOL\n'
-     '            k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))\n'
-     '            k32.CloseHandle.argtypes = (wintypes.HANDLE,)\n'
-     '            # 0x1000 = PROCESS_QUERY_LIMITED_INFORMATION\n'
-     '            handle = k32.OpenProcess(0x1000, False, int(pid))\n'
-     '            if not handle:\n'
-     '                # 5 = ERROR_ACCESS_DENIED: the process exists but is not ours to open.\n'
-     '                return ctypes.get_last_error() == 5\n'
-     '            try:\n'
-     '                code = wintypes.DWORD()\n'
-     '                if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):\n'
-     '                    return True\n'
-     '                return code.value == 259  # STILL_ACTIVE\n'
-     '            finally:\n'
-     '                k32.CloseHandle(handle)\n',
-     "# Pebble Studio patch 21 (pid check)"),
-]
-
-
-def self_test(mode, d):
-    """--self-test-* modes: drive patch_file on <d>/a.py (contains `x = 1`)."""
-    path = os.path.join(d, "a.py")
-    if mode == "--self-test-missing-anchor":
-        patch_file(path, [("self-test missing anchor", "y = 2", "y = 3", "y = 3")])
-    else:
-        patch_file(path, [("self-test present anchor", "x = 1", "x = 1  # self-test patched",
-                           "self-test patched")])
-
-
-def main(sp):
-    emulator = os.path.join(sp, "pebble_tool", "sdk", "emulator.py")
-    manager  = os.path.join(sp, "pebble_tool", "sdk", "manager.py")
-    sdkinit  = os.path.join(sp, "pebble_tool", "sdk", "__init__.py")
-    wsock    = os.path.join(sp, "pypkjs", "runner", "websocket.py")
-    runtime  = os.path.join(sp, "pypkjs", "javascript", "runtime.py")
-    geoloc   = os.path.join(sp, "pypkjs", "javascript", "navigator", "geolocation.py")
-    browser  = os.path.join(sp, "pebble_tool", "util", "browser.py")
-
-    pmanager = os.path.join(sp, "pypkjs", "runner", "pebble_manager.py")
-    builtin  = os.path.join(sp, "pypkjs", "plugins", "builtin.py")
-    print(f"pebble_manager.py:")
-    patch_file(pmanager, PEBBLE_MANAGER_PATCHES)
-
-    print(f"plugins/builtin.py:")
-    patch_file(builtin, BUILTIN_PATCHES)
-
-    print(f"emulator.py:")
-    patch_file(emulator, [
+# Patches 1+2, 9, 10 and 17b on sdk/emulator.py (see the module docstring). Data,
+# like patches 18-21, so main() and the --patch-emulator test mode apply the exact
+# same text.
+EMULATOR_PATCHES = [
         ("emulator.py shim",
          'logger = logging.getLogger("pebble_tool.sdk.emulator")',
          'logger = logging.getLogger("pebble_tool.sdk.emulator")\n'
@@ -687,7 +560,189 @@ def main(sp):
          '            return\n'
          '        logger.info("Waiting for the firmware to boot.")',
          "_wait_for_qemu_restore"),
-    ])
+]
+
+
+# Patch 21 (see the module docstring). Data, like patches 18-20, so the build and
+# the --patch-emulator-timing test mode apply the exact same text. Every anchor is
+# unique in emulator.py (patch_file replaces every occurrence), except the pid
+# probe, which is meant to change in both transports. The pid entry rewrites the
+# earlier "_is_pid_running (both)" patch's output instead of editing that entry,
+# so an already-patched tree re-runs cleanly; its comment keeps the word that
+# entry's sentinel looks for, so re-running never re-inserts the old probe.
+EMULATOR_TIMING_PATCHES = [
+    # Adds _studio_check_children before connect(): the post-spawn crash checks
+    # below wait 0.05 s, less than a Python child takes to die (bare interpreter
+    # ~60 ms, websockify bad-arg ~190 ms, pypkjs ~530 ms), so connect() polls the
+    # spawned websockify/pypkjs before every try and raises the same "Couldn't
+    # launch <name>:" error, re-running check_output exactly as the post-spawn
+    # check does, so the boot log carries the cause.
+    ("emulator.py connect first, sleep between retries, child check",
+     '    def connect(self):\n'
+     '        self._spawn_processes()\n'
+     '        for i in range(10):\n'
+     '            time.sleep(0.5)\n',
+     '    # Pebble Studio patch 21 (connect): the post-spawn crash checks wait only\n'
+     '    # 0.05 s, less than a Python child takes to die, so before each connect try a\n'
+     '    # spawned websockify/pypkjs that has exited fails the launch with the same\n'
+     '    # error and output. connect() tries at once and sleeps only between retries;\n'
+     '    # 15 tries keep the window from the pypkjs spawn at about 7 s.\n'
+     '    _studio_pypkjs = None\n'
+     '    _studio_websockify = None\n'
+     '\n'
+     '    def _studio_check_children(self):\n'
+     '        for name, child in (("pypkjs", self._studio_pypkjs), ("websockify", self._studio_websockify)):\n'
+     '            if child is None:\n'
+     '                continue\n'
+     '            process, command = child\n'
+     '            if process.poll() is None:\n'
+     '                continue\n'
+     '            try:\n'
+     "                subprocess.check_output(command, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')\n"
+     '            except subprocess.CalledProcessError as e:\n'
+     "                out = getattr(e, 'stdout', None) or getattr(e, 'output', None)\n"
+     '                raise MissingEmulatorError("Couldn\'t launch {}:\\n{}".format(name, _to_text(out).strip()))\n'
+     '            raise MissingEmulatorError("Couldn\'t launch {}: it exited during startup.".format(name))\n'
+     '\n'
+     '    def connect(self):\n'
+     '        self._spawn_processes()\n'
+     '        for i in range(15):\n'
+     '            time.sleep(0.5 if i else 0)\n'
+     '            self._studio_check_children()\n',
+     "# Pebble Studio patch 21 (connect)"),
+    ("emulator.py no Codespaces pause after websockify",
+     '                self._spawn_websockify()\n'
+     '                # Pause to avoid Connection Refused error in GitHub Codespaces\n'
+     '                time.sleep(1)\n',
+     '                self._spawn_websockify()\n'
+     '                # Pebble Studio patch 21 (codespaces): no fixed pause; Studio waits\n'
+     '                # for the VNC and websocket ports itself.\n',
+     "# Pebble Studio patch 21 (codespaces)"),
+    ("emulator.py qemu crash-check 0.05 s",
+     '                                   **_CHILD_POPEN_KW)\n'
+     '        time.sleep(0.2)\n'
+     '        if process.poll() is not None:\n',
+     '                                   **_CHILD_POPEN_KW)\n'
+     '        # Pebble Studio patch 21 (qemu crash-check): poll() still catches a child that dies at once.\n'
+     '        time.sleep(0.05)\n'
+     '        if process.poll() is not None:\n',
+     "# Pebble Studio patch 21 (qemu crash-check)"),
+    ("emulator.py websockify crash-check 0.05 s",
+     '                                   **_CHILD_POPEN_KW)\n'
+     '        time.sleep(0.5)\n'
+     '        if process.poll() is not None:\n'
+     '            try:\n'
+     "                subprocess.check_output(command, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')\n"
+     '            except subprocess.CalledProcessError as e:\n'
+     "                out = getattr(e, 'stdout', None) or getattr(e, 'output', None)\n"
+     '                raise MissingEmulatorError("Couldn\'t launch websockify:\\n{}".format(_to_text(out).strip()))\n'
+     '        self.websockify_pid = process.pid\n',
+     '                                   **_CHILD_POPEN_KW)\n'
+     '        # Pebble Studio patch 21 (websockify crash-check): poll() catches a child that dies at once;\n'
+     '        # connect() keeps polling it (_studio_check_children).\n'
+     '        time.sleep(0.05)\n'
+     '        if process.poll() is not None:\n'
+     '            try:\n'
+     "                subprocess.check_output(command, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')\n"
+     '            except subprocess.CalledProcessError as e:\n'
+     "                out = getattr(e, 'stdout', None) or getattr(e, 'output', None)\n"
+     '                raise MissingEmulatorError("Couldn\'t launch websockify:\\n{}".format(_to_text(out).strip()))\n'
+     '        self.websockify_pid = process.pid\n'
+     '        self._studio_websockify = (process, command)\n',
+     "# Pebble Studio patch 21 (websockify crash-check)"),
+    # Anchored through the method's end: ExternalQemuTransport._spawn_pypkjs has the
+    # same spawn lines but goes on to record _spawned_pypkjs, and stays unchanged.
+    ("emulator.py pypkjs crash-check 0.05 s",
+     '                                   **_CHILD_POPEN_KW, env=pypkjs_env(account))\n'
+     '        time.sleep(0.5)\n'
+     '        if process.poll() is not None:\n'
+     '            try:\n'
+     "                subprocess.check_output(command, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')\n"
+     '            except subprocess.CalledProcessError as e:\n'
+     "                out = getattr(e, 'stdout', None) or getattr(e, 'output', None)\n"
+     '                raise MissingEmulatorError("Couldn\'t launch pypkjs:\\n{}".format(_to_text(out).strip()))\n'
+     '        self.pypkjs_pid = process.pid\n'
+     '\n'
+     '    def _get_output(self):\n',
+     '                                   **_CHILD_POPEN_KW, env=pypkjs_env(account))\n'
+     '        # Pebble Studio patch 21 (pypkjs crash-check): poll() catches a child that dies at once;\n'
+     '        # connect() keeps polling it (_studio_check_children).\n'
+     '        time.sleep(0.05)\n'
+     '        if process.poll() is not None:\n'
+     '            try:\n'
+     "                subprocess.check_output(command, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')\n"
+     '            except subprocess.CalledProcessError as e:\n'
+     "                out = getattr(e, 'stdout', None) or getattr(e, 'output', None)\n"
+     '                raise MissingEmulatorError("Couldn\'t launch pypkjs:\\n{}".format(_to_text(out).strip()))\n'
+     '        self.pypkjs_pid = process.pid\n'
+     '        self._studio_pypkjs = (process, command)\n'
+     '\n'
+     '    def _get_output(self):\n',
+     "# Pebble Studio patch 21 (pypkjs crash-check)"),
+    ("emulator.py _is_pid_running via OpenProcess (both)",
+     '        if sys.platform == "win32":\n'
+     '            out = subprocess.run(\n'
+     '                ["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"],\n'
+     '                capture_output=True, text=True,\n'
+     '            ).stdout\n'
+     '            return (\'"%d"\' % pid) in out\n',
+     '        if sys.platform == "win32":\n'
+     '            # Pebble Studio patch 21 (pid check): one kernel32 query instead of\n'
+     '            # spawning tasklist per call. A private WinDLL with typed prototypes:\n'
+     '            # HANDLE is pointer-sized, and the shared windll.kernel32 is untouched.\n'
+     '            import ctypes\n'
+     '            from ctypes import wintypes\n'
+     '            k32 = ctypes.WinDLL("kernel32", use_last_error=True)\n'
+     '            k32.OpenProcess.restype = wintypes.HANDLE\n'
+     '            k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)\n'
+     '            k32.GetExitCodeProcess.restype = wintypes.BOOL\n'
+     '            k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))\n'
+     '            k32.CloseHandle.argtypes = (wintypes.HANDLE,)\n'
+     '            # 0x1000 = PROCESS_QUERY_LIMITED_INFORMATION\n'
+     '            handle = k32.OpenProcess(0x1000, False, int(pid))\n'
+     '            if not handle:\n'
+     '                # 5 = ERROR_ACCESS_DENIED: the process exists but is not ours to open.\n'
+     '                return ctypes.get_last_error() == 5\n'
+     '            try:\n'
+     '                code = wintypes.DWORD()\n'
+     '                if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):\n'
+     '                    return True\n'
+     '                return code.value == 259  # STILL_ACTIVE\n'
+     '            finally:\n'
+     '                k32.CloseHandle(handle)\n',
+     "# Pebble Studio patch 21 (pid check)"),
+]
+
+
+def self_test(mode, d):
+    """--self-test-* modes: drive patch_file on <d>/a.py (contains `x = 1`)."""
+    path = os.path.join(d, "a.py")
+    if mode == "--self-test-missing-anchor":
+        patch_file(path, [("self-test missing anchor", "y = 2", "y = 3", "y = 3")])
+    else:
+        patch_file(path, [("self-test present anchor", "x = 1", "x = 1  # self-test patched",
+                           "self-test patched")])
+
+
+def main(sp):
+    emulator = os.path.join(sp, "pebble_tool", "sdk", "emulator.py")
+    manager  = os.path.join(sp, "pebble_tool", "sdk", "manager.py")
+    sdkinit  = os.path.join(sp, "pebble_tool", "sdk", "__init__.py")
+    wsock    = os.path.join(sp, "pypkjs", "runner", "websocket.py")
+    runtime  = os.path.join(sp, "pypkjs", "javascript", "runtime.py")
+    geoloc   = os.path.join(sp, "pypkjs", "javascript", "navigator", "geolocation.py")
+    browser  = os.path.join(sp, "pebble_tool", "util", "browser.py")
+
+    pmanager = os.path.join(sp, "pypkjs", "runner", "pebble_manager.py")
+    builtin  = os.path.join(sp, "pypkjs", "plugins", "builtin.py")
+    print(f"pebble_manager.py:")
+    patch_file(pmanager, PEBBLE_MANAGER_PATCHES)
+
+    print(f"plugins/builtin.py:")
+    patch_file(builtin, BUILTIN_PATCHES)
+
+    print(f"emulator.py:")
+    patch_file(emulator, EMULATOR_PATCHES)
     # Patch 21 — emu-control timing (EMULATOR_TIMING_PATCHES). Its anchors are text
     # the patches above produce (_CHILD_POPEN_KW, the tasklist probe), so it must
     # run after them.
@@ -1081,6 +1136,11 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--patch-websocket":
         patch_file(sys.argv[2], WEBSOCKET_PATCHES)
+        raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--patch-emulator":
+        # Exactly main()'s emulator.py sequence: patches 1+2/9/10/17b, then 21.
+        patch_file(sys.argv[2], EMULATOR_PATCHES)
+        patch_file(sys.argv[2], EMULATOR_TIMING_PATCHES)
         raise SystemExit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--patch-emulator-timing":
         patch_file(sys.argv[2], EMULATOR_TIMING_PATCHES)

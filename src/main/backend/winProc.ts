@@ -71,19 +71,24 @@ export function parseTasklistPids(stdout: string): number[] {
  * file is the authoritative source of OUR pids, so killAll force-kills each listed
  * pid by PID instead of leaking the python-hosted bridge + proxy.
  *
+ * `filter` narrows it to one platform and/or process names (e.g. the boot's
+ * websockify/pypkjs liveness check); omitted, every pid is returned.
+ *
  * Pure (no fs) so it is unit-testable; tolerates missing/partial/malformed JSON
  * and non-object shapes at any level without throwing.
  */
-export function parseStatePids(json: string): number[] {
+export function parseStatePids(json: string, filter: { platform?: string; names?: readonly string[] } = {}): number[] {
   const pids = new Set<number>();
   try {
     const root = JSON.parse(json) as unknown;
     if (!root || typeof root !== "object") return [];
-    for (const versions of Object.values(root as Record<string, unknown>)) {
+    for (const [platform, versions] of Object.entries(root as Record<string, unknown>)) {
+      if (filter.platform !== undefined && platform !== filter.platform) continue;
       if (!versions || typeof versions !== "object") continue;
       for (const entry of Object.values(versions as Record<string, unknown>)) {
         if (!entry || typeof entry !== "object") continue;
-        for (const proc of Object.values(entry as Record<string, unknown>)) {
+        for (const [name, proc] of Object.entries(entry as Record<string, unknown>)) {
+          if (filter.names && !filter.names.includes(name)) continue;
           const pid = (proc as { pid?: unknown } | null)?.pid;
           if (typeof pid === "number" && Number.isFinite(pid) && pid > 0) pids.add(pid);
         }

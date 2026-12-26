@@ -78,6 +78,17 @@ describe("parseStatePids", () => {
     expect(parseStatePids(bad)).toEqual([]);
   });
 
+  it("filters to one platform and process names when asked", () => {
+    const multi = JSON.stringify({
+      emery: { "4.9.169": { qemu: { pid: 1 }, pypkjs: { pid: 2 }, websockify: { pid: 3 } } },
+      basalt: { "4.9.169": { qemu: { pid: 4 }, pypkjs: { pid: 5 }, websockify: { pid: 6 } } },
+    });
+    expect(parseStatePids(multi, { platform: "basalt", names: ["websockify"] })).toEqual([6]);
+    expect(parseStatePids(multi, { platform: "emery", names: ["pypkjs", "websockify"] }).sort()).toEqual([2, 3]);
+    expect(parseStatePids(multi, { platform: "chalk" })).toEqual([]);
+    expect(parseStatePids(multi, { names: ["qemu"] }).sort()).toEqual([1, 4]);
+  });
+
   it("returns [] for empty / malformed / non-object json", () => {
     expect(parseStatePids("")).toEqual([]);
     expect(parseStatePids("{ not json")).toEqual([]);

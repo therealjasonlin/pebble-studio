@@ -200,6 +200,14 @@ export interface SpawnDeps {
    * Absent ⇒ no restore (POSIX/WSL, or snapshots disabled). Never throws.
    */
   restore?: { beforeAttempt: (attempt: number, board: PlatformId) => Promise<string | null> };
+  /**
+   * Native only: the name ("websockify" / "pypkjs") of a child the state file
+   * records for `id` that is no longer running, else null. Checked while waiting
+   * for ws :6080 and once more at Live: a dead one fails the attempt at once
+   * (`<name> exited during boot`) so the retry/wipe path runs without waiting out
+   * the port timeout, and a dead bridge is never reported Live. Absent ⇒ no check.
+   */
+  deadChild?: (id: PlatformId) => Promise<string | null>;
 }
 
 /**
@@ -708,6 +716,28 @@ export async function bootEmulator(
   // 2. Make the tool's VNC keymap path valid.
   step("Preparing keymap…");
   await d.ensureKeymap();
+  // Child liveness (native only, d.deadChild): a websockify/pypkjs that has exited
+  // fails the attempt with "<name> exited during boot". Adds no waiting: it only
+  // races the ws wait with the same poll cadence, and the Live check is one read.
+  const failIfChildDead = async (): Promise<void> => {
+    const dead = d.deadChild ? await d.deadChild(platformId) : null;
+    if (dead) throw new Error(`${dead} exited during boot`);
+  };
+  const watchChildren = async <T>(body: () => Promise<T>): Promise<T> => {
+    if (!d.deadChild) return body();
+    let done = false;
+    const watcher = pollUntil(async () => {
+      if (done) return true;
+      await failIfChildDead();
+      return done;
+    }, { timeoutMs: PORT_TIMEOUT_MS * 2, token });
+    watcher.catch(() => { /* the race below reports it; ignore once body settles */ });
+    try {
+      return await Promise.race([body(), watcher.then(() => new Promise<never>(() => {}))]);
+    } finally {
+      done = true;
+    }
+  };
   // 3+4. Boot the full stack (qemu + pypkjs + websockify) under the pebble tool,
   // then wait for readiness: state file, raw RFB, and the websocket proxy. The
   // token threads into each wait so a cancel interrupts the active loop.
@@ -747,8 +777,10 @@ export async function bootEmulator(
       d.waitForPort("localhost", VNC_RFB_PORT, PORT_TIMEOUT_MS, token),
     );
     await runWithProgress("Waiting for websockify (ws :6080)…", step, d.diagnose, () =>
-      d.waitForPort("localhost", WS_PORT, PORT_TIMEOUT_MS, token),
+      watchChildren(() => d.waitForPort("localhost", WS_PORT, PORT_TIMEOUT_MS, token)),
     );
+    // Once more at Live: the bridge may have died after the ports came up.
+    await failIfChildDead();
     return { host: "localhost", port: WS_PORT, wsPath: "/" };
   };
   // Known flakiness: the managed boot intermittently hangs in pebble-tool's
