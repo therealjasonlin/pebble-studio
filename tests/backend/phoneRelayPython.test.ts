@@ -193,6 +193,33 @@ assert lines == [], lines
 `));
   }, T);
 
+  // Security round B4: a web page can POST to the relay's loopback port (no-cors) with
+  // the relay's framing in the body. The parser skips non-frame bytes, so the HTTP
+  // preamble must end the connection before any open frame is honoured.
+  it("a connection that opens like an HTTP request never connects", () => {
+    expectOk(runProbe(String.raw`
+ph, wss, lines, res, t = start_session()
+ph.s.sendall(b'POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\n\r\n' + m.frame('P', 0, b'\x02'))
+t.join(5)
+assert not t.is_alive()
+assert wss == [], wss
+assert 'CONNECTED' not in lines, lines
+assert res.get('r') == 'refused', res
+`));
+  }, T);
+
+  it("log text before the open frame still connects", () => {
+    expectOk(runProbe(String.raw`
+ph, wss, lines, res, t = start_session()
+ph.s.sendall(b'I/PebbleRelay: starting\n')
+ph.send('P', 0, b'\x02')
+ph.until(('P', 0, b'\x02'))
+wait(lambda: lines == ['CONNECTED'])
+ph.send('P', 0, b'\x03')
+t.join(5)
+`));
+  }, T);
+
   it("session relays both ways", () => {
     expectOk(runProbe(String.raw`
 WATCH = b'\x00\x05\x00\x10hello'

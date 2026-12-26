@@ -19,7 +19,7 @@
  * String.raw: the Python keeps its own backslash escapes. It must contain no
  * backtick and no dollar-brace.
  */
-export const PHONE_RELAY_PY = String.raw`import sys, os, socket, threading, base64, binascii, zlib, select, struct, time
+export const PHONE_RELAY_PY = String.raw`import sys, os, re, socket, threading, base64, binascii, zlib, select, struct, time
 
 ESC = 0x1b
 MTU = 512
@@ -28,6 +28,10 @@ RESEND_S = 1.0
 SEND_TIMEOUT_S = 20.0
 OPEN_TIMEOUT_S = 15.0
 MAX_B64 = 1024
+# A web page can POST to this loopback port with our framing in the body (the parser
+# skips non-frame bytes). A connection that opens like an HTTP request is not a phone.
+HTTP_REQUEST = re.compile(rb'[A-Z]{3,10} [^ ]+ HTTP/')
+PREAMBLE_MAX = 64
 PASSTHROUGH_ON = b'\x10\x01'
 PASSTHROUGH_OFF = b'\x10\x00'
 
@@ -203,6 +207,7 @@ def run_session(sock, ws_connect, out):
             end('emulator-closed')
 
     parser = FrameParser()
+    preamble = bytearray()
     reasm = PpReassembler()
     last_seq = None
     accepted = time.monotonic()
@@ -226,6 +231,12 @@ def run_session(sock, ws_connect, out):
             if not data:
                 end('closed')
                 break
+            if not state['open'] and len(preamble) < PREAMBLE_MAX:
+                preamble += data[:PREAMBLE_MAX - len(preamble)]
+                if HTTP_REQUEST.match(bytes(preamble)):
+                    # Ends only this connection, silently: the relay keeps listening for the phone.
+                    end('refused')
+                    break
             for channel, seq, payload in parser.feed(data):
                 if done.is_set():
                     break
