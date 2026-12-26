@@ -80,7 +80,8 @@ Covers (validated Phase 1b, 2026-06-13/14):
                      anchors on. ExternalQemuTransport's own sleeps are unchanged.
   22   websocket.py + emulator.py + pebble_studio_origin.py - local websockets
                      refuse other web pages. Browsers let any page open a websocket
-                     to 127.0.0.1, so the pypkjs phone socket (handle_ws) and
+                     to 127.0.0.1, so every pypkjs websocket (handle_ws: the phone
+                     socket and the config-page bridge) and
                      websockify (the watch screen on :6080, via the written
                      pebble_studio_origin.StudioOrigin --auth-plugin) accept only
                      Origin file:// (Studio's window), http(s)://localhost or
@@ -354,15 +355,17 @@ WEBSOCKET_PATCHES = [
      "                self._studio_passthrough_off()\n"
      "            del self.websockets[i]\n",
      "# Pebble Studio patch 20 (drop)"),
-    ("websocket.py phone socket refuses foreign origins",
-     "        if environ['PATH_INFO'] == '/':\n"
-     "            ws = Websocket(environ['wsgi.websocket'])\n",
-     "        if environ['PATH_INFO'] == '/':\n"
-     "            # Pebble Studio patch 22: browsers let ANY web page open a websocket to\n"
-     "            # 127.0.0.1, and this socket can install apps and drive the watch. Only\n"
-     "            # Studio's window (file://), loopback pages and non-browser clients (no\n"
-     "            # Origin; websocket-client sends http://localhost:<port>) get in.\n"
-     "            # gevent-websocket has already upgraded, so a refusal closes the socket.\n"
+    ("websocket.py websockets refuse foreign origins",
+     "    def handle_ws(self, environ, start_response):\n"
+     "        if environ['PATH_INFO'].startswith('/config/'):\n",
+     "    def handle_ws(self, environ, start_response):\n"
+     "        # Pebble Studio patch 22: browsers let ANY web page open a websocket to\n"
+     "        # 127.0.0.1. The phone socket (/) installs apps and drives the watch; a\n"
+     "        # config page's /config/<uuid>/bridge talks to the app's PKJS. Only Studio's\n"
+     "        # window (file://), loopback pages and non-browser clients (no Origin;\n"
+     "        # websocket-client sends http://localhost:<port>) get a websocket here.\n"
+     "        # gevent-websocket has already upgraded, so a refusal closes the socket.\n"
+     "        if environ.get('wsgi.websocket') is not None:\n"
      "            import re as _studio_re\n"
      "            _studio_origin = environ.get('HTTP_ORIGIN')\n"
      "            if _studio_origin is not None and not _studio_re.fullmatch(\n"
@@ -373,7 +376,7 @@ WEBSOCKET_PATCHES = [
      "                except Exception:\n"
      "                    pass\n"
      "                return []\n"
-     "            ws = Websocket(environ['wsgi.websocket'])\n",
+     "        if environ['PATH_INFO'].startswith('/config/'):\n",
      "Pebble Studio patch 22"),
 ]
 

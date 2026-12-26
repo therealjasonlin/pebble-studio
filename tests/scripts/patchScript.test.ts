@@ -887,14 +887,25 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
           "opened = []",
           "r.on_open = lambda ws, *a, **k: opened.append(ws)",
           "r.on_close = lambda ws: None",
-          "def go(origin):",
-          "    raw = Raw(); env = {'PATH_INFO': '/', 'wsgi.websocket': raw}",
+          "class Pages(object):",
+          "    def handle(self, environ, start_response): opened.append('page'); return []",
+          "r.config_pages = Pages()",
+          "def go(origin, path='/'):",
+          "    raw = Raw(); env = {'PATH_INFO': path, 'wsgi.websocket': raw}",
           "    if origin is not None: env['HTTP_ORIGIN'] = origin",
           "    del opened[:]",
           "    W.WebsocketRunner.handle_ws(r, env, lambda *a: None)",
           "    return (len(opened) == 1, raw.closed)",
+          "BRIDGE = '/config/0123abcd-0123-4abc-8def-0123456789ab/bridge'",
           ...ALLOWED.map((o) => `assert go(${o}) == (True, False), ${o}`),
           ...REFUSED.map((o) => `assert go(${o}) == (False, True), ${o}`),
+          // The config-page bridge is a websocket too (Pebble.sendMessage into the app's PKJS).
+          ...ALLOWED.map((o) => `assert go(${o}, BRIDGE) == (True, False), ('bridge', ${o})`),
+          ...REFUSED.map((o) => `assert go(${o}, BRIDGE) == (False, True), ('bridge', ${o})`),
+          // A plain (non-websocket) config page GET is unaffected by any Origin.
+          "opened[:] = []",
+          "W.WebsocketRunner.handle_ws(r, {'PATH_INFO': BRIDGE[:-6], 'HTTP_ORIGIN': 'https://evil.example'}, lambda *a: None)",
+          "assert opened == ['page'], opened",
           "print('ok')",
         ].join("\n"));
         const r = spawnSync(python, ["-I", driver, dir], { encoding: "utf-8" });
