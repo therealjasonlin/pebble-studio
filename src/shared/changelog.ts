@@ -14,6 +14,17 @@ export const CHANGELOG: ChangelogEntry[] = [
   // The 2.x line is the native-Windows track (no WSL); the 1.x line is the
   // WSL-connected track. 2.0.1 is the first native release. 3.0.0 is the first
   // public open-source release. (3.0.6 was never released.)
+  { version: "3.6.1", date: "2026-12-26", changes: [
+    "Security: web pages open in your browser can no longer reach the emulator. The phone connection, the watch screen and the emulator's control port now need a secret that only Studio has, and the emulator's debugger port is off.",
+    "Security: each app's settings page runs on its own web address, so one app's page can't read another's.",
+    "Security: settings windows can't open Bluetooth device pickers, and they close cleanly when the emulator stops.",
+    "Connecting an Android phone over USB starts reliably.",
+    "Stop, Launch and Clear watch no longer trip over each other, and Launch right after stopping a clear just works.",
+    "The watch screen reconnects after the emulator restarts itself to recover an install.",
+    "Stopping the emulator no longer interrupts a Pebble SDK download.",
+    "Installing several plugins at once shows progress and installs them in turn.",
+    "Language pack downloads are checked against their published checksum.",
+  ] },
   { version: "3.6.0", date: "2026-12-26", changes: [
     "Watches boot about three times as fast: a launch from a saved snapshot takes about 1 second instead of 3.7, and the watch screen shows up in about 1.7 seconds instead of 4.2.",
     "Switching watches takes about 1.3 seconds instead of 5.5, and clicking Launch while the old watch is still shutting down now just works instead of being ignored.",
