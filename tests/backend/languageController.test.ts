@@ -762,3 +762,34 @@ describe("rebble catalog cache written atomically", () => {
     expect(renames[0]).toMatch(/\.tmp-[0-9a-f]+$/);
   });
 });
+
+describe("core pack pin checks the normalized URL", () => {
+  const base = "https://github.com/coredevices/pebbleos-translations/releases/";
+  const bad: Record<string, string> = {
+    "dot-dot traversal": `${base}../../../someone/else/releases/download/x/a.pbl`,
+    "%2e%2e traversal": `${base}%2e%2e/%2E%2e/../someone/else/releases/download/x/a.pbl`,
+    "backslash traversal": `${base}..\\..\\..\\someone\\else\\a.pbl`,
+    "encoded slash": `${base}download%2f..%2f..%2fx/a.pbl`,
+    "encoded backslash": `${base}download%5C..%5Cx/a.pbl`,
+  };
+  for (const [name, url] of Object.entries(bad)) {
+    it(`refuses ${name} without fetching or writing`, async () => {
+      const fetchFn: FetchFn = vi.fn();
+      const { ctl, files } = make({ fetchFn });
+      await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry({ url }) })).rejects.toThrow(/Core Devices/);
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(packFiles(files)).toEqual([]);
+    });
+  }
+
+  it("follows GitHub's 302 to release-assets.githubusercontent.com from a pinned URL and installs", async () => {
+    const seen: string[] = [];
+    const fetchFn: FetchFn = async (url) => {
+      seen.push(url);
+      return url.startsWith("https://github.com/") ? redirect("https://release-assets.githubusercontent.com/a/b?x=1") : bytesResponse(GOOD_PACK);
+    };
+    const { ctl } = make({ fetchFn, spawn: okSpawn() });
+    expect(await ctl.installPack("emery", { source: "catalog", entry: coreEntry() })).toEqual({ language: "fr_FR" });
+    expect(seen[1]).toMatch(/^https:\/\/release-assets\.githubusercontent\.com\//);
+  });
+});

@@ -650,9 +650,14 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
    * without a sha256 (a re-assert of a persisted selection) is only accepted from
    * Studio's own previously verified download. */
   async function resolveCorePack(board: string, boardDir: string, entry: CatalogEntry): Promise<string> {
-    const url = entry.url ?? entry.file;
-    if (!isCoreUrl(url)) throw new Error(CORE_NOT_ALLOWED);
-    if (!url.startsWith(CORE_PACK_PREFIX)) throw new Error(CORE_PIN_ERROR);
+    const rawUrl = entry.url ?? entry.file;
+    if (!isCoreUrl(rawUrl)) throw new Error(CORE_NOT_ALLOWED);
+    // Pin the PARSED, normalized URL (resolves `..` / `%2e%2e`), and refuse anything
+    // that smuggles a separator. From here on only `url` (the normalized href) is used.
+    const url = new URL(rawUrl).href;
+    if (!url.startsWith(CORE_PACK_PREFIX) || /%2f|%5c|\\/i.test(rawUrl) || /%2f|%5c/i.test(url)) {
+      throw new Error(CORE_PIN_ERROR);
+    }
     const tag = createHash("sha256").update(url).digest("hex").slice(0, 12);
     const dst = winPath.join(boardDir, `core-${tag}-${baseName(url).replace(/[^\w.-]/g, "_")}`);
     const existing = await fs.stat(dst);
