@@ -1,6 +1,7 @@
 import { ipcMain, app, dialog, shell, BrowserWindow, nativeTheme, type IpcMainInvokeEvent } from "electron";
 import path from "node:path";
 import fs from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { AppLogStream } from "./backend/appLogStream.js";
 import { createDriver } from "./backend/createDriver.js";
 import type { AppLogHandle, BackendDriver } from "./backend/BackendDriver.js";
@@ -55,6 +56,9 @@ import { PluginController, kickPluginReassert } from "./backend/pluginController
 import { MicController } from "./backend/micController.js";
 import { MusicBridge } from "./backend/musicBridge.js";
 import { PhonePrefs } from "./phonePrefs.js";
+import { PhoneLink, NEEDS_NATIVE } from "./backend/phoneLink.js";
+import { adbCandidates, makeAdb } from "./backend/adb.js";
+import { makePhoneHandlers, pausedGuard, phonePaused } from "./phoneIpc.js";
 import { applyMicPermission, reapplyMicPermissions, normalizeUuid, createSerialQueue } from "./micPermissions.js";
 import { boardHasMic, type MicPermission, type MicPermissionRow, type MicSource } from "../shared/phone.js";
 
@@ -413,12 +417,41 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     emit: (s) => { getMainWindow()?.webContents.send("music:status", s); },
     backendKind: () => (driverKind === "windows-native" ? "windows-native" : "other"),
   });
+  // v3.5.0 real phone over USB: while connected, Studio's built-in phone features pause (pausedGuard / phonePaused).
+  const phoneLink = new PhoneLink({
+    findAdb: () => adbCandidates(process.env, phonePrefs.adbPath()).find((p) => existsSync(p)) ?? null,
+    adb: (exe) => makeAdb(exe),
+    pypkjsPort: () => (emuLive && driverKind === "windows-native" ? readPypkjsPort(winHostPaths().emuInfo, undefined, currentPlatform ?? undefined) : null), // this board only
+    backendKind: () => (driverKind === "windows-native" ? "windows-native" : "other"),
+    spawnRelay: (args, onLine, onExit) => {
+      const d = requireDriver();
+      if (!d.spawnHelper) throw new Error(NEEDS_NATIVE);
+      const { phoneRelayPath } = deployWinHelpers(path.join(app.getPath("userData"), "helpers"));
+      return d.spawnHelper(phoneRelayPath, args, onLine, onExit);
+    },
+    onConnected: () => { mic.stop(); music.stop(); closeConfigPageWindows(); },
+    onDisconnected: () => { music.onLive(); }, // restarts only if the PC-music pref is on
+    emit: (s) => { getMainWindow()?.webContents.send("phone:status", s); },
+  });
+  const phoneHandlers = makePhoneHandlers({
+    link: phoneLink,
+    pickAdb: async () => {
+      const result = await dialog.showOpenDialog({
+        title: "Choose adb.exe",
+        properties: ["openFile"],
+        filters: [{ name: "adb.exe", extensions: ["exe"] }],
+      });
+      return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
+    },
+    setAdbPath: (p) => phonePrefs.setAdbPath(p),
+  });
   const teardownEmulator = async (opts?: { quit?: boolean }): Promise<void> => {
     if (opts?.quit) quitting = true;
     teardownGen++;
     mic.stop(); // before the driver stops: never leave an emu-mic child feeding a dead emulator
     music.stop();
     closeConfigPageWindows(); // a config page can't outlive its pypkjs
+    void phoneLink.onBoardStopped(); // the relay's pypkjs is going away
     emuLive = false;
     stopFixturesPolling();
     stopAppLog();
@@ -605,6 +638,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   ipcMain.handle("lib:installAll", async (e) => {
     assertMainSender(e);
+    pausedGuard(phoneLink);
     await queueInstall(() => withAppLogPaused(async () => {
       const { installed } = await installLibrary(library.list(), (p) => installWithBridgeRetry(() => driver!.install(p)));
       for (const p of installed) loaded.add(p);
@@ -628,6 +662,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     mic.stop();
     music.stop();
     closeConfigPageWindows(); // the wipe kills the pypkjs these pages talk to
+    void phoneLink.onBoardStopped();
     try { await driver!.stop(); } catch { /* ignore — may already be stopped */ }
     loaded.clear();
     // 2. Wipe all emulator data (all platforms for the current SDK version).
@@ -818,7 +853,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     assertMainSender(e);
     if (quitting) throw new Error("Pebble Studio is shutting down.");
     getPlatform(id); // reject an unknown/injected platform id before it reaches a bash -lc line
-    if (currentPlatform !== id) { mic.stop(); music.stop(); closeConfigPageWindows(); } // a different board: the old emu-mic child is moot
+    if (currentPlatform !== id) { mic.stop(); music.stop(); closeConfigPageWindows(); void phoneLink.onBoardStopped(); } // a different board: the old emu-mic child (and phone link) is moot
     currentPlatform = id; // remembered for clay:phonesimPort's state-file lookup
 
     // Warm-standby fast path: if a pre-boot for THIS board is in flight or ready,
@@ -962,6 +997,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   ipcMain.handle("fixtures:saveForm", async (e, form: FormId, draft: FormDrafts[FormId] | null, baseRev: number, force?: boolean): Promise<FixturesSaveResult> => {
     assertMainSender(e);
+    { const paused = phonePaused(phoneLink); if (paused) return { ok: false, error: paused }; }
     if (typeof form !== "string" || !(form in FORM_KEYS)) return { ok: false, error: `Unknown form "${String(form)}".` };
     await syncSim();
     const r = fixtures.saveForm(form, draft as never, Number(baseRev) || 0, !!force);
@@ -970,6 +1006,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   ipcMain.handle("fixtures:saveAll", async (e, json: string, baseRev: number, force?: boolean): Promise<FixturesSaveResult> => {
     assertMainSender(e);
+    { const paused = phonePaused(phoneLink); if (paused) return { ok: false, error: paused }; }
     if (typeof json !== "string") return { ok: false, error: "Expected JSON text." };
     await syncSim();
     const r = fixtures.saveAll(json, Number(baseRev) || 0, !!force);
@@ -1018,6 +1055,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           mic.stop();
           music.stop();
           closeConfigPageWindows(); // the bridge is going away; so is the page's pypkjs
+          void phoneLink.onBoardStopped();
           backlight.stop();
           time.stop();
           bridgeMonitor.stop();
@@ -1074,11 +1112,17 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       return m;
     },
   });
-  ipcMain.handle("mic:start", async (e, src: MicSource) => { assertMainSender(e); return mic.start(src); });
+  ipcMain.handle("mic:start", async (e, src: MicSource) => {
+    assertMainSender(e);
+    const paused = phonePaused(phoneLink);
+    if (paused) return { running: false, source: null, error: paused };
+    return mic.start(src);
+  });
   ipcMain.handle("mic:stop", async (e) => { assertMainSender(e); return mic.stop(); });
   ipcMain.handle("mic:status", async (e) => { assertMainSender(e); return mic.status(); });
   ipcMain.handle("music:setEnabled", async (e, on: unknown) => {
     assertMainSender(e);
+    if (on === true) { const paused = phonePaused(phoneLink); if (paused) return { ...music.status(), error: paused }; } // turning it off is still allowed
     await backendReady.wait(BACKEND_READY_TIMEOUT_MS); // backendKind() reads driverKind, set by backend:init
     return music.setEnabled(on === true);
   });
@@ -1128,6 +1172,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   ipcMain.handle("plugins:install", async (e, pbwPath: unknown) => {
     assertMainSender(e);
+    pausedGuard(phoneLink);
     if (typeof pbwPath !== "string") throw new Error("invalid plugins:install arguments");
     await assertPbwExists(pbwPath);
     return plugins.install(pbwPath);
@@ -1139,6 +1184,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   ipcMain.handle("emu:install", async (e, pbwPath: string) => {
     assertMainSender(e);
+    pausedGuard(phoneLink);
     await assertPbwExists(pbwPath);
     await assertNotPluginOnly(pbwPath, (p) => pbwCache.get(p)); // plugins install via plugins:install
     // After a pypkjs/WebSocket timeout the bridge is wedged and plain retries keep
@@ -1155,6 +1201,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           mic.stop();
           music.stop();
           closeConfigPageWindows(); // the bridge is going away; so is the page's pypkjs
+          void phoneLink.onBoardStopped();
           backlight.stop();
           time.stop();
           bridgeMonitor.stop();
@@ -1313,10 +1360,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   };
   ipcMain.handle("clay:openConfigPage", async (e, uuid: unknown): Promise<void> => {
     assertMainSender(e);
+    pausedGuard(phoneLink);
     await openConfigFor(e, uuid, "clay:openConfigPage");
   });
   ipcMain.handle("plugins:openSettings", async (e, uuid: unknown): Promise<void> => {
     assertMainSender(e);
+    pausedGuard(phoneLink);
     await openConfigFor(e, uuid, "plugins:openSettings");
   });
   ipcMain.handle("clay:openWindow", async (e, url: string, theme?: unknown): Promise<string> => {
@@ -1572,6 +1621,25 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       const { reverted, info } = await revertFullLauncherOnActiveSdk(await defaultCtx(), { onProgress: sdkProgress });
       return { reverted, info, changed: reverted.length > 0 };
     });
+  });
+
+  // ── Real phone (v3.5.0) ──────────────────────────────────────────────────
+  ipcMain.handle("phone:status", async (e) => {
+    assertMainSender(e);
+    return phoneHandlers.status();
+  });
+  ipcMain.handle("phone:connectUsb", async (e, serial?: unknown) => {
+    assertMainSender(e);
+    await backendReady.wait(BACKEND_READY_TIMEOUT_MS); // backendKind() reads driverKind, set by backend:init
+    return phoneHandlers.connectUsb(serial);
+  });
+  ipcMain.handle("phone:disconnect", async (e) => {
+    assertMainSender(e);
+    return phoneHandlers.disconnect();
+  });
+  ipcMain.handle("phone:pickAdb", async (e) => {
+    assertMainSender(e);
+    return phoneHandlers.pickAdb();
   });
 
   // ── Language packs (native-Windows) ──────────────────────────────────────

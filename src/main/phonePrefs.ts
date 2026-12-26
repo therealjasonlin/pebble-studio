@@ -2,11 +2,11 @@ import { readFileSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import type { MicPermission } from "../shared/phone.js";
 import { normalizeUuid } from "./micPermissions.js";
 
-interface Shape { micPermissions: Record<string, MicPermission>; pcMusic: boolean }
+interface Shape { micPermissions: Record<string, MicPermission>; pcMusic: boolean; adbPath: string | null }
 
-/** `<userData>/phone-prefs.json`: per-app mic permission + the PC-music toggle. Atomic writes. */
+/** `<userData>/phone-prefs.json`: per-app mic permission, the PC-music toggle, the chosen adb.exe. Atomic writes. */
 export class PhonePrefs {
-  private data: Shape = { micPermissions: Object.create(null) as Record<string, MicPermission>, pcMusic: false };
+  private data: Shape = { micPermissions: Object.create(null) as Record<string, MicPermission>, pcMusic: false, adbPath: null };
 
   constructor(private readonly file: string) {
     try {
@@ -16,6 +16,7 @@ export class PhonePrefs {
           for (const [k, v] of Object.entries(j.micPermissions)) { const u = normalizeUuid(k); if (u && (v === "grant" || v === "deny")) this.data.micPermissions[u] = v; }
         }
         this.data.pcMusic = j.pcMusic === true;
+        this.data.adbPath = typeof j.adbPath === "string" && j.adbPath ? j.adbPath : null;
       }
     } catch { /* missing/corrupt → defaults */ }
   }
@@ -34,6 +35,9 @@ export class PhonePrefs {
   nonDefault(): [string, MicPermission][] { return Object.entries(this.data.micPermissions) as [string, MicPermission][]; }
   pcMusic(): boolean { return this.data.pcMusic; }
   setPcMusic(on: boolean): void { this.data.pcMusic = on; this.save(); }
+  /** The adb.exe the user picked, or null (auto-detect from PATH / the Android SDK). */
+  adbPath(): string | null { return this.data.adbPath; }
+  setAdbPath(p: string | null): void { this.data.adbPath = p || null; this.save(); }
 
   private save(): void {
     const tmp = `${this.file}.tmp`;

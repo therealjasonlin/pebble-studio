@@ -16,7 +16,7 @@ import { getPlatform, PLATFORMS } from "../main/backend/emulatorRegistry.js";
 import { detectHostTimezone, type TimeConfig } from "../main/backend/timeController.js";
 import type {
   PluginListResult, PluginInstallResult, FixturesState, FixturesSaveResult, FormId, FormDrafts,
-  MicSource, MicStatus, MicPermission, MicPermissionRow, MusicStatus, UpdateFlags,
+  MicSource, MicStatus, MicPermission, MicPermissionRow, MusicStatus, UpdateFlags, PhoneLinkStatus,
 } from "../shared/phone.js";
 
 interface StudioApi {
@@ -71,6 +71,11 @@ interface StudioApi {
   musicSetEnabled(on: boolean): Promise<MusicStatus>;
   musicStatus(): Promise<MusicStatus>;
   onMusicStatus(cb: (s: MusicStatus) => void): () => void;
+  phoneStatus(): Promise<PhoneLinkStatus>;
+  phoneConnectUsb(serial?: string): Promise<PhoneLinkStatus>;
+  phoneDisconnect(): Promise<PhoneLinkStatus>;
+  phonePickAdb(): Promise<PhoneLinkStatus>;
+  onPhoneStatus(cb: (s: PhoneLinkStatus) => void): () => void;
   updatesGet(): Promise<UpdateFlags>;
   updatesSeen(): Promise<void>;
   onUpdates(cb: (f: UpdateFlags) => void): () => void;

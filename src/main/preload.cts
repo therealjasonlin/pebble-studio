@@ -18,7 +18,7 @@ import type { DownloadProgress as SdkDownloadProgress } from "./backend/sdkDownl
 // Type-only (erased) — v3.4.0 plugins/fixtures/mic/music/updates contract.
 import type {
   PluginListResult, PluginInstallResult, FixturesState, FixturesSaveResult, FormId, FormDrafts,
-  MicSource, MicStatus, MicPermission, MicPermissionRow, MusicStatus, UpdateFlags,
+  MicSource, MicStatus, MicPermission, MicPermissionRow, MusicStatus, UpdateFlags, PhoneLinkStatus,
 } from "../shared/phone.js";
 
 function onEvent<T>(channel: string, cb: (v: T) => void): () => void {
@@ -211,6 +211,11 @@ const studio = {
   musicSetEnabled: (on: boolean): Promise<MusicStatus> => ipcRenderer.invoke("music:setEnabled", on),
   musicStatus: (): Promise<MusicStatus> => ipcRenderer.invoke("music:status"),
   onMusicStatus: (cb: (s: MusicStatus) => void): (() => void) => onEvent("music:status", cb),
+  phoneStatus: (): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:status"),
+  phoneConnectUsb: (serial?: string): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:connectUsb", serial),
+  phoneDisconnect: (): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:disconnect"),
+  phonePickAdb: (): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:pickAdb"),
+  onPhoneStatus: (cb: (s: PhoneLinkStatus) => void): (() => void) => onEvent("phone:status", cb),
   updatesGet: (): Promise<UpdateFlags> => ipcRenderer.invoke("updates:get"),
   updatesSeen: (): Promise<void> => ipcRenderer.invoke("updates:seen"),
   onUpdates: (cb: (f: UpdateFlags) => void): (() => void) => onEvent("updates:changed", cb),

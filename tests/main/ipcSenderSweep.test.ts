@@ -34,4 +34,14 @@ describe("ipc sender sweep", () => {
     expect(count).toBeGreaterThan(60);
     expect(bad).toEqual([]);
   });
+
+  it("the sweep covers the v3.5.0 real-phone channels", () => {
+    const channels = new Set<string>();
+    for (const f of files) {
+      for (const m of readFileSync(join(dir, f), "utf8").matchAll(REG)) channels.add(m[1]);
+    }
+    for (const c of ["phone:status", "phone:connectUsb", "phone:disconnect", "phone:pickAdb"]) {
+      expect(channels.has(c), c).toBe(true);
+    }
+  });
 });

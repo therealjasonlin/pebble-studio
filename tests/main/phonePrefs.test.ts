@@ -43,3 +43,23 @@ describe("phonePrefs uuid keys", () => {
     expect(p.nonDefault()).toEqual([]);
   });
 });
+
+describe("phonePrefs adbPath", () => {
+  it("defaults to null, round-trips, and clears", () => {
+    const f = path.join(mkdtempSync(path.join(tmpdir(), "pp-")), "p.json");
+    const a = new PhonePrefs(f);
+    expect(a.adbPath()).toBeNull();
+    a.setAdbPath("C:\\pt\\adb.exe");
+    a.setPcMusic(true);
+    const b = new PhonePrefs(f);
+    expect(b.adbPath()).toBe("C:\\pt\\adb.exe");
+    expect(b.pcMusic()).toBe(true);
+    b.setAdbPath(null);
+    expect(new PhonePrefs(f).adbPath()).toBeNull();
+  });
+  it("ignores a non-string adbPath on load", () => {
+    const f = path.join(mkdtempSync(path.join(tmpdir(), "pp-")), "p.json");
+    writeFileSync(f, JSON.stringify({ adbPath: 7 }));
+    expect(new PhonePrefs(f).adbPath()).toBeNull();
+  });
+});
