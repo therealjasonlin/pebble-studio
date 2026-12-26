@@ -777,10 +777,12 @@ class PushState:
         self.retry_at = self.now() + self.delay
 
 def tail_events(path, offset):
-    # -> (action events, new offset); a file shorter than offset was truncated: restart at 0.
+    # -> (action events, new offset). A file shorter than offset was rotated: Studio keeps the already-read tail,
+    # so skip to its end and replay nothing (replaying would re-fire old play/pause/next presses).
     try:
-        if os.path.getsize(path) < offset:
-            offset = 0
+        size = os.path.getsize(path)
+        if size < offset:
+            return [], size
         with open(path, 'rb') as f:
             f.seek(offset)
             data = f.read()

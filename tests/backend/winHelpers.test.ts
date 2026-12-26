@@ -245,20 +245,24 @@ describe("pb-music-bridge.py", () => {
     expect(r.stderr).toBe("");
     expect(r.stdout).toContain("OK");
   });
-  it.skipIf(noPy)("music helper: resets offset on truncation", () => {
+  it.skipIf(noPy)("music helper does not replay events after rotation", () => {
     const dir = mkdtempSync(join(tmpdir(), "pb-ev-"));
     const ev = join(dir, "x.events").split(String.fromCharCode(92)).join("/");
     const r = runPy([
       `p = '${ev}'`,
-      "open(p, 'wb').write(b'{\"action\":\"next_track\"}\\n{\"action\":\"set_playing\",\"args\":{\"on\":true}}\\n')",
+      "open(p, 'wb').write(b'{\"action\":\"next_track\"}\\n{\"action\":\"set_playing\",\"args\":{\"on\":true}}\\n{\"action\":\"previous_track\"}\\n')",
       "acts, off = tail_events(p, 0)",
-      "assert [a['action'] for a in acts] == ['next_track', 'set_playing'], acts",
+      "assert [a['action'] for a in acts] == ['next_track', 'set_playing', 'previous_track'], acts",
       "assert off == os.path.getsize(p)",
-      "open(p, 'wb').write(b'{\"action\":\"previous_track\"}\\n')",
+      "open(p, 'wb').write(b'{\"action\":\"set_playing\",\"args\":{\"on\":true}}\\n{\"action\":\"previous_track\"}\\n')",
       "assert os.path.getsize(p) < off",
       "acts, off2 = tail_events(p, off)",
-      "assert [a['action'] for a in acts] == ['previous_track'], acts",
-      "assert off2 == os.path.getsize(p)",
+      "assert acts == [], acts",
+      "assert off2 == os.path.getsize(p), (off2, os.path.getsize(p))",
+      "open(p, 'ab').write(b'{\"action\":\"next_track\"}\\n')",
+      "acts, off3 = tail_events(p, off2)",
+      "assert [a['action'] for a in acts] == ['next_track'], acts",
+      "assert off3 == os.path.getsize(p)",
       "assert tail_events(p + '.missing', 5) == ([], 5)",
       "print('OK')",
     ], ["tail_events"]);
