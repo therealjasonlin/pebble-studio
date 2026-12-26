@@ -44,6 +44,8 @@ export const BOARD_TO_HW = {
 const CATALOG_BASE = "https://lp.rebble.io/v1/languages";
 /** Base used to resolve a catalog entry's `file` when it is not an absolute URL. */
 const REBBLE_ORIGIN = "https://lp.rebble.io/";
+/** Hosts a Rebble catalog `file` may be served from (live entries use binaries.rebble.io). */
+const REBBLE_PACK_HOSTS = ["lp.rebble.io", "binaries.rebble.io"];
 
 /** Core Devices (pebbleos-translations) manifest — the language catalog for the
  * boards Rebble doesn't cover. Packs and the manifest may only come from CORE_ALLOWED_HOSTS. */
@@ -232,9 +234,11 @@ interface RawCatalogEntry {
 /** Reduce the raw catalog to the newest `version` per `ISOLocal`, projecting to
  * CatalogEntry. Malformed rows (no ISOLocal/file) are dropped. */
 export function reduceCatalog(raw: unknown): CatalogEntry[] {
-  if (!Array.isArray(raw)) return [];
+  // Rebble's live endpoint wraps the list as `{"languages":[…]}`; older/test shapes are bare arrays.
+  const list = Array.isArray(raw) ? raw : (raw as { languages?: unknown } | null)?.languages;
+  if (!Array.isArray(list)) return [];
   const byLocale = new Map<string, CatalogEntry>();
-  for (const r of raw as RawCatalogEntry[]) {
+  for (const r of list as RawCatalogEntry[]) {
     if (!r || typeof r !== "object") continue;
     const isoLocal = String(r.ISOLocal ?? "");
     const file = String(r.file ?? "");
@@ -622,14 +626,19 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     // than trusting the renderer (blocks SSRF to arbitrary hosts and plaintext
     // downgrade; relative files resolve against REBBLE_ORIGIN and pass).
     const url = new URL(entry.file, REBBLE_ORIGIN);
-    if (url.protocol !== "https:" || url.host !== new URL(REBBLE_ORIGIN).host) {
+    if (
+      url.protocol !== "https:" ||
+      !REBBLE_PACK_HOSTS.includes(url.hostname) ||
+      url.port !== "" ||
+      url.username !== "" ||
+      url.password !== ""
+    ) {
       throw new Error("Language packs can only be downloaded from the official catalog.");
     }
-    const rebbleHost = new URL(REBBLE_ORIGIN).host;
     const res = await getBoundedBytes(
-      url.toString(),
+      url.href,
       CORE_PACK_MAX_BYTES,
-      (u, hop) => { const h = new URL(u); return h.protocol === "https:" && (hop > 0 || h.host === rebbleHost); },
+      (u, hop) => { const h = new URL(u); return h.protocol === "https:" && (hop > 0 || REBBLE_PACK_HOSTS.includes(h.hostname)); },
     );
     if (!res.ok) throw new Error(`Couldn't download the language pack (HTTP ${res.status}).`);
     const bytes = res.bytes;

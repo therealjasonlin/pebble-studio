@@ -793,3 +793,60 @@ describe("core pack pin checks the normalized URL", () => {
     expect(seen[1]).toMatch(/^https:\/\/release-assets\.githubusercontent\.com\//);
   });
 });
+
+// ---------------------------------------------------------------------------
+// v3.4.1 live fix: Rebble wraps its catalog and serves packs from binaries.rebble.io
+// ---------------------------------------------------------------------------
+describe("rebble wrapped catalog", () => {
+  const wrapped = {
+    languages: [
+      { ISOLocal: "es_ES", file: "https://binaries.rebble.io/lp/dCt5LZg-es_ES.pbl", firmware: "4.0.0", hardware: "spalding", id: "abc", localName: "Español", mobile: {}, name: "Spanish", version: 34 },
+      { ISOLocal: "es_ES", file: "https://binaries.rebble.io/lp/old-es_ES.pbl", firmware: "4.0.0", hardware: "spalding", id: "abd", localName: "Español", mobile: {}, name: "Spanish", version: 30 },
+      { name: "no locale", file: "x.pbl", version: 1 },
+    ],
+  };
+
+  it("reduceCatalog accepts the {languages:[…]} wrapper", () => {
+    expect(reduceCatalog(wrapped)).toEqual([
+      { isoLocal: "es_ES", name: "Spanish", localName: "Español", version: 34, file: "https://binaries.rebble.io/lp/dCt5LZg-es_ES.pbl" },
+    ]);
+    expect(reduceCatalog({ languages: [] })).toEqual([]);
+    expect(reduceCatalog({})).toEqual([]);
+    expect(reduceCatalog(wrapped.languages)).toHaveLength(1); // bare array still fine
+  });
+
+  it("fetchCatalog for chalk returns entries from the wrapped response", async () => {
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(wrapped));
+    const { ctl } = make({ fetchFn });
+    const res = await ctl.fetchCatalog("chalk", "4.4.0");
+    expect(res.entries.map((e) => e.isoLocal)).toEqual(["es_ES"]);
+  });
+
+  const binRef = (file: string) => ({ source: "catalog" as const, entry: { isoLocal: "es_ES", name: "Spanish", localName: "Español", version: 34, file } });
+
+  it("rebble pack downloads from binaries.rebble.io", async () => {
+    const url = "https://binaries.rebble.io/lp/dCt5LZg-es_ES.pbl";
+    const fetchFn = vi.fn<FetchFn>(async () => bytesResponse(Buffer.from([0x13, 0, 0, 0, 9, 9, 9, 9])));
+    const { ctl } = make({ fetchFn, spawn: okSpawn() as unknown as LanguageControllerDeps["spawn"] });
+    await ctl.installPack("basalt", binRef(url));
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(fetchFn.mock.calls[0][0]).toBe(url);
+  });
+
+  for (const bad of [
+    "https://evil.example/x.pbl",
+    "http://binaries.rebble.io/x.pbl",
+    "https://user@binaries.rebble.io/x.pbl",
+    "https://user:pw@lp.rebble.io/x.pbl",
+    "https://binaries.rebble.io.evil.com/x.pbl",
+    "https://binaries.rebble.io:8443/x.pbl",
+  ]) {
+    it(`rebble pack refuses other hosts: ${bad}`, async () => {
+      const fetchFn = vi.fn<FetchFn>();
+      const { ctl, files } = make({ fetchFn });
+      await expect(ctl.installPack("basalt", binRef(bad))).rejects.toThrow("Language packs can only be downloaded from the official catalog.");
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(packFiles(files)).toEqual([]);
+    });
+  }
+});
