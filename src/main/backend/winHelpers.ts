@@ -683,7 +683,6 @@ reader = find_reader()
 
 loop = asyncio.new_event_loop()
 manager = None
-state = PushState()
 
 async def session():
     return manager.get_current_session() if manager else None
@@ -785,6 +784,8 @@ def tail_events(path, offset):
         if isinstance(ev, dict) and 'action' in ev and 'keys' not in ev:
             acts.append(ev)
     return acts, offset
+
+state = PushState()
 
 async def main():
     global manager, ev_off

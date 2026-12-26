@@ -285,3 +285,61 @@ describe("pb-music-bridge.py", () => {
     expect(MUSIC_BRIDGE_PY).toContain("is_alive()");
   });
 });
+
+describe("embedded helpers define names before module-level use", () => {
+  const PY = resolve(__dirname, "../../vendor/pebble-py/PebbleStudioEmu.exe");
+  const hasPy = process.platform === "win32" && existsSync(PY);
+  // AST walk: a module-level statement (outside def/lambda bodies) must not read a name that is
+  // only bound LATER at module level (that is a NameError at start-up).
+  const CHECK_PY = [
+    "import ast, sys, builtins",
+    "tree = ast.parse(open(sys.argv[1], encoding='utf-8').read())",
+    "def binds(st):",
+    "    out = set()",
+    "    for n in ast.walk(st):",
+    "        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): out.add(n.name)",
+    "        elif isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)): out.add(n.id)",
+    "        elif isinstance(n, (ast.Import, ast.ImportFrom)):",
+    "            for a in n.names: out.add((a.asname or a.name).split('.')[0])",
+    "        elif isinstance(n, ast.ExceptHandler) and n.name: out.add(n.name)",
+    "    return out",
+    "def loads(st):",
+    "    out = []",
+    "    def visit(n):",
+    "        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):",
+    "            for d in n.decorator_list: visit(d)",
+    "            for d in n.args.defaults + n.args.kw_defaults:",
+    "                if d is not None: visit(d)",
+    "            return",
+    "        if isinstance(n, ast.Lambda): return",
+    "        if isinstance(n, ast.ClassDef):",
+    "            for b in n.bases: visit(b)",
+    "            return",
+    "        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load): out.append((n.id, n.lineno))",
+    "        for c in ast.iter_child_nodes(n): visit(c)",
+    "    visit(st)",
+    "    return out",
+    "bound = set(dir(builtins)); bad = []",
+    "top = [(st, ({st.name} if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else binds(st))) for st in tree.body]",
+    "allb = set().union(*[b for _, b in top])",
+    "for st, b in top:",
+    "    for name, ln in loads(st):",
+    "        if name not in bound and name in allb and name not in b: bad.append('%s (line %d)' % (name, ln))",
+    "    bound |= b",
+    "print(chr(10).join(bad)); sys.exit(1 if bad else 0)",
+  ].join(String.fromCharCode(10));
+  const helpers: Array<[string, string]> = [
+    ["inputHelperPath", "input"], ["langHelperPath", "lang"], ["clockSyncHelperPath", "clock"], ["musicBridgePath", "music"],
+  ];
+  for (const [key, label] of helpers) {
+    it.skipIf(!hasPy)(`${label} helper has no module-level use-before-define`, () => {
+      const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
+      const deployed = deployWinHelpers(dir) as unknown as Record<string, string>;
+      const script = join(dir, "check-order.py");
+      writeFileSync(script, CHECK_PY, "utf8");
+      const r = spawnSync(PY, ["-I", script, deployed[key]], { encoding: "utf8", windowsHide: true });
+      expect(r.stdout.trim()).toBe("");
+      expect(r.status).toBe(0);
+    });
+  }
+});
