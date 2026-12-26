@@ -123,6 +123,52 @@ describe("plugins tab", () => {
     expect(document.querySelector(".toast")!.textContent).toContain("That app has no plugin");
   });
 
+  // D4: a multi-file install shows progress, and a second pick waits for the first.
+  it("shows install progress per file, then restores the zone", async () => {
+    const { panel } = mount();
+    await panel.refresh();
+    const gates: Array<() => void> = [];
+    studio.pluginsInstall.mockImplementation(() => new Promise((r) => gates.push(() => r({ ok: true, name: "X" }))));
+    studio.pickPbw.mockResolvedValue(["C:\\a.pbw", "C:\\b.pbw"]);
+    const pick = panel.el.querySelector<HTMLButtonElement>(".plug-pick")!;
+    const label = panel.el.querySelector<HTMLElement>(".plug-drop__label")!;
+    const idle = label.textContent;
+    pick.click();
+    await settle();
+    expect(label.textContent).toBe("Installing 1 of 2…");
+    expect(pick.disabled).toBe(true);
+    gates.shift()!();
+    await settle();
+    expect(label.textContent).toBe("Installing 2 of 2…");
+    gates.shift()!();
+    await settle();
+    expect(label.textContent).toBe(idle);
+    expect(pick.disabled).toBe(false);
+  });
+
+  it("files dropped while an install runs are installed after it, one at a time", async () => {
+    const { panel } = mount();
+    await panel.refresh();
+    const gates: Array<() => void> = [];
+    let inFlight = 0, maxInFlight = 0;
+    studio.pluginsInstall.mockImplementation(() => {
+      inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise((r) => gates.push(() => { inFlight--; r({ ok: true, name: "X" }); }));
+    });
+    studio.pickPbw.mockResolvedValueOnce(["C:\\a.pbw"]).mockResolvedValueOnce(["C:\\b.pbw"]);
+    const pick = panel.el.querySelector<HTMLButtonElement>(".plug-pick")!;
+    pick.click();
+    await settle();
+    pick.disabled = false; // a drop needs no button: simulate the second request arriving anyway
+    pick.click();
+    await settle();
+    expect(studio.pluginsInstall).toHaveBeenCalledTimes(1);
+    while (gates.length) { gates.shift()!(); await settle(); }
+    expect(studio.pluginsInstall).toHaveBeenCalledTimes(2);
+    expect(studio.pluginsInstall).toHaveBeenLastCalledWith("C:\\b.pbw");
+    expect(maxInFlight).toBe(1);
+  });
+
   it("not running shows the start hint", async () => {
     const { panel } = mount({ rows: [], running: false });
     await panel.refresh();

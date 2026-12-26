@@ -87,14 +87,35 @@ export function createPluginsPanel(
   dropIcon.append(icon("down", { size: 16 }));
   const pick = el("button", "ui-btn plug-pick", "Choose .pbw");
   pick.type = "button";
-  zone.append(dropIcon, el("span", "plug-drop__label", "Drop a .pbw with a plugin"), pick);
+  const dropLabel = el("span", "plug-drop__label", "Drop a .pbw with a plugin");
+  zone.append(dropIcon, dropLabel, pick);
   const groupsEl = el("div", "plug-groups");
   installed.append(zone, groupsEl);
   root.append(seg.el, installed, phoneDataEl);
 
-  const install = async (paths: string[]): Promise<void> => {
+  // One batch at a time (a drop during an install waits its turn), with the zone
+  // saying which file is going in.
+  let installQueue: Promise<void> = Promise.resolve();
+  const install = (paths: string[]): Promise<void> => {
+    installQueue = installQueue.then(() => installBatch(paths));
+    return installQueue;
+  };
+  const installBatch = async (paths: string[]): Promise<void> => {
+    const idle = dropLabel.textContent;
+    pick.disabled = true;
+    zone.classList.add("busy");
+    try {
+      await installEach(paths);
+    } finally {
+      dropLabel.textContent = idle;
+      pick.disabled = false;
+      zone.classList.remove("busy");
+    }
+  };
+  const installEach = async (paths: string[]): Promise<void> => {
     let any = false;
-    for (const p of paths) {
+    for (const [i, p] of paths.entries()) {
+      dropLabel.textContent = `Installing ${i + 1} of ${paths.length}…`;
       let r: PluginInstallResult;
       try { r = await api.pluginsInstall(p); } catch (err) { r = { ok: false, error: err instanceof Error ? err.message : String(err) }; }
       if (r.ok) { any = true; showToast({ message: r.name ? `Installed ${r.name}` : "Installed" }); }
