@@ -175,8 +175,11 @@ describe("clayThemeIsDark", () => {
 });
 
 describe("configPageUrl", () => {
-  it("builds the pypkjs config page url", () => {
-    expect(configPageUrl(5000, "abc")).toBe("http://localhost:5000/config/abc/");
+  // Patch 22: each app's page gets its own origin (<uuid>.localhost resolves to
+  // loopback), so one app's page can't read another's page, storage or bridge token.
+  it("builds the pypkjs config page url on the app's own localhost origin", () => {
+    const u = "0123abcd-0123-4abc-8def-0123456789AB";
+    expect(configPageUrl(5000, u)).toBe("http://0123abcd-0123-4abc-8def-0123456789ab.localhost:5000/config/0123abcd-0123-4abc-8def-0123456789AB/");
   });
 });
 
@@ -207,6 +210,13 @@ describe("isAllowedConfigNav edge cases", () => {
   it("allows plain loopback on the port", () => {
     expect(isAllowedConfigNav("http://localhost:5000/config/x/", P)).toBe(true);
     expect(isAllowedConfigNav("http://LOCALHOST:5000/x", P)).toBe(true);
+  });
+  it("allows an app's own <uuid>.localhost origin on the port, nothing looser", () => {
+    expect(isAllowedConfigNav("http://0123abcd-0123-4abc-8def-0123456789ab.localhost:5000/config/x/", P)).toBe(true);
+    expect(isAllowedConfigNav("ws://0123ABCD-0123-4abc-8def-0123456789ab.localhost:5000/config/x/bridge/t", P)).toBe(true);
+    expect(isAllowedConfigNav("http://0123abcd-0123-4abc-8def-0123456789ab.localhost:5001/", P)).toBe(false);
+    expect(isAllowedConfigNav("http://evil.localhost:5000/", P)).toBe(false);
+    expect(isAllowedConfigNav("http://a.0123abcd-0123-4abc-8def-0123456789ab.localhost:5000/", P)).toBe(false);
   });
   it("rejects userinfo tricks", () => {
     expect(isAllowedConfigNav("http://localhost:5000@evil.com/", P)).toBe(false);

@@ -284,18 +284,26 @@ export function openClayWindow(
   return win;
 }
 
-/** The page pypkjs serves for a manifest v2 `configPage` app or a plugin. */
+/**
+ * The page pypkjs serves for a manifest v2 `configPage` app or a plugin, on the
+ * app's own origin: `<uuid>.localhost` resolves to loopback, and pypkjs serves an
+ * app's page (and takes its bridge) only there (patch 22), so one app's page can't
+ * read another's page, storage or bridge token.
+ */
 export function configPageUrl(port: number, uuid: string): string {
-  return `http://localhost:${port}/config/${uuid}/`;
+  return `http://${uuid.toLowerCase()}.localhost:${port}/config/${uuid}/`;
 }
 
-/** Navigation allowed inside a config page window: http(s)/ws(s) to loopback on the pypkjs port only. */
+/** An app's own config-page host: `<strict uuid>.localhost`. */
+const UUID_HOST_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.localhost$/i;
+
+/** Navigation allowed inside a config page window: http(s)/ws(s) to loopback (or an app's <uuid>.localhost) on the pypkjs port only. */
 export function isAllowedConfigNav(url: string, port: number): boolean {
   try {
     const u = new URL(url);
     if (!["http:", "https:", "ws:", "wss:"].includes(u.protocol)) return false;
     if (u.username || u.password) return false; // no credentials / userinfo tricks
-    if (u.hostname !== "localhost" && u.hostname !== "127.0.0.1") return false;
+    if (u.hostname !== "localhost" && u.hostname !== "127.0.0.1" && !UUID_HOST_RE.test(u.hostname)) return false;
     const effective = u.port || (u.protocol === "http:" || u.protocol === "ws:" ? "80" : "443");
     return effective === String(port);
   } catch {

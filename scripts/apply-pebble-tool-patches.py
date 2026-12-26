@@ -88,10 +88,11 @@ Covers (validated Phase 1b, 2026-06-13/14):
                      socket (/), a "studio.<token>" subprotocol on websockify (the
                      watch screen on :6080, via the written
                      pebble_studio_origin.StudioOrigin --auth-plugin). A config page's
-                     /config/<uuid>/bridge/<page token> takes only pypkjs's own
-                     loopback origin plus the token minted when that page was served;
-                     pages load only top-level (Sec-Fetch-Dest), never framed, so one
-                     page can't read another's token. libpebble2's WebsocketTransport
+                     page lives on its app's own origin, http://<uuid>.localhost:<port>
+                     (served only there; its /config/<uuid>/bridge/<page token> takes
+                     only that origin plus the token minted when the page was served);
+                     pages load only top-level (Sec-Fetch-Dest), never framed.
+                     libpebble2's WebsocketTransport
                      and pebble-tool's phonesim connection send no Origin
                      (suppress_origin), as does Studio's phone relay.
 (Patches 9-11 remove the Windows Defender firewall prompts for qemu-pebble.exe and
@@ -370,10 +371,10 @@ WEBSOCKET_PATCHES = [
      "        # clients suppress it) and get in. A browser page needs Studio's origin (its\n"
      "        # window's file:// or the dev server's) AND Studio's per-launch token\n"
      "        # (PEBBLE_STUDIO_WS_TOKEN) as ?studio_token= on the phone socket (/). A config\n"
-     "        # page's bridge (/config/<uuid>/bridge/<page token>) takes only this server's\n"
-     "        # own loopback origin, which config pages are served (and remote ones\n"
-     "        # re-served) from; config_pages.py checks its page token. gevent-websocket\n"
-     "        # has already upgraded: a refusal closes the socket.\n"
+     "        # page's bridge (/config/<uuid>/bridge/<page token>) takes only that app's own\n"
+     "        # page origin, http://<uuid>.localhost:<this port> (config_pages.py serves each\n"
+     "        # app's page only there, and checks the page token). gevent-websocket has\n"
+     "        # already upgraded: a refusal closes the socket.\n"
      "        if environ.get('wsgi.websocket') is not None:\n"
      "            import hmac as _studio_hmac, os as _studio_os, re as _studio_re\n"
      "            from urllib.parse import parse_qs as _studio_parse_qs\n"
@@ -381,8 +382,8 @@ WEBSOCKET_PATCHES = [
      "            if _studio_origin is None:\n"
      "                _studio_ok = True\n"
      "            elif environ['PATH_INFO'].startswith('/config/'):\n"
-     "                _studio_ok = _studio_origin in ['http://%s:%s' % (_studio_h, environ.get('SERVER_PORT'))\n"
-     "                                                for _studio_h in ('localhost', '127.0.0.1')]\n"
+     "                _studio_uuid = environ['PATH_INFO'].split('/')[2].lower()\n"
+     "                _studio_ok = _studio_origin.lower() == 'http://%s.localhost:%s' % (_studio_uuid, environ.get('SERVER_PORT'))\n"
      "            else:\n"
      "                _studio_dev = _studio_re.match(r'https?://[^/]+', _studio_os.environ.get('VITE_DEV_SERVER_URL', ''))\n"
      "                _studio_token = _studio_os.environ.get('PEBBLE_STUDIO_WS_TOKEN', '')\n"
@@ -399,7 +400,14 @@ WEBSOCKET_PATCHES = [
      "                    pass\n"
      "                return []\n"
      "        if environ['PATH_INFO'].startswith('/config/'):\n",
-     "_studio_parse_qs(environ"),
+     "_studio_uuid = environ"),
+    ("websocket.py config pages open on their app's own origin",
+     "        return 'http://localhost:%d%s' % (self.port, self.config_pages.path_for(uuid))\n",
+     "        # Pebble Studio patch 22: each app's page on its own origin, <uuid>.localhost\n"
+     "        # (loopback), so one app's page can't read another's; config_pages.py\n"
+     "        # serves a page only there, and handle_ws takes its bridge only from there.\n"
+     "        return 'http://%s.localhost:%d%s' % (str(uuid).lower(), self.port, self.config_pages.path_for(uuid))\n",
+     "%s.localhost:%d%s"),
 ]
 
 # Patch 22 (client half). Studio's and pebble-tool's websocket-client connections
@@ -442,7 +450,7 @@ CONFIG_PAGES_PATCHES = [
      "    def _html(self, uuid):\n"
      "        bridge = self.path_for(uuid) + 'bridge/' + self._studio_bridge_token(uuid)\n",
      "def _studio_bridge_token"),
-    ("config_pages.py bridge needs its page's token; pages only load top-level",
+    ("config_pages.py bridge needs its page's token; pages load only top-level, on their own origin",
      "        if rest == 'bridge' and environ.get('wsgi.websocket') is not None:\n"
      "            ConfigPageSession(self, uuid, environ['wsgi.websocket']).run()\n"
      "            return []\n"
@@ -463,6 +471,11 @@ CONFIG_PAGES_PATCHES = [
      "                return []\n"
      "            ConfigPageSession(self, uuid, environ['wsgi.websocket']).run()\n"
      "            return []\n"
+     "        if rest == '' and (environ.get('HTTP_HOST') or '').rsplit(':', 1)[0].lower() != '%s.localhost' % uuid.lower():\n"
+     "            # Pebble Studio patch 22: an app's page only on its own origin,\n"
+     "            # http://<uuid>.localhost:<port>/, never on a shared or another app's one.\n"
+     "            start_response('404 Not Found', [('Content-Type', 'text/plain')])\n"
+     "            return [b'Open this page at its own address.']\n"
      "        if rest == '' and environ.get('HTTP_SEC_FETCH_DEST', 'document') != 'document':\n"
      "            # Pebble Studio patch 22: a page is served only to a top-level load, so\n"
      "            # another page can't fetch or frame it to read its bridge token.\n"
@@ -475,7 +488,7 @@ CONFIG_PAGES_PATCHES = [
      "                                          ('Cache-Control', 'no-store'),\n"
      "                                          ('X-Frame-Options', 'DENY'),\n"
      "                                          ('Content-Security-Policy', \"frame-ancestors 'none'\")])\n",
-     "HTTP_SEC_FETCH_DEST"),
+     "HTTP_HOST"),
 ]
 
 # Patch 22 (websockify half). websockify --auth-plugin class, written into

@@ -851,10 +851,12 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
     const TOKEN = "t0k-STUDIO";
     const LOOPBACK = ["'http://localhost:5173'", "'http://127.0.0.1:50123'", "'http://localhost'"];
     const FOREIGN = ["'null'", "'https://evil.example'", "'http://localhost.evil.example'", "'http://127.0.0.1.nip.io:80'", "'file://evil'", "''"];
-    // A config page's bridge takes only the loopback origin it is served from (this server's
-    // port, 50123 in the probe), not another local server's pages, nor Studio's window.
-    const SELF = ["'http://127.0.0.1:50123'", "'http://localhost:50123'"];
-    const BRIDGE_REFUSED = [...FOREIGN, "'file://'", "'http://localhost:5173'", "'http://localhost'", "'https://localhost:50123'"];
+    // A config page's bridge takes only its own app's page origin, <uuid>.localhost on this
+    // server's port (50123 in the probe): not the shared loopback origin, not another app's.
+    const SELF = ["'http://0123abcd-0123-4abc-8def-0123456789ab.localhost:50123'", "'http://0123ABCD-0123-4abc-8def-0123456789ab.localhost:50123'"];
+    const BRIDGE_REFUSED = [...FOREIGN, "'file://'", "'http://localhost:5173'", "'http://localhost'", "'http://localhost:50123'",
+      "'http://127.0.0.1:50123'", "'http://99999999-0123-4abc-8def-0123456789ab.localhost:50123'",
+      "'http://0123abcd-0123-4abc-8def-0123456789ab.localhost:50124'", "'https://0123abcd-0123-4abc-8def-0123456789ab.localhost:50123'"];
     const DEV = "http://localhost:5173/";
 
     it("--patch-websocket adds the origin check once and stays idempotent", () => {
@@ -865,7 +867,8 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
         const first = spawnSync(python, ["-I", script, "--patch-websocket", file], { encoding: "utf-8" });
         expect(first.status, first.stderr).toBe(0);
         const once = readFileSync(file, "utf-8");
-        expect(once.split("for _studio_h in").length - 1).toBe(1);
+        expect(once.split("_studio_uuid = environ").length - 1).toBe(1);
+        expect(once.split("%s.localhost:%d%s").length - 1).toBe(1);
         const second = spawnSync(python, ["-I", script, "--patch-websocket", file], { encoding: "utf-8" });
         expect(second.stdout).not.toContain("[apply]");
         expect(readFileSync(file, "utf-8")).toBe(once);
@@ -938,6 +941,13 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
           "opened[:] = []",
           "W.WebsocketRunner.handle_ws(r, {'PATH_INFO': '/config/0123abcd-0123-4abc-8def-0123456789ab/', 'HTTP_ORIGIN': 'https://evil.example'}, lambda *a: None)",
           "assert opened == ['page'], opened",
+          // The page URL pypkjs hands out for an app is on that app's own origin.
+          "class HasPages(object):",
+          "    def has_page(self, uuid): return True",
+          "    path_for = staticmethod(lambda uuid: '/config/%s/' % uuid)",
+          "r.config_pages = HasPages(); r.port = 50123",
+          "u = W.WebsocketRunner.config_page_url(r, '0123ABCD-0123-4abc-8def-0123456789ab')",
+          "assert u == 'http://0123abcd-0123-4abc-8def-0123456789ab.localhost:50123/config/0123ABCD-0123-4abc-8def-0123456789ab/', u",
           "print('PROBE-OK')",
         ].join("\n"));
         const r = spawnSync(python, ["-I", driver, dir], { encoding: "utf-8" });
@@ -996,8 +1006,8 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
           "class WS(object):",
           "    closed = False",
           "    def close(self): self.closed = True",
-          "def get(uuid, dest=None):",
-          "    st = []; env = {'PATH_INFO': '/config/%s/' % uuid}",
+          "def get(uuid, dest=None, host=None):",
+          "    st = []; env = {'PATH_INFO': '/config/%s/' % uuid, 'HTTP_HOST': ('%s.localhost:50123' % uuid) if host is None else host}",
           "    if dest is not None: env['HTTP_SEC_FETCH_DEST'] = dest",
           "    body = b''.join(pages.handle(env, lambda status, headers: st.append((status, dict(headers)))))",
           "    return st[0][0], st[0][1], body.decode()",
@@ -1020,6 +1030,10 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
           "assert bridge(A, 'bridge') == (False, True)",
           "assert bridge(A, 'bridge/') == (False, True)",
           "assert bridge(A, 'bridge/nope') == (False, True)",
+          // An app's page only on its own origin: not the shared loopback one, not another app's.
+          "for host in ('localhost:50123', '127.0.0.1:50123', B + '.localhost:50123', 'evil.example', ''):",
+          "    assert get(A, host=host)[0].startswith('404'), host",
+          "assert get(A, host=A.upper() + '.LOCALHOST:50123')[0].startswith('200')",
           // fetch(), an iframe, a script tag: none gets the page (and so its token).
           "for dest in ('empty', 'iframe', 'frame', 'script', 'object'):",
           "    assert get(A, dest)[0].startswith('403'), dest",
