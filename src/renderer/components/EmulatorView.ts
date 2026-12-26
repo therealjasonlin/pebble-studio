@@ -130,7 +130,11 @@ export { fitScale } from "../chrome/fitScale.js";
 interface BootProgressApi {
   onBootProgress(cb: (msg: string) => void): () => void;
   onBridgeDead(cb: (reason: string) => void): () => void;
+  /** Main rebooted the emulator on its own (install bridge recovery). */
+  onBackendReboot?(cb: (e: BackendRebootEvent) => void): () => void;
 }
+/** A main-process reboot of the running emulator: "begin", then "end" (ok when it is back). */
+export interface BackendRebootEvent { phase: "begin" | "end"; platform: string; ok?: boolean }
 function studioBootProgress(): BootProgressApi {
   return window.studio as unknown as BootProgressApi;
 }
@@ -347,6 +351,7 @@ export class EmulatorView {
   private bootProgressDispose: (() => void) | null = null;
   /** Disposer for the bridge-dead subscription (always active). */
   private bridgeDeadDispose: (() => void) | null = null;
+  private backendRebootDispose: (() => void) | null = null;
   /**
    * Count of externally-driven reboots (the weather-refresh flow, which
    * stops+reboots the emulator entirely in the main process) currently in
@@ -741,6 +746,17 @@ export class EmulatorView {
 
     // H4: subscribe to bridge-dead notifications from the main-process health
     // monitor. Only transition when live — ignore if already stopping/booting.
+    // C4: install bridge recovery stops and restarts the whole stack in main. Hold
+    // off bridge-dead while it runs, then reconnect the screen to the new stack
+    // (websockify went away with the old one). A failed restart only re-arms
+    // bridge-dead; main reports the failure through it.
+    this.backendRebootDispose = studioBootProgress().onBackendReboot?.((ev) => {
+      if (ev.phase === "begin") { this.beginExternalReboot(); return; }
+      const mine = ev.ok === true && ev.platform === this.currentPlatform;
+      void (mine ? this.reconnectAfterClear(ev.platform as PlatformId) : Promise.resolve())
+        .catch((err) => console.warn("[emu] reconnect after reboot failed:", err))
+        .finally(() => this.endExternalReboot());
+    }) ?? null;
     this.bridgeDeadDispose = studioBootProgress().onBridgeDead((reason) => {
       // An external reboot (weather refresh) is tearing the emulator down and
       // back up in the main process; the monitor naturally sees it disappear.

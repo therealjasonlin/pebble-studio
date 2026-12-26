@@ -1242,32 +1242,47 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // install runs unchanged and surfaces its own error.
     const platform = currentPlatform;
     const gen = teardownGen; // a Stop since this install began wins: no recovery reboot after it
+    // C4: the renderer holds off bridge-dead while this restart runs and reconnects
+    // the screen when it ends ok (websockify is replaced along with the stack).
+    const notifyBackendReboot = (ev: { phase: "begin" | "end"; platform: string; ok?: boolean }): void => {
+      getMainWindow()?.webContents.send("emu:backend-reboot", ev);
+    };
     const recoverBridge = platform
       ? (): Promise<void> => preserveAlways(backlight, async () => {
           // The renderer sees no new boot here, so keep the user's always-on
           // backlight across this restart (backlight.stop() clears it).
           console.warn("[install] bridge stopped responding - restarting emulator");
-          emuLive = false;
-          mic.stop();
-          music.stop();
-          closeConfigPageWindows(); // the bridge is going away; so is the page's pypkjs
-          void phoneLink.onBoardStopped();
-          backlight.stop();
-          time.stop();
-          bridgeMonitor.stop();
-          try { await requireDriver().stop(); } catch { /* may already be stopped */ }
+          notifyBackendReboot({ phase: "begin", platform });
+          try {
+            emuLive = false;
+            mic.stop();
+            music.stop();
+            closeConfigPageWindows(); // the bridge is going away; so is the page's pypkjs
+            void phoneLink.onBoardStopped();
+            backlight.stop();
+            time.stop();
+            bridgeMonitor.stop();
+            try { await requireDriver().stop(); } catch { /* may already be stopped */ }
 
-          if (gen !== teardownGen) throw new BootAborted("bridge recovery superseded by a stop");
-          const token: BootToken = { cancelled: false };
-          currentBootToken = token;
-          await trackBoot(requireDriver().start(platform, token));
-          if (token.cancelled) throw new Error("Bridge recovery boot was cancelled.");
-          kickMicPermissions(platform, token);
+            if (gen !== teardownGen) throw new BootAborted("bridge recovery superseded by a stop");
+            const token: BootToken = { cancelled: false };
+            currentBootToken = token;
+            await trackBoot(requireDriver().start(platform, token));
+            if (token.cancelled) throw new Error("Bridge recovery boot was cancelled.");
+            kickMicPermissions(platform, token);
 
-          applyTimeAndCalendar();
-          bridgeMonitor.start(platform);
-          emuLive = true;
-          music.onLive();
+            applyTimeAndCalendar();
+            bridgeMonitor.start(platform);
+            emuLive = true;
+            music.onLive();
+          } catch (err) {
+            notifyBackendReboot({ phase: "end", platform, ok: false });
+            // The old stack is gone and no new one came up: the screen must not stay
+            // live (a Stop that superseded this is already stopping it; ignored there).
+            getMainWindow()?.webContents.send("emu:bridge-dead", "restart after a stuck install failed");
+            throw err;
+          }
+          notifyBackendReboot({ phase: "end", platform, ok: true });
         })
       : undefined;
     await queueInstall(() => {

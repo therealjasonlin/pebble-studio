@@ -75,4 +75,17 @@ describe("ipc.ts lifecycle serialization", () => {
       expect(seg, anchor).toMatch(/gen !== teardownGen/);
     }
   });
+  it("install bridge recovery tells the renderer it rebooted, so the screen reconnects (C4)", () => {
+    const at = src.indexOf("const recoverBridge = platform");
+    const body = src.slice(at, src.indexOf("await queueInstall(", at));
+    const begin = body.indexOf('notifyBackendReboot({ phase: "begin", platform })');
+    const ok = body.indexOf('notifyBackendReboot({ phase: "end", platform, ok: true })');
+    const fail = body.indexOf('notifyBackendReboot({ phase: "end", platform, ok: false })');
+    expect(begin).toBeGreaterThan(-1);
+    expect(begin).toBeLessThan(body.indexOf("requireDriver().stop()"));
+    expect(ok).toBeGreaterThan(body.indexOf("emuLive = true"));
+    expect(fail).toBeGreaterThan(-1);
+    // A failed restart leaves a dead stack behind a live-looking screen: say so.
+    expect(body.slice(fail)).toMatch(/emu:bridge-dead/);
+  });
 });

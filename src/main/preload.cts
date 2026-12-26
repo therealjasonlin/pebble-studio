@@ -177,6 +177,10 @@ const studio = {
     ipcRenderer.on("emu:bridge-dead", handler);
     return () => ipcRenderer.removeListener("emu:bridge-dead", handler);
   },
+  // C4: main rebooted the running emulator itself (install bridge recovery):
+  // "begin", then "end" with ok when the new stack is live. Returns a disposer.
+  onBackendReboot: (cb: (e: { phase: "begin" | "end"; platform: string; ok?: boolean }) => void): (() => void) =>
+    onEvent("emu:backend-reboot", cb),
   // Issue 3: emulator app-log stream. onAppLog subscribes to live lines (returns a
   // disposer); getAppLogHistory back-fills the panel when first opened.
   onAppLog: (cb: (line: string) => void): (() => void) => {
