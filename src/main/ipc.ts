@@ -25,6 +25,8 @@ import { defaultCtx, pebblePyExe } from "./backend/winRuntime.js";
 import { deployWinHelpers } from "./backend/winHelpers.js";
 import { makeLanguageController, type LanguageController, type PackRef, type Selection } from "./backend/languageController.js";
 import { makeLangHandlers, kickLangReassert } from "./langIpc.js";
+import { makeReadyGate } from "./readyGate.js";
+import { makeGatedLangGetter, BACKEND_READY_TIMEOUT_MS } from "./langBackendWait.js";
 import { ensureWinSdkProvisioned, pickSdkVersion, realProvisionFs, readActiveSdkOverride } from "./backend/winSdkProvision.js";
 import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherToActiveSdk, revertFullLauncherOnActiveSdk, importSdkCore, listLocalSdks, useSdk, removeSdk, reapplyOverlayIfStale, restorePendingSdks } from "./backend/sdkController.js";
 import { mergeSdkRows, parseSdkIndex, classifyRemoteRow, BUNDLED_PEBBLE_TOOL_VERSION, type SdkListResult, type SdkRow } from "./backend/sdkCatalog.js";
@@ -64,6 +66,9 @@ let driver: BackendDriver | null = null;
  * emulator state file, mirroring how createDriver decides.
  */
 let driverKind: DriverKind | null = null;
+
+/** Opens when backend:init has set `driverKind` (or failed): startup-time renderer requests wait on it. */
+const backendReady = makeReadyGate();
 
 /**
  * The platform booted by the most recent `emu:start`. clay:phonesimPort uses it
@@ -522,21 +527,24 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   // language helper + interpreter). On WSL / native-Linux getLang resolves null
   // so the handlers surface a clear "not supported" payload instead of crashing.
   let langController: LanguageController | null = null;
-  const getLang = async (): Promise<LanguageController | null> => {
-    if (driverKind !== "windows-native") return null;
-    if (!langController) {
-      const ctx = await defaultCtx();
-      const { langHelperPath } = deployWinHelpers(path.join(app.getPath("userData"), "helpers"));
-      langController = makeLanguageController({
-        userDataDir: app.getPath("userData"),
-        langHelperPath,
-        pythonExe: pebblePyExe(ctx),
-        // The active pypkjs websocket port, or null when the emulator isn't up.
-        readPort: () => readPypkjsPort(winHostPaths().emuInfo),
-      });
-    }
-    return langController;
-  };
+  const getLang = makeGatedLangGetter<LanguageController>({
+    gate: backendReady,
+    getKind: () => driverKind,
+    build: async () => {
+      if (!langController) {
+        const ctx = await defaultCtx();
+        const { langHelperPath } = deployWinHelpers(path.join(app.getPath("userData"), "helpers"));
+        langController = makeLanguageController({
+          userDataDir: app.getPath("userData"),
+          langHelperPath,
+          pythonExe: pebblePyExe(ctx),
+          // The active pypkjs websocket port, or null when the emulator isn't up.
+          readPort: () => readPypkjsPort(winHostPaths().emuInfo),
+        });
+      }
+      return langController;
+    },
+  });
   // Catalog is keyed on the active SDK/firmware version pebble-tool resolves.
   const getLangFwVersion = async (): Promise<string> => {
     try {
@@ -655,9 +663,16 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   const UPDATE_CHECK_DELAY_MS = 5000;
   ipcMain.handle("backend:init", async (e, opts?: { prebootBoard?: PlatformId }) => {
     assertMainSender(e);
-    const { driver: d, kind } = await createDriver();
+    let d: BackendDriver, kind: DriverKind;
+    try {
+      ({ driver: d, kind } = await createDriver());
+    } catch (err) {
+      backendReady.open(); // never leave startup-time waiters hanging
+      throw err;
+    }
     driver = d;
     driverKind = kind;
+    backendReady.open();
     console.log(`[backend] initialized kind=${kind}`);
     // Before any driver start / warm-standby preboot: the fixtures file must carry the sim's weather
     // before pypkjs first spawns (no "weather in two places that disagree").
@@ -1062,7 +1077,11 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   ipcMain.handle("mic:start", async (e, src: MicSource) => { assertMainSender(e); return mic.start(src); });
   ipcMain.handle("mic:stop", async (e) => { assertMainSender(e); return mic.stop(); });
   ipcMain.handle("mic:status", async (e) => { assertMainSender(e); return mic.status(); });
-  ipcMain.handle("music:setEnabled", async (e, on: unknown) => { assertMainSender(e); return music.setEnabled(on === true); });
+  ipcMain.handle("music:setEnabled", async (e, on: unknown) => {
+    assertMainSender(e);
+    await backendReady.wait(BACKEND_READY_TIMEOUT_MS); // backendKind() reads driverKind, set by backend:init
+    return music.setEnabled(on === true);
+  });
   ipcMain.handle("music:status", async (e) => { assertMainSender(e); return music.status(); });
   ipcMain.handle("mic:pickWav", async (e): Promise<string | null> => {
     assertMainSender(e);
