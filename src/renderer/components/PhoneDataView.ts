@@ -369,6 +369,9 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
           sw.set(music.enabled);
           return;
         }
+        // Confirmed: the typed values are being replaced by the PC track, so the form is no longer dirty
+        // (otherwise a later repaint is skipped, Save would store the PC track, and the confirm would reappear).
+        if (on && rt) rt.dirty = false;
         void api.musicSetEnabled(on).then((s) => { music = s; applyLive(); }).catch(() => { sw.set(music.enabled); });
       } });
       sw.el.dataset.role = "pc-music";

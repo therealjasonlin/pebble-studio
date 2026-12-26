@@ -271,6 +271,23 @@ describe("PhoneDataView: polish", () => {
     confirmSpy.mockRestore();
   });
 
+  it("after confirming PC music on, switching it off repaints the form and the next enable does not prompt", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    await mount(state(), { enabled: false, running: false, track: { title: "PC Song", artist: "PC Band", album: "PC LP", playing: true } });
+    type(field("music", "title"), "Typed title");
+    const sw = form("music").querySelector<HTMLElement>(".ui-switch__btn")!;
+    sw.click(); await settle();
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(field("music", "title").value).toBe("PC Song");
+    sw.click(); await settle(); // off again
+    expect(api.musicSetEnabled).toHaveBeenLastCalledWith(false);
+    fixturesCb(state({ rev: 2 })); // a later broadcast must repaint: the form is no longer dirty
+    expect(field("music", "title").value).not.toBe("PC Song");
+    sw.click(); await settle(); // on again with nothing typed
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    confirmSpy.mockRestore();
+  });
+
   it("PC music on a clean Music form needs no confirm", async () => {
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
     await mount();
