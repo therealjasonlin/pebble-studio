@@ -9,6 +9,8 @@ Usage:  python apply-pebble-tool-patches.py <site-packages-dir>
         python apply-pebble-tool-patches.py --patch-websocket <runner/websocket.py>
         python apply-pebble-tool-patches.py --patch-emulator-timing <sdk/emulator.py>
         python apply-pebble-tool-patches.py --patch-emulator <sdk/emulator.py>   (all emulator.py patches)
+        python apply-pebble-tool-patches.py --patch-screenshot <commands/screenshot.py>
+        python apply-pebble-tool-patches.py --write-mongate <dir>
 (The --self-test-* modes run patch_file on <dir>/a.py; tests/scripts/patchScript.test.ts.)
 
 Idempotent: re-running is a no-op. Fails loudly ("anchor not found: <patch>",
@@ -95,6 +97,19 @@ Covers (validated Phase 1b, 2026-06-13/14):
                      libpebble2's WebsocketTransport
                      and pebble-tool's phonesim connection send no Origin
                      (suppress_origin), as does Studio's phone relay.
+  23   emulator.py + screenshot.py + pebble_studio_mongate.py
+                     - the QEMU monitor behind a gate. Any web page can POST lines
+                     to a loopback port, and each line reaching the monitor is a
+                     command (migrate "exec:..." runs one on the host). Under Studio
+                     (PEBBLE_STUDIO_WS_TOKEN set) qemu's monitor dials out to the
+                     written pebble_studio_mongate gate, spawned beside qemu; the
+                     state file's 'monitor' is the gate's client port, whose first
+                     line must be "studio-token <token>". One client at a time;
+                     output owed to an earlier client is drained first; only whole
+                     lines reach qemu; the gate exits once qemu has gone. The gdb
+                     stub (its "monitor" packets run the same commands) is off unless
+                     PEBBLE_STUDIO_GDB is set. The serial ports stay as they are:
+                     pypkjs holds both for the session, and qemu serves one client.
 (Patches 9-11 remove the Windows Defender firewall prompts for qemu-pebble.exe and
  python.exe, and the trio of console windows, by keeping every emulator listener on
  loopback and every child windowless. readline is handled by installing pyreadline3.)
@@ -549,6 +564,248 @@ def write_origin_plugin(sp):
     print("  [apply] pebble_studio_origin.py")
 
 
+# Patch 23 (the gate). Written into site-packages by write_mongate(); emulator.py
+# spawns it as `python -m pebble_studio_mongate` (EMULATOR_MONGATE_PATCHES).
+_MONGATE_MODULE = r'''# pebble_studio_mongate.py - Pebble Studio patch 23 (QEMU monitor gate).
+# QEMU's monitor runs host commands (migrate "exec:..."), and any web page can POST
+# text to a loopback port, each line of it a monitor command. So under Studio
+# (PEBBLE_STUDIO_WS_TOKEN set) qemu's monitor connects OUT to this gate, and
+# clients connect to the gate, whose port the state file names as qemu's
+# 'monitor'. A client's first line must be "studio-token <token>" (see hello());
+# it then gets a greeting ending in the "(qemu) " prompt and talks to the monitor
+# as before, one client at a time. Prints "ready" once it listens; exits once qemu
+# has gone.
+#   python -m pebble_studio_mongate <qemu-side port> <client port>
+import hmac
+import os
+import secrets
+import socket
+import sys
+import threading
+import time
+
+TOKEN_ENV = "PEBBLE_STUDIO_WS_TOKEN"
+GREETING = b"QEMU monitor (Pebble Studio gate)\r\n(qemu) "
+PROMPT = b"(qemu) "
+
+
+def hello(sock):
+    """Open a gated monitor connection: send the token line (nothing without a token)."""
+    token = os.environ.get(TOKEN_ENV, "")
+    if token:
+        sock.sendall(b"studio-token " + token.encode() + b"\n")
+
+
+def _read_line(conn, limit):
+    buf = b""
+    while b"\n" not in buf:
+        if len(buf) > limit:
+            return None, b""
+        data = conn.recv(4096)
+        if not data:
+            return None, b""
+        buf += data
+    line, rest = buf.split(b"\n", 1)
+    return line.rstrip(b"\r"), rest
+
+
+class Gate(object):
+    def __init__(self, token, qemu_port, client_port):
+        self.want = b"studio-token " + token.encode()
+        self.cv = threading.Condition()
+        self.qemu = None
+        self.ever = False
+        self.since = time.time()
+        self.sink = None
+        self.client = None
+        self.session = threading.Lock()
+        self.qemu_listener = self._listen(qemu_port)
+        self.client_listener = self._listen(client_port)
+
+    @staticmethod
+    def _listen(port):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.bind(("127.0.0.1", port))
+        s.listen(8)
+        return s
+
+    def _accept(self, listener, handler):
+        while True:
+            conn, _ = listener.accept()
+            threading.Thread(target=handler, args=(conn,), daemon=True).start()
+
+    def _take_qemu(self, conn):
+        # Only qemu: its banner starts "QEMU " and ends in the prompt. A browser's
+        # request starts with its method, so it never passes for qemu.
+        try:
+            conn.settimeout(5)
+            buf = b""
+            while PROMPT not in buf and len(buf) < 4096:
+                data = conn.recv(4096)
+                if not data:
+                    raise OSError("closed")
+                buf += data
+            if not buf.startswith(b"QEMU ") or PROMPT not in buf:
+                raise OSError("not qemu")
+            conn.settimeout(None)
+        except OSError:
+            conn.close()
+            return
+        with self.cv:
+            if self.qemu is not None:
+                conn.close()
+                return
+            self.qemu = conn
+            self.ever = True
+            self.cv.notify_all()
+        try:
+            while True:
+                data = conn.recv(65536)
+                if not data:
+                    break
+                sink = self.sink
+                if sink is not None:
+                    sink(data)
+        except OSError:
+            pass
+        with self.cv:
+            self.qemu = None
+            self.since = time.time()
+            client = self.client
+            self.cv.notify_all()
+        if client is not None:
+            try:
+                client.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        conn.close()
+
+    def _wait_qemu(self, timeout):
+        end = time.time() + timeout
+        with self.cv:
+            while self.qemu is None and time.time() < end:
+                self.cv.wait(0.1)
+            return self.qemu
+
+    def _sync(self, qemu):
+        # Output still owed to the previous client must not reach this one. An
+        # unknown command is harmless; its error, then a prompt, marks the end.
+        marker = ("studio-sync-" + secrets.token_hex(6)).encode()
+        got = bytearray()
+        done = threading.Event()
+
+        def collect(data):
+            got.extend(data)
+            i = got.rfind(marker)
+            if i >= 0 and PROMPT in got[i:]:
+                done.set()
+
+        self.sink = collect
+        try:
+            qemu.sendall(marker + b"\n")
+            return done.wait(5)
+        except OSError:
+            return False
+        finally:
+            self.sink = None
+
+    def _serve_client(self, conn):
+        try:
+            conn.settimeout(5)
+            line, rest = _read_line(conn, 512)
+        except OSError:
+            conn.close()
+            return
+        if line is None or not hmac.compare_digest(line, self.want):
+            conn.close()
+            return
+        if not self.session.acquire(timeout=30):
+            conn.close()
+            return
+        try:
+            qemu = self._wait_qemu(30)
+            if qemu is None or not self._sync(qemu):
+                return
+
+            def forward(data):
+                try:
+                    conn.sendall(data)
+                except OSError:
+                    pass
+
+            with self.cv:
+                self.client = conn
+            self.sink = forward
+            conn.settimeout(None)
+            conn.sendall(GREETING)
+            pending = rest
+            while True:
+                # Whole lines only: a client gone mid-line leaves no half command.
+                if b"\n" in pending:
+                    lines, pending = pending.rsplit(b"\n", 1)
+                    qemu.sendall(lines + b"\n")
+                data = conn.recv(65536)
+                if not data:
+                    break
+                pending += data
+                if len(pending) > 65536 and b"\n" not in pending:
+                    break
+        except OSError:
+            pass
+        finally:
+            self.sink = None
+            with self.cv:
+                self.client = None
+            self.session.release()
+            conn.close()
+
+    def run(self, first_wait=60, grace=10):
+        for listener, handler in ((self.qemu_listener, self._take_qemu),
+                                  (self.client_listener, self._serve_client)):
+            threading.Thread(target=self._accept, args=(listener, handler), daemon=True).start()
+        start = time.time()
+        while True:
+            time.sleep(0.5)
+            with self.cv:
+                if self.qemu is not None:
+                    continue
+                gone = (time.time() - self.since > grace) if self.ever else (time.time() - start > first_wait)
+            if gone:
+                return
+
+
+def main(argv):
+    token = os.environ.get(TOKEN_ENV, "")
+    if not token or len(argv) != 3:
+        sys.stderr.write("usage: python -m pebble_studio_mongate <qemu port> <client port> "
+                         "(needs %s)\n" % TOKEN_ENV)
+        return 2
+    gate = Gate(token, int(argv[1]), int(argv[2]))
+    # The spawner starts qemu only after this line: on Windows a connect to a port
+    # nobody listens on yet costs about a second of retries.
+    sys.stdout.write("ready\n")
+    sys.stdout.flush()
+    gate.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+'''
+
+
+def write_mongate(sp):
+    path = os.path.join(sp, "pebble_studio_mongate.py")
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            if f.read() == _MONGATE_MODULE:
+                print("  [skip] pebble_studio_mongate.py (already present)")
+                return
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(_MONGATE_MODULE)
+    print("  [apply] pebble_studio_mongate.py")
+
+
 # Patches 1+2, 9, 10 and 17b on sdk/emulator.py (see the module docstring). Data,
 # like patches 18-21, so main() and the --patch-emulator test mode apply the exact
 # same text.
@@ -922,6 +1179,135 @@ EMULATOR_TIMING_PATCHES = [
 ]
 
 
+# Patch 23 (emulator.py half). Under Studio (PEBBLE_STUDIO_WS_TOKEN set) qemu gets no
+# gdb stub (PEBBLE_STUDIO_GDB brings it back) and its monitor dials out to the gate
+# (pebble_studio_mongate, spawned here); the state file's 'monitor' is the gate's
+# client port. The monitor's own clients send the gate's token line first. Applied
+# after EMULATOR_PATCHES and EMULATOR_TIMING_PATCHES, whose text it anchors on.
+EMULATOR_MONGATE_PATCHES = [
+    ("emulator.py monitor gate starts before qemu's version check (patch 23)",
+     '''    def _spawn_qemu(self):
+        qemu_bin = os.environ.get('PEBBLE_QEMU_PATH', 'qemu-pebble')
+''',
+     '''    def _spawn_qemu(self):
+        # Pebble Studio patch 23: the monitor gate starts now, alongside the qemu
+        # version check below; _studio_monitor_spec waits for it.
+        self._studio_start_gate()
+        qemu_bin = os.environ.get('PEBBLE_QEMU_PATH', 'qemu-pebble')
+''',
+     "        self._studio_start_gate()\n"),
+    ("emulator.py qemu monitor behind the gate, gdb stub off (patch 23)",
+     '''            "-gdb", "tcp:localhost:{},{}".format(self.qemu_gdb_port, tcp_opts),
+            "-monitor", "tcp:localhost:{},{}".format(self.qemu_monitor_port, tcp_opts),
+''',
+     '''            # Pebble Studio patch 23: under Studio no gdb stub (its "monitor" packets
+            # run monitor commands) and the monitor sits behind the gate.
+            *self._studio_gdb_args(tcp_opts),
+            "-monitor", self._studio_monitor_spec(tcp_opts, qemu_major),
+''',
+     "*self._studio_gdb_args(tcp_opts),"),
+    ("emulator.py monitor gate spawn + token line (patch 23)",
+     '''    def _mon_cmd(self, sock, cmd, deadline):
+''',
+     '''    def _studio_gdb_args(self, tcp_opts):
+        # Pebble Studio patch 23: no gdb stub under Studio unless PEBBLE_STUDIO_GDB is set.
+        if os.environ.get('PEBBLE_STUDIO_WS_TOKEN') and not os.environ.get('PEBBLE_STUDIO_GDB'):
+            return []
+        return ["-gdb", "tcp:localhost:{},{}".format(self.qemu_gdb_port, tcp_opts)]
+
+    def _studio_start_gate(self):
+        # Pebble Studio patch 23: spawn the monitor gate (Studio only); see below.
+        self._studio_gate_pending = None
+        if not os.environ.get('PEBBLE_STUDIO_WS_TOKEN'):
+            return None
+        qemu_side = self._choose_port()
+        command = [sys.executable, "-m", "pebble_studio_mongate", str(qemu_side), str(self.qemu_monitor_port)]
+        logger.info("monitor gate command: %s", subprocess.list2cmdline(command))
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=self._get_output(),
+                                   **_CHILD_POPEN_KW)
+        self._studio_gate_pending = (process, command, qemu_side)
+        return self._studio_gate_pending
+
+    def _studio_monitor_spec(self, tcp_opts, qemu_major):
+        # Pebble Studio patch 23: any web page can POST lines to a loopback port, and
+        # every line reaching the monitor is a command (migrate "exec:..." runs one on
+        # the host). Under Studio qemu's monitor dials out to the gate instead, which
+        # takes clients on self.qemu_monitor_port only after Studio's token line.
+        if not os.environ.get('PEBBLE_STUDIO_WS_TOKEN'):
+            return "tcp:localhost:{},{}".format(self.qemu_monitor_port, tcp_opts)
+        pending = getattr(self, '_studio_gate_pending', None) or self._studio_start_gate()
+        self._studio_gate_pending = None
+        process, command, qemu_side = pending
+        # Start qemu only once the gate listens (about 65 ms): on Windows a connect to a
+        # port nobody listens on yet costs qemu and the restore about a second.
+        ready = process.stdout.readline()
+        process.stdout.close()
+        if not ready.startswith(b"ready"):
+            raise MissingEmulatorError("Couldn't launch the QEMU monitor gate.")
+        self._studio_gate = (process, command)
+        # Client mode, re-dialling should the connection ever drop.
+        reconnect = "reconnect-ms=100" if (qemu_major or 0) >= 10 else "reconnect=1"
+        return "tcp:127.0.0.1:{},{}".format(qemu_side, reconnect)
+
+    @staticmethod
+    def _studio_mon_hello(sock):
+        # Pebble Studio patch 23: a gated monitor wants the token line first.
+        if os.environ.get('PEBBLE_STUDIO_WS_TOKEN'):
+            import pebble_studio_mongate
+            pebble_studio_mongate.hello(sock)
+
+    def _mon_cmd(self, sock, cmd, deadline):
+''',
+     "def _studio_monitor_spec("),
+    ("emulator.py snapshot restore opens the gated monitor (patch 23)",
+     '''                sock = socket.create_connection(('localhost', self.qemu_monitor_port), timeout=1)
+                break
+''',
+     '''                # Pebble Studio patch 23: 127.0.0.1, where the gate listens. "localhost"
+                # tries ::1 first, and Windows spends about a second on that refusal.
+                sock = socket.create_connection(('127.0.0.1', self.qemu_monitor_port), timeout=1)
+                self._studio_mon_hello(sock)  # Pebble Studio patch 23
+                break
+''',
+     "self._studio_mon_hello(sock)  # Pebble Studio patch 23"),
+    ("emulator.py snapshot restore notices qemu dying behind the gate (patch 23)",
+     '''            while time.time() < deadline and b"(qemu)" not in buf:
+                try:
+                    data = sock.recv(4096)
+                except socket.timeout:
+                    continue
+''',
+     '''            while time.time() < deadline and b"(qemu)" not in buf:
+                try:
+                    data = sock.recv(4096)
+                except socket.timeout:
+                    # Pebble Studio patch 23: the gate accepts before qemu is up, so a
+                    # qemu that dies loading the stream is noticed here instead.
+                    if not self._is_pid_running(self.qemu_pid):
+                        post_event("qemu_launched", success=False, reason="restore_qemu_died")
+                        raise ToolError("Emulator restore failed (qemu exited during load).")
+                    continue
+''',
+     "the gate accepts before qemu is up"),
+]
+
+# Patch 23 (screenshot.py half): pebble-tool's GIF capture talks to the monitor too.
+SCREENSHOT_PATCHES = [
+    ("screenshot.py monitor commands open the gated monitor (patch 23)",
+     '''        with socket.create_connection(("127.0.0.1", int(monitor_port)), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+''',
+     '''        with socket.create_connection(("127.0.0.1", int(monitor_port)), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            # Pebble Studio patch 23: a gated monitor wants the token line first.
+            if os.environ.get('PEBBLE_STUDIO_WS_TOKEN'):
+                import pebble_studio_mongate
+                pebble_studio_mongate.hello(sock)
+''',
+     "Pebble Studio patch 23: a gated monitor"),
+]
+
+
 def self_test(mode, d):
     """--self-test-* modes: drive patch_file on <d>/a.py (contains `x = 1`)."""
     path = os.path.join(d, "a.py")
@@ -955,6 +1341,8 @@ def main(sp):
     # the patches above produce (_CHILD_POPEN_KW, the tasklist probe), so it must
     # run after them.
     patch_file(emulator, EMULATOR_TIMING_PATCHES)
+    # Patch 23 — the monitor gate. Anchors on text patches 1+2/9/17b/21 produce.
+    patch_file(emulator, EMULATOR_MONGATE_PATCHES)
 
     print(f"manager.py:")
     patch_file(manager, [
@@ -1234,6 +1622,10 @@ def main(sp):
     write_sitecustomize(sp)
     print("pebble_studio_origin.py (websockify origin check, patch 22):")
     write_origin_plugin(sp)
+    print("pebble_studio_mongate.py (QEMU monitor gate, patch 23):")
+    write_mongate(sp)
+    print("screenshot.py (gated monitor, patch 23):")
+    patch_file(os.path.join(sp, "pebble_tool", "commands", "screenshot.py"), SCREENSHOT_PATCHES)
     print("websocket clients send no Origin (patch 22):")
     patch_file(os.path.join(sp, "libpebble2", "communication", "transports", "websocket", "__init__.py"),
                ORIGIN_CLIENT_PATCHES["libpebble2"])
@@ -1353,6 +1745,12 @@ if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "--patch-origin-client":
         patch_file(sys.argv[3], ORIGIN_CLIENT_PATCHES[sys.argv[2]])
         raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--write-mongate":
+        write_mongate(sys.argv[2])
+        raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--patch-screenshot":
+        patch_file(sys.argv[2], SCREENSHOT_PATCHES)
+        raise SystemExit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--write-origin-plugin":
         write_origin_plugin(sys.argv[2])
         raise SystemExit(0)
@@ -1366,6 +1764,7 @@ if __name__ == "__main__":
         # Exactly main()'s emulator.py sequence: patches 1+2/9/10/17b, then 21.
         patch_file(sys.argv[2], EMULATOR_PATCHES)
         patch_file(sys.argv[2], EMULATOR_TIMING_PATCHES)
+        patch_file(sys.argv[2], EMULATOR_MONGATE_PATCHES)
         raise SystemExit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--patch-emulator-timing":
         patch_file(sys.argv[2], EMULATOR_TIMING_PATCHES)

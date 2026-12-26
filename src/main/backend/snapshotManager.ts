@@ -43,6 +43,7 @@ import {
 } from "node:fs/promises";
 import { connect as netConnect } from "node:net";
 import type { PlatformId } from "../../shared/types.js";
+import { monitorHello } from "../wsToken.js";
 
 /**
  * Boards eligible for snapshot restore. The STM32 (Cortex-M4/M3) family —
@@ -531,6 +532,11 @@ export function realMonitorTransport(): MonitorTransport {
     connect: (port, timeoutMs) =>
       new Promise<MonitorConn>((resolve, reject) => {
         const sock = netConnect({ host: "127.0.0.1", port });
+        // Patch 23: the monitor gate wants its token line first (nothing without one).
+        sock.once("connect", () => {
+          const hello = monitorHello();
+          if (hello) sock.write(hello);
+        });
         let buf = "";
         let waiter: { resolve: (s: string) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> } | null = null;
         let greeted = false;

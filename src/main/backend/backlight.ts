@@ -3,6 +3,7 @@ import { makeNativeShell, makeWslShell, type Shell } from "./bootEmulator.js";
 import type { DriverKind } from "./driverFactory.js";
 import { EMU_INFO_PATH } from "./hostPaths.js";
 import { getActivePlatform } from "./pebbleCli.js";
+import { monitorHello } from "../wsToken.js";
 
 /**
  * Backlight keepalive (Task K).
@@ -72,7 +73,7 @@ async function readPortViaShell(shell: Shell): Promise<number | null> {
 }
 
 /** Open a TCP socket to the HMP monitor, send a Back press, then close. */
-function sendBackKey(port: number): Promise<void> {
+export function sendBackKey(port: number): Promise<void> {
   return new Promise((resolve) => {
     const sock = netConnect({ host: "127.0.0.1", port });
     sock.setTimeout(1000);
@@ -81,8 +82,9 @@ function sendBackKey(port: number): Promise<void> {
       resolve();
     };
     sock.once("connect", () => {
-      // HMP command: `sendkey left` taps the Back button (backlight wake).
-      sock.write("sendkey left\n", () => {
+      // HMP command: `sendkey left` taps the Back button (backlight wake), after the
+      // monitor gate's token line (patch 23).
+      sock.write(monitorHello() + "sendkey left\n", () => {
         // Give the monitor a beat to receive before we tear down the socket.
         setTimeout(done, 50);
       });

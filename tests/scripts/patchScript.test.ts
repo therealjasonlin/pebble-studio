@@ -678,8 +678,9 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
         writeFileSync(file, readFileSync(fixture));
         const first = spawnSync(python, ["-I", script, "--patch-emulator", file], { encoding: "utf-8" });
         expect(first.status, first.stderr).toBe(0);
-        // The earlier patches are already in the fixture; patch 21 (6) and patch 22 (websockify origin) apply.
-        expect(first.stdout.split("\n").filter((l) => l.includes("[apply]"))).toHaveLength(7);
+        // The earlier patches are already in the fixture; patch 21 (6), patch 22 (websockify origin)
+        // and patch 23 (the monitor gate, 5) apply.
+        expect(first.stdout.split("\n").filter((l) => l.includes("[apply]"))).toHaveLength(12);
         const once = readFileSync(file);
         const second = spawnSync(python, ["-I", script, "--patch-emulator", file], { encoding: "utf-8" });
         expect(second.status, second.stderr).toBe(0);
@@ -1146,5 +1147,222 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
         }
       });
     }
+  });
+
+  describe("patch 23: the QEMU monitor sits behind a token gate", () => {
+    // Any web page can POST lines to a loopback port, and each line reaching qemu's
+    // monitor is a command (migrate "exec:..." runs one on the host).
+    const emuFixture = join(repo, "tests", "scripts", "fixtures", "pebble-tool-5.5.1-emulator.py");
+    const shotFixture = join(repo, "tests", "scripts", "fixtures", "pebble-tool-5.5.1-screenshot.py");
+    const probe = join(repo, "tests", "scripts", "probes", "mongate_probe.py");
+    const toolPkg = join(repo, "vendor", "pebble-py", "Lib", "site-packages", "pebble_tool");
+    const noTool = noVendor || skipNote(!existsSync(toolPkg), `${toolPkg} is missing: patch 23 probes skipped`);
+    const TOKEN = "cd".repeat(24);
+
+    function inTmp(prefix: string, fn: (dir: string) => void) {
+      const dir = mkdtempSync(join(tmpdir(), prefix));
+      try {
+        fn(dir);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    function run(args: string[]) {
+      const r = spawnSync(python, ["-I", ...args], { encoding: "utf-8" });
+      return { ...r, all: r.stdout + r.stderr };
+    }
+
+    it.skipIf(noPy)("--write-mongate writes the gate once and stays idempotent", () => {
+      inTmp("pb-patch23w-", (dir) => {
+        const first = run([script, "--write-mongate", dir]);
+        expect(first.status, first.all).toBe(0);
+        expect(first.stdout).toContain("[apply] pebble_studio_mongate.py");
+        const text = readFileSync(join(dir, "pebble_studio_mongate.py"), "utf-8");
+        const second = run([script, "--write-mongate", dir]);
+        expect(second.stdout).toContain("[skip] pebble_studio_mongate.py");
+        expect(readFileSync(join(dir, "pebble_studio_mongate.py"), "utf-8")).toBe(text);
+      });
+    });
+
+    it.skipIf(noPy)("the gate admits only the token line, drains stale output, forwards whole lines, exits after qemu", () => {
+      inTmp("pb-patch23g-", (dir) => {
+        expect(run([script, "--write-mongate", dir]).status).toBe(0);
+        const r = run([probe, dir, TOKEN]);
+        expect(r.status, r.all).toBe(0);
+        expect(r.stdout).toContain("PROBE-OK");
+      });
+    });
+
+    it.skipIf(noPy)("the gate says ready once it listens", () => {
+      inTmp("pb-patch23r-", (dir) => {
+        expect(run([script, "--write-mongate", dir]).status).toBe(0);
+        const driver = join(dir, "driver.py");
+        writeFileSync(driver, [
+          "import os, socket, subprocess, sys",
+          "def free():",
+          "    s = socket.socket(); s.bind(('127.0.0.1', 0)); p = s.getsockname()[1]; s.close(); return p",
+          "q, c = free(), free()",
+          `env = dict(os.environ, PEBBLE_STUDIO_WS_TOKEN='${TOKEN}', PYTHONPATH=sys.argv[1])`,
+          "p = subprocess.Popen([sys.executable, '-m', 'pebble_studio_mongate', str(q), str(c)], stdout=subprocess.PIPE, env=env)",
+          "try:",
+          "    assert p.stdout.readline().strip() == b'ready'",
+          "    socket.create_connection(('127.0.0.1', c), timeout=1).close()",
+          "    socket.create_connection(('127.0.0.1', q), timeout=1).close()",
+          "finally:",
+          "    p.kill()",
+          "print('PROBE-OK')",
+        ].join("\n"));
+        const r = spawnSync(python, [driver, dir], { encoding: "utf-8" });
+        expect(r.status, r.stdout + r.stderr).toBe(0);
+        expect(r.stdout).toContain("PROBE-OK");
+      });
+    });
+
+    it.skipIf(noPy)("the gate refuses to run without Studio's token", () => {
+      inTmp("pb-patch23n-", (dir) => {
+        expect(run([script, "--write-mongate", dir]).status).toBe(0);
+        const env = { ...process.env };
+        delete env.PEBBLE_STUDIO_WS_TOKEN;
+        const r = spawnSync(python, ["-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import pebble_studio_mongate as G; sys.exit(G.main(['x', '1', '2']))", dir], { encoding: "utf-8", env });
+        expect(r.status).toBe(2);
+      });
+    });
+
+    it.skipIf(noPy)("--patch-emulator gates the monitor once and stays idempotent", () => {
+      inTmp("pb-patch23e-", (dir) => {
+        const file = join(dir, "emulator.py");
+        writeFileSync(file, readFileSync(emuFixture));
+        const first = run([script, "--patch-emulator", file]);
+        expect(first.status, first.all).toBe(0);
+        const once = readFileSync(file, "utf-8").replace(/\r\n/g, "\n");
+        expect(once.split("*self._studio_gdb_args(tcp_opts),").length - 1).toBe(1);
+        expect(once.split('"-monitor", self._studio_monitor_spec(tcp_opts, qemu_major),').length - 1).toBe(1);
+        expect(once).not.toContain('"-monitor", "tcp:localhost:{},{}".format(self.qemu_monitor_port, tcp_opts),');
+        expect(once.split("self._studio_mon_hello(sock)  # Pebble Studio patch 23").length - 1).toBe(1);
+        // The gate starts before qemu's version check, so its start overlaps it.
+        const spawnQemu = once.slice(once.indexOf("    def _spawn_qemu(self):"));
+        expect(spawnQemu.indexOf("self._studio_start_gate()")).toBeGreaterThan(-1);
+        expect(spawnQemu.indexOf("self._studio_start_gate()")).toBeLessThan(spawnQemu.indexOf("get_qemu_version()"));
+        // The gate listens on 127.0.0.1; "localhost" would try ::1 first (about 1 s on Windows).
+        expect(once).toContain("sock = socket.create_connection(('127.0.0.1', self.qemu_monitor_port), timeout=1)");
+        expect(once).not.toContain("socket.create_connection(('localhost', self.qemu_monitor_port)");
+        const second = run([script, "--patch-emulator", file]);
+        expect(second.stdout).not.toContain("[apply]");
+        expect(readFileSync(file, "utf-8").replace(/\r\n/g, "\n")).toBe(once);
+      });
+    });
+
+    it.skipIf(noTool)("under Studio qemu gets the gate and no gdb stub; outside Studio both are as before", () => {
+      inTmp("pb-patch23s-", (dir) => {
+        cpSync(toolPkg, join(dir, "pebble_tool"), { recursive: true });
+        rmSync(join(dir, "pebble_tool", "sdk", "__pycache__"), { recursive: true, force: true });
+        const target = join(dir, "pebble_tool", "sdk", "emulator.py");
+        writeFileSync(target, readFileSync(emuFixture));
+        expect(run([script, "--patch-emulator", target]).status).toBe(0);
+        expect(run([script, "--write-mongate", dir]).status).toBe(0);
+        const driver = join(dir, "driver.py");
+        writeFileSync(driver, [
+          "import os, socket, sys, types",
+          "sys.path.insert(0, sys.argv[1])",
+          "import pebble_tool.sdk.emulator as E",
+          "assert E.__file__.startswith(sys.argv[1]), E.__file__",
+          "T = E.ManagedEmulatorTransport",
+          "t = T.__new__(T)",
+          "t.qemu_gdb_port, t.qemu_monitor_port = 50001, 50002",
+          "spawned = []",
+          "import io",
+          "READY = [b'ready\\n']",
+          "class Proc(object):",
+          "    pid = 4242",
+          "    def __init__(self): self.stdout = io.BytesIO(READY[0])",
+          "    def poll(self): return None",
+          "real = E.subprocess",
+          "E.subprocess = types.SimpleNamespace(Popen=lambda cmd, **k: (spawned.append((cmd, k)), Proc())[1],",
+          "    list2cmdline=real.list2cmdline, PIPE=real.PIPE)",
+          "T._choose_port = classmethod(lambda cls: 50003)",
+          "OPTS = 'server=on,wait=off'",
+          "os.environ.pop('PEBBLE_STUDIO_WS_TOKEN', None); os.environ.pop('PEBBLE_STUDIO_GDB', None)",
+          // Outside Studio: exactly the upstream arguments, nothing spawned.
+          "assert t._studio_gdb_args(OPTS) == ['-gdb', 'tcp:localhost:50001,server=on,wait=off']",
+          "assert t._studio_monitor_spec(OPTS, 10) == 'tcp:localhost:50002,server=on,wait=off'",
+          "assert spawned == []",
+          // Under Studio: no gdb stub, the monitor dials out to a gate on its own port.
+          `os.environ['PEBBLE_STUDIO_WS_TOKEN'] = '${TOKEN}'`,
+          "assert t._studio_gdb_args(OPTS) == []",
+          "assert t._studio_monitor_spec(OPTS, 10) == 'tcp:127.0.0.1:50003,reconnect-ms=100'",
+          "cmd, kw = spawned[-1]",
+          "assert cmd == [sys.executable, '-m', 'pebble_studio_mongate', '50003', '50002'], cmd",
+          "assert kw.get('creationflags') == E._CHILD_POPEN_KW.get('creationflags'), kw",
+          // qemu starts only after the gate says it listens.
+          "assert kw.get('stdout') == real.PIPE, kw",
+          "assert t._studio_gate[1] == cmd",
+          // Started early (as _spawn_qemu does), the same gate is used, not a second one.
+          "n = len(spawned); t._studio_start_gate()",
+          "assert len(spawned) == n + 1 and t._studio_monitor_spec(OPTS, 10) == 'tcp:127.0.0.1:50003,reconnect-ms=100'",
+          "assert len(spawned) == n + 1, spawned",
+          "assert t._studio_monitor_spec(OPTS, 9) == 'tcp:127.0.0.1:50003,reconnect=1'",
+          "assert t._studio_monitor_spec(OPTS, None) == 'tcp:127.0.0.1:50003,reconnect=1'",
+          // A gate that dies before it listens fails the launch, visibly.
+          "READY[0] = b''",
+          "try: t._studio_monitor_spec(OPTS, 10); raise SystemExit('no error')",
+          "except E.MissingEmulatorError as e: assert 'monitor gate' in str(e), e",
+          "READY[0] = b'ready\\n'",
+          // PEBBLE_STUDIO_GDB brings the stub back for someone debugging the firmware.
+          "os.environ['PEBBLE_STUDIO_GDB'] = '1'",
+          "assert t._studio_gdb_args(OPTS) == ['-gdb', 'tcp:localhost:50001,server=on,wait=off']",
+          // The restore path's token line, and nothing without a token.
+          "a, b = socket.socketpair()",
+          "T._studio_mon_hello(a)",
+          `assert b.recv(200) == b'studio-token ${TOKEN}\\n'`,
+          "os.environ.pop('PEBBLE_STUDIO_WS_TOKEN')",
+          "T._studio_mon_hello(a); a.close()",
+          "assert b.recv(200) == b''",
+          "print('PROBE-OK')",
+        ].join("\n"));
+        const r = run([driver, dir]);
+        expect(r.status, r.all).toBe(0);
+        expect(r.stdout).toContain("PROBE-OK");
+      });
+    });
+
+    it.skipIf(noTool)("pebble-tool's screenshot monitor commands open with the token line", () => {
+      inTmp("pb-patch23c-", (dir) => {
+        cpSync(toolPkg, join(dir, "pebble_tool"), { recursive: true });
+        rmSync(join(dir, "pebble_tool", "commands", "__pycache__"), { recursive: true, force: true });
+        const target = join(dir, "pebble_tool", "commands", "screenshot.py");
+        writeFileSync(target, readFileSync(shotFixture));
+        const ap = run([script, "--patch-screenshot", target]);
+        expect(ap.status, ap.all).toBe(0);
+        expect(run([script, "--patch-screenshot", target]).stdout).not.toContain("[apply]");
+        expect(run([script, "--write-mongate", dir]).status).toBe(0);
+        const driver = join(dir, "driver.py");
+        writeFileSync(driver, [
+          "import os, socket, sys, threading",
+          "sys.path.insert(0, sys.argv[1])",
+          `os.environ['PEBBLE_STUDIO_WS_TOKEN'] = '${TOKEN}'`,
+          "import pebble_tool.commands.screenshot as S",
+          "assert S.__file__.startswith(sys.argv[1]), S.__file__",
+          "srv = socket.socket(); srv.bind(('127.0.0.1', 0)); srv.listen(1)",
+          "got = []",
+          "def serve():",
+          "    c, _ = srv.accept(); buf = b''",
+          "    while buf.count(b'\\n') < 2:",
+          "        d = c.recv(4096)",
+          "        if not d: break",
+          "        buf += d",
+          "        if b'\\n' in buf and not got: c.sendall(b'QEMU monitor (Pebble Studio gate)\\r\\n(qemu) ')",
+          "        got.append(1)",
+          "    c.sendall(b'(qemu) '); got.append(buf); c.close()",
+          "th = threading.Thread(target=serve); th.start()",
+          "S.ScreenshotCommand._qemu_monitor_command(srv.getsockname()[1], 'sendkey left')",
+          "th.join(5)",
+          `assert got[-1] == b'studio-token ${TOKEN}\\nsendkey left\\n', got[-1]`,
+          "print('PROBE-OK')",
+        ].join("\n"));
+        const r = run([driver, dir]);
+        expect(r.status, r.all).toBe(0);
+        expect(r.stdout).toContain("PROBE-OK");
+      });
+    });
   });
 });

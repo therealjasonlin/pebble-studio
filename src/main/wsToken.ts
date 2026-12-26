@@ -13,3 +13,12 @@ export function initWsToken(env: Record<string, string | undefined> = process.en
   env[WS_TOKEN_ENV] = token;
   return token;
 }
+
+/**
+ * Patch 23: under Studio the QEMU monitor sits behind a gate whose clients must open
+ * with this line. "" when no token is set (a monitor without the gate).
+ */
+export function monitorHello(env: Record<string, string | undefined> = process.env): string {
+  const token = env[WS_TOKEN_ENV];
+  return token ? `studio-token ${token}\n` : "";
+}
