@@ -115,6 +115,9 @@ export const HEALTH_ACTIVATE_READY_MS = 1200;
  * settling window and surface a short, friendly message instead of the traceback.
  */
 export const BATTERY_PUSH_MAX_ATTEMPTS = 5;
+
+/** Error for an --emulator command refused because no emulator is running. */
+export const NOT_RUNNING = "The emulator is not running.";
 export const BATTERY_PUSH_RETRY_MS = 600;
 
 /** Hard bound (ms) for the bare python tz-offset helper. Matches the POSIX path's
@@ -167,13 +170,22 @@ export class WindowsNativeDriver implements BackendDriver {
     // invocation (python + run_tool() + runtime env). Non-pebble commands (e.g.
     // the python time-helper argv) pass through untouched. Per-command env (e.g.
     // installCmd's PEBBLE_EMULATOR) is merged over the bundled env.
-    const run: Runner = deps.pebble
+    const base: Runner = deps.pebble
       ? (cmd, args, env, timeoutMs) => {
           if (cmd !== "pebble") return deps.run(cmd, args, env, timeoutMs);
           const c = deps.pebble!(args);
           return deps.run(c.cmd, c.args, { ...c.env, ...env }, timeoutMs);
         }
       : deps.run;
+    // pebble-tool BOOTS a hidden qemu+pypkjs+websockify stack for any `--emulator`
+    // command that finds no emulator (time settings while stopped, a battery retry
+    // after Stop...). With no board running, such a command never runs.
+    const run: Runner = (cmd, args, env, timeoutMs) => {
+      if (cmd === "pebble" && args.includes("--emulator") && this.running === null) {
+        return Promise.reject(new Error(NOT_RUNNING));
+      }
+      return base(cmd, args, env, timeoutMs);
+    };
     this.inner = new NativeDriver({ run, boot: deps.boot, stop: deps.stop });
   }
 
@@ -203,6 +215,9 @@ export class WindowsNativeDriver implements BackendDriver {
     // callers don't depend on whatever makeWinBootDeps' boot fn returns (mirrors
     // WslDriver, where WSL2 also forwards to the Windows loopback).
     const endpoint = await this.inner.start(id, token, onStep);
+    // A Stop that landed while the boot was resolving already ran stop(): don't
+    // re-mark the board running (that would re-enable --emulator commands).
+    if (token?.cancelled) return { ...endpoint, host: "localhost" };
     // Pre-warm the persistent input helper now that the emulator is live and the
     // state file holds the pypkjs port. Without this, the helper is spawned lazily
     // on the FIRST button press and the ~300–700ms python-start + connect window
@@ -320,6 +335,9 @@ export class WindowsNativeDriver implements BackendDriver {
   }
 
   async timeFormat(hour24: boolean): Promise<void> {
+    // Stopped: nothing to set (and an --emulator command would boot a hidden stack).
+    // The next boot's post-live time apply carries the setting.
+    if (this.running === null) return;
     try {
       await this.inner.timeFormat(hour24);
     } finally {
@@ -453,6 +471,8 @@ export class WindowsNativeDriver implements BackendDriver {
     // when the channel isn't up (e.g. helper died and nothing respawned it yet).
     const viaChannel = this.deps.inputChannel?.streamAppLogs(onLine) ?? null;
     if (viaChannel) return { kill: viaChannel.kill, viaChannel: true };
+    // The fallback is an --emulator command: with nothing running it would boot a stack.
+    if (this.running === null) return null;
     const spawnFn = this.deps.logSpawn ?? spawnLineStream;
     // --vnc is REQUIRED: a `--emulator` command without it makes pebble-tool
     // SIGKILL the running VNC qemu and respawn a non-VNC one (see withVnc in

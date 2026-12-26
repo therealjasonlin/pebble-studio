@@ -18,6 +18,7 @@ import { FORM_KEYS, type FormDrafts, type FormId, type FixturesSaveResult, type 
 import { installWithBridgeRetry } from "./backend/installRetry.js";
 import { makeBatteryController } from "./backend/batteryController.js";
 import { kickBatteryThenTime } from "./postLive.js";
+import { makeInflight } from "./inflight.js";
 import { makeBridgeMonitor } from "./backend/bridgeMonitor.js";
 import { buildHealthCommand, interpretHealth } from "./backend/bridgeHealth.js";
 import { makeNativeHealthCheck } from "./backend/winBridgeHealth.js";
@@ -106,6 +107,10 @@ let currentStartPromise: Promise<unknown> | null = null;
 /** An SDK swap in flight (use / install / reset / Full-featured apply or revert).
  * `emu:start` waits for it, so a boot never runs against a half-switched SDK. */
 let sdkChangePromise: Promise<unknown> | null = null;
+
+/** Emulator teardowns in flight. Two overlapping stops can finish out of order;
+ * a boot waits for ALL of them, so an older stop's kill sweep never hits it. */
+const teardowns = makeInflight();
 
 /** Bumped by every teardown. An `emu:start` that waited out an SDK change bails
  * when a stop / force-close landed meanwhile, instead of booting an orphan. */
@@ -438,9 +443,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     gate: backendReady, // backendKind() reads driverKind, set by backend:init
     timeoutMs: BACKEND_READY_TIMEOUT_MS,
   });
-  const teardownEmulator = async (opts?: { quit?: boolean }): Promise<void> => {
+  const teardownEmulator = (opts?: { quit?: boolean }): Promise<void> => teardowns.run(async () => {
     if (opts?.quit) quitting = true;
     teardownGen++;
+    // The boot in flight NOW is the one this teardown cancels and must outwait. Read
+    // after the stop, it could be a newer boot (an overlapping stop let one start).
+    const bootAtEntry = currentBootPromise;
     mic.stop(); // before the driver stops: never leave an emu-mic child feeding a dead emulator
     music.stop();
     closeConfigPageWindows(); // a config page can't outlive its pypkjs
@@ -473,8 +481,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // promptly via BootAborted — but a boot past its last token checkpoint could
     // otherwise spawn AFTER the sweep and leak. Its compensating killAll runs
     // inside this await. (On the quit path the before-quit timer still bounds us.)
-    if (currentBootPromise) await currentBootPromise.catch(() => { /* BootAborted et al. */ });
-  };
+    if (bootAtEntry) await bootAtEntry.catch(() => { /* BootAborted et al. */ });
+  });
 
   /** Seconds ahead of the watch clock to place the demo pin (inside the peek window). */
   const SAMPLE_PIN_LEAD_SEC = 90;
@@ -650,6 +658,17 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   ipcMain.handle("loaded:clear", async (e, platformId: PlatformId) => {
     assertMainSender(e);
     getPlatform(platformId); // reject an unknown/injected platform id before it reaches a bash -lc line
+    if (quitting) throw new Error("Pebble Studio is closing.");
+    // A clear reboots the board: it is a boot, so it shares emu:start's one-at-a-time guard.
+    if (currentStartPromise) throw new Error("A boot is already in progress.");
+    const s: Promise<void> = clearAndReboot(platformId, teardownGen).finally(() => { if (currentStartPromise === s) currentStartPromise = null; });
+    currentStartPromise = s;
+    return s;
+  });
+  const clearAndReboot = async (platformId: PlatformId, gen: number): Promise<void> => {
+    await teardowns.idle(); // never wipe/boot under a stop's kill sweep
+    if (sdkChangePromise) await sdkChangePromise.catch(() => {});
+    if (quitting || gen !== teardownGen) return; // a Stop issued meanwhile wins
     // Cancel the previous token (the live boot's, or an earlier clear still in flight) before
     // starting, so its follow-up reinstalls stop. The fresh token is current, so a teardown/stop
     // during the clean reboot below cancels this clear's own follow-ups too.
@@ -671,17 +690,24 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     await driver!.wipe();
     // 3. Reboot the current platform clean — WITHOUT reinstalling library apps
     //    (that's what "clear" means: the watch starts fresh with no user apps).
-    await driver!.start(platformId, clearToken);
+    // Tracked like emu:start's boot, so a Stop mid-clear outwaits its unwind.
+    const boot = driver!.start(platformId, clearToken);
+    currentBootPromise = boot;
+    void boot.catch(() => {}).finally(() => { if (currentBootPromise === boot) currentBootPromise = null; });
+    await boot;
+    if (clearToken.cancelled) return; // a Stop/quit landed during the reboot
     kickMicPermissions(platformId, clearToken);
     kickPluginReassert(() => plugins, (m) => console.error(m), () => clearToken.cancelled); // the wipe emptied pypkjs's pbw cache; plugins follow the user
     await battery.reassert(); // re-assert the chosen battery level on the clear-rebooted emulator (before the time push: emu-battery's connect re-syncs host time)
+    // A Stop during the battery retry window already tore down: don't re-arm a dead board.
+    if (clearToken.cancelled) return;
     applyTimeAndCalendar(); // re-assert time settings on the clear-rebooted emulator (fire-and-forget)
     bridgeMonitor.start(platformId);
     emuLive = true;
     music.onLive();
     startAppLog(platformId);
     // loaded remains empty after the clear reboot.
-  });
+  };
 
   ipcMain.handle("dialog:pickPbw", async (e): Promise<string[]> => {
     assertMainSender(e);
@@ -826,7 +852,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   const runPostLive = async (id: PlatformId, token: BootToken): Promise<void> => {
     // Re-assert the chosen battery level, then the time settings (battery first, since
     // emu-battery's connect re-syncs host time). Fire-and-forget: never on the critical path.
-    kickBatteryThenTime(battery, applyTimeAndCalendar, (m) => console.error(m));
+    kickBatteryThenTime(battery, applyTimeAndCalendar, (m) => console.error(m), () => token.cancelled);
     startFixturesPolling();
     // Re-install the per-board language pack (Task 10): packs live in RAM and are
     // wiped on reboot, so re-assert the persisted selection after every boot.
@@ -919,6 +945,10 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
         await sdkChangePromise.catch(() => {});
         if (gen !== teardownGen) throw new BootAborted("boot superseded by a stop");
       }
+      // Wait out every in-flight stop (an older one can still be re-sweeping after
+      // the renderer's newest stop resolved); a stop issued meanwhile wins.
+      await teardowns.idle();
+      if (gen !== teardownGen) throw new BootAborted("boot superseded by a stop");
       // Track the boot so teardownEmulator can await its full unwind (leak guard).
       const p = startEmu(e, id);
       currentBootPromise = p;

@@ -62,8 +62,7 @@ describe("WindowsNativeDriver", () => {
       await d.stop();
       run.mockClear();
       await d.timeFormat(true);                 // stopped
-      expect(run).toHaveBeenCalledTimes(1);     // emu-time-format only
-      expect(run.mock.calls[0][0]).toBe("pebble");
+      expect(run).not.toHaveBeenCalled();       // no --emulator command: it would boot a hidden stack
       expect(warn).not.toHaveBeenCalled();
       warn.mockRestore();
     });
@@ -156,6 +155,7 @@ describe("WindowsNativeDriver", () => {
     const run = vi.fn(async (cmd: string, args: string[]) => { calls.push({ cmd, args }); return { code: 0, stdout: "", stderr: "" }; });
     const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {} });
     d.setPlatform("basalt");
+    await d.start("basalt");
     await d.button("up", "press");
     expect(calls[0].cmd).toBe("pebble");                 // resolves to pebble.exe at spawn time
     expect(calls[0].args).toContain("emu-button");
@@ -164,11 +164,12 @@ describe("WindowsNativeDriver", () => {
     expect(calls[0].args).not.toContain("-lc");          // NOT wrapped in bash -lc
   });
 
-  it("streamLogs builds the bundled `pebble logs` command WITH --vnc (without it the tool SIGKILLs the live VNC qemu → boot-crash loop)", () => {
+  it("streamLogs builds the bundled `pebble logs` command WITH --vnc (without it the tool SIGKILLs the live VNC qemu → boot-crash loop)", async () => {
     const spawned: { cmd: string; args: string[] }[] = [];
     const logSpawn = vi.fn((cmd: string, args: string[]) => { spawned.push({ cmd, args }); return { kill: () => {} }; });
     const pebble = (args: string[]) => ({ cmd: "C:\\py\\PebbleStudioEmu.exe", args: ["-c", "from pebble_tool import run_tool; run_tool()", ...args], env: {} });
     const d = new WindowsNativeDriver({ run: vi.fn(async () => ({ code: 0, stdout: "", stderr: "" })), pebble, logSpawn, boot: async () => ep, stop: async () => {} });
+    await d.start("emery");
     d.streamLogs("emery", () => {});
     expect(spawned[0].args).toContain("logs");
     expect(spawned[0].args).toContain("--emulator");
@@ -191,12 +192,13 @@ describe("WindowsNativeDriver", () => {
     expect(kill).toHaveBeenCalled();
   });
 
-  it("streamLogs falls back to the CLI stream when the channel is unavailable (#6)", () => {
+  it("streamLogs falls back to the CLI stream when the channel is unavailable (#6)", async () => {
     const streamAppLogs = vi.fn(() => null); // not booted / helper dead
-    const inputChannel = { streamAppLogs } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
+    const inputChannel = { streamAppLogs, warm: () => {} } as unknown as import("../../src/main/backend/winInputChannel.js").WinInputChannel;
     const spawned: { cmd: string; args: string[] }[] = [];
     const logSpawn = vi.fn((cmd: string, args: string[]) => { spawned.push({ cmd, args }); return { kill: () => {} }; });
     const d = new WindowsNativeDriver({ run: vi.fn(async () => ({ code: 0, stdout: "", stderr: "" })), logSpawn, boot: async () => ep, stop: async () => {}, inputChannel });
+    await d.start("emery"); // the CLI fallback only runs while a board is live
 
     const h = d.streamLogs("emery", () => {});
     expect(h?.viaChannel).toBeUndefined();
@@ -213,6 +215,7 @@ describe("WindowsNativeDriver", () => {
     });
     const d = new WindowsNativeDriver({ run, pebble, boot: async () => ep, stop: async () => {} });
     d.setPlatform("basalt");
+    await d.start("basalt");
     await d.button("up", "press");
     expect(calls[0].cmd).toBe("C:\\py\\python.exe");
     expect(calls[0].args.slice(0, 2)).toEqual(["-c", "from pebble_tool import run_tool; run_tool()"]);
@@ -226,6 +229,7 @@ describe("WindowsNativeDriver", () => {
     const run = vi.fn(async (_c: string, args: string[]) => { calls.push(args); return { code: 0, stdout: "", stderr: "" }; });
     const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {} });
     d.setPlatform("basalt");
+    await d.start("basalt");
     await d.install("C:/Users/Jane Doe/My Watch.pbw");
     expect(calls[0]).toContain("C:\\Users\\Jane Doe\\My Watch.pbw");
   });
@@ -253,6 +257,7 @@ describe("WindowsNativeDriver", () => {
       const sleep = vi.fn(async () => {});
       const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, sleep });
       d.setPlatform("emery");
+      await d.start("emery");
       await expect(d.battery(31, false)).resolves.toBeUndefined();
       expect(batteryCalls).toBe(3);
       expect(sleep).toHaveBeenCalledTimes(2); // one delay between each of the 3 attempts
@@ -266,6 +271,7 @@ describe("WindowsNativeDriver", () => {
       );
       const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, sleep: async () => {} });
       d.setPlatform("emery");
+      await d.start("emery");
       const err = await d.battery(31, false).then(() => null, (e: unknown) => e as Error);
       expect(err).toBeInstanceOf(Error);
       expect(err!.message).not.toMatch(/Traceback|libpebble2/);
@@ -585,5 +591,47 @@ describe("spawnHelper", () => {
     const d = new WindowsNativeDriver({ run, pebble, boot: async () => ep, stop: async () => {} });
     await d.runPebble(["emu-permission"], { timeoutMs: 777 });
     expect(run.mock.calls[0][3]).toBe(777);
+  });
+});
+
+// Security/bug round C1: pebble-tool BOOTS a hidden qemu+pypkjs+websockify stack for any
+// `--emulator` command that finds no emulator. With none running, the driver must not run one.
+describe("no emulator running", () => {
+  const mkd = () => {
+    const run = vi.fn(async (_c: string, _a: string[]) => ({ code: 0, stdout: "", stderr: "" }));
+    const logSpawn = vi.fn((..._a: unknown[]) => ({ kill: () => {} }));
+    const d = new WindowsNativeDriver({ run, logSpawn: logSpawn as never, boot: async () => ep, stop: async () => {} });
+    d.setPlatform("basalt");
+    return { d, run, logSpawn };
+  };
+  it("refuses --emulator pebble commands instead of spawning them", async () => {
+    const { d, run } = mkd();
+    await expect(d.timeFormat(true)).resolves.toBeUndefined(); // silent no-op while stopped
+    await expect(d.runPebble(["emu-tap", "--emulator", "basalt"])).rejects.toThrow(/not running/i);
+    await expect(d.button("up", "press")).rejects.toThrow(/not running/i);
+    expect(run.mock.calls.filter((c) => (c[1] as string[]).includes("--emulator"))).toEqual([]);
+  });
+  it("runs them again once a boot is live, and refuses after stop", async () => {
+    const { d, run } = mkd();
+    await d.start("basalt");
+    await d.timeFormat(true);
+    expect(run.mock.calls.some((c) => (c[1] as string[]).includes("emu-time-format"))).toBe(true);
+    await d.stop();
+    run.mockClear();
+    await expect(d.button("up", "press")).rejects.toThrow(/not running/i);
+    expect(run).not.toHaveBeenCalled();
+  });
+  it("a boot cancelled before it returns does not mark the board running", async () => {
+    const { d } = mkd();
+    const token = { cancelled: false };
+    const d2 = new WindowsNativeDriver({ run: vi.fn(async () => ({ code: 0, stdout: "", stderr: "" })), boot: async () => { token.cancelled = true; return ep; }, stop: async () => {} });
+    await d2.start("basalt", token as never);
+    expect(d2.runningBoard()).toBeNull();
+    expect(d.runningBoard()).toBeNull();
+  });
+  it("streamLogs has no pebble-logs fallback while stopped", () => {
+    const { d, logSpawn } = mkd();
+    expect(d.streamLogs("basalt", () => {})).toBeNull();
+    expect(logSpawn).not.toHaveBeenCalled();
   });
 });

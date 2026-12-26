@@ -37,4 +37,16 @@ describe("kickBatteryThenTime (runPostLive's battery + time re-assert)", () => {
     expect(log).toHaveBeenCalledTimes(1);
     expect(String(log.mock.calls[0][0])).toContain("time boom");
   });
+
+  it("skips the time push when the boot was stopped meanwhile", async () => {
+    let resolveBattery!: () => void;
+    const battery = { reassert: vi.fn(() => new Promise<void>((r) => { resolveBattery = r; })) };
+    const applyTime = vi.fn();
+    const token = { cancelled: false };
+    kickBatteryThenTime(battery, applyTime, () => {}, () => token.cancelled);
+    token.cancelled = true; // Stop lands during the battery retry window
+    resolveBattery();
+    await flush();
+    expect(applyTime).not.toHaveBeenCalled();
+  });
 });
