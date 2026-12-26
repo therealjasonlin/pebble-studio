@@ -5,7 +5,7 @@ describe("bootStepFor", () => {
   it.each<[string, BootStep]>([
     ["Killing stale emulator…", 0],
     ["Checking emulator ports…", 0],
-    ["Stale stack cleared, qemu down", 0],
+    ["Pre-spawn probe: qemu not ready", 0],
     ["Preparing keymap…", 0],
     ["Waiting for emulator state file…", 1],
     ["Waiting for emulator state file…, 4s, qemu ready", 1],

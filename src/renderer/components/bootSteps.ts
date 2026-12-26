@@ -12,7 +12,7 @@ const RULES: [prefix: string, step: BootStep][] = [
   ["Waiting for emulator state file", 1],
   ["Killing stale emulator", 0],
   ["Checking emulator ports", 0],
-  ["Stale stack cleared", 0],
+  ["Pre-spawn probe", 0],
   ["Preparing keymap", 0],
 ];
 

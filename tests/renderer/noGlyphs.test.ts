@@ -167,7 +167,7 @@ describe("glyph ban", () => {
     const log = new SessionLog({ now: () => 0 });
     const p = { qemuAlive: true, stateFile: false, rfbOpen: true, wsOpen: false };
     log.appendBootStep(`Waiting for emulator state file…, 4s, ${fmtProbe(p)}`);
-    log.appendBootStep(`Stale stack cleared, ${fmtProbe(p)}`);
+    log.appendBootStep(`Pre-spawn probe: ${fmtProbe(p)}`);
     expect(hasGlyph(log.toText())).toBe(false);
     expect(hasGlyph(fmtProbe(p))).toBe(false);
   });

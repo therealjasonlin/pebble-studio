@@ -366,9 +366,9 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
    * Never throws — a teardown error must not block app exit.
    *
    * `quit`: the app is exiting under before-quit's bounded deadline, so latch the
-   * boot refusal and use the driver's stopFast (direct kill sweep, no liveness
-   * probe / graceful `pebble kill` first — under load those steps could eat the
-   * whole deadline and the force-kill would never dispatch, orphaning the stack).
+   * boot refusal and use the driver's stopFast (straight to the direct kill sweep
+   * and port settle, with no verified-clean skip — nothing may delay the first
+   * TerminateProcess past the deadline, or the stack outlives the app).
    */
   const phonePrefs = new PhonePrefs(path.join(app.getPath("userData"), "phone-prefs.json"));
   const mic = new MicController({

@@ -61,7 +61,17 @@ function tasklistStdout(args: string[], deps: TasklistDeps = {}): Promise<string
  * best-effort and [] is returned. Pure-ish (spawn + timeout injectable for tests).
  */
 export async function tasklistPids(image: string, deps: TasklistDeps = {}): Promise<number[]> {
-  return parseTasklistPids((await tasklistStdout(tasklistArgs(image), deps)) ?? "");
+  return (await tasklistPidsOrNull(image, deps)) ?? [];
+}
+
+/**
+ * {@link tasklistPids}, but NULL when tasklist timed out / failed to spawn — an
+ * unknown, distinct from a real "no pids". killSweep treats null as [] for the
+ * kill itself (unchanged), but a teardown that saw one is never marked clean.
+ */
+export async function tasklistPidsOrNull(image: string, deps: TasklistDeps = {}): Promise<number[] | null> {
+  const out = await tasklistStdout(tasklistArgs(image), deps);
+  return out === null ? null : parseTasklistPids(out);
 }
 
 /**
@@ -124,9 +134,10 @@ export interface WinBootDepsImpl {
    * Enumerate the pids of a running image (via `tasklist /FO CSV /NH` + parse).
    * Used to find OUR emulator processes (qemu-pebble.exe / PebbleStudioEmu.exe)
    * for the direct kill above, independent of a possibly-stale state file.
-   * Injected for tests. Default runs tasklist through `run`.
+   * Injected for tests. Default = bounded tasklist. NULL means the enumeration
+   * timed out / failed (unknown): treated as no pids, but never verified-clean.
    */
-  pidsByImage?: (image: string) => Promise<number[]>;
+  pidsByImage?: (image: string) => Promise<number[] | null>;
   /**
    * Resolve a pid's image name (bounded tasklist by PID). Used to VERIFY a
    * state-file pid is one of OUR images before force-killing it: %TEMP%\
@@ -218,7 +229,7 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
   });
   // Default image enumeration = BOUNDED tasklist (a hung tasklist must not wedge
   // teardown / the startup reap / backend:init — the v3.0.4-test1 regression).
-  const pidsByImage = impl.pidsByImage ?? ((image: string): Promise<number[]> => tasklistPids(image));
+  const pidsByImage = impl.pidsByImage ?? ((image: string): Promise<number[] | null> => tasklistPidsOrNull(image));
   // Default pid→image resolution = BOUNDED tasklist by PID (same wedge guard).
   // Resolves null when tasklist itself wedged (indeterminate ≠ "pid gone").
   const imageOfPid = impl.imageOfPid ?? ((pid: number): Promise<string | null> => tasklistImage(pid));
@@ -236,6 +247,11 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
   // instead of four tasklists + the settle loop. A busy port always forces the
   // full teardown, so a foreign/leftover listener still reaches preflight.
   let verifiedClean = false;
+  // Bumped by every bootControl. A reap whose tasklist snapshot was taken before a
+  // spawn (the startup reap outliving its cap, or a stop's reap still settling
+  // when emu:start spawns) sees our new stack's ports still unbound and would
+  // otherwise read "clean"; reap marks clean only if no spawn happened meanwhile.
+  let spawnGen = 0;
   const portsFree = async (): Promise<boolean> => {
     const [rfb, ws] = await Promise.all([
       checkPortOpen("127.0.0.1", VNC_RFB_PORT),
@@ -255,7 +271,7 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
       checkPortOpen("127.0.0.1", VNC_RFB_PORT),
       checkPortOpen("127.0.0.1", WS_PORT),
     ]);
-    return { qemuAlive: qpids.length > 0, stateFile: stateRaw.trim().length > 0, rfbOpen, wsOpen };
+    return { qemuAlive: (qpids ?? []).length > 0, stateFile: stateRaw.trim().length > 0, rfbOpen, wsOpen };
   };
 
   // Both readiness gates share the adaptive cadence (50ms hot for 6s, then
@@ -307,13 +323,17 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
    * Returns the count killed (so callers can tell whether anything of ours was
    * still there) plus the indeterminate flag (so reap keeps the state file too).
    */
+  // Set when any image enumeration came back null (tasklist wedged) since the
+  // current reap began; only blocks the verified-clean mark, nothing else.
+  let enumUnknown = false;
   const killSweep = async (): Promise<{ killed: number; indeterminate: boolean }> => {
     const fromState = parseStatePids(await readFile(paths.emuInfo));
     // Enumerate images CONCURRENTLY, but keep EMU_IMAGES order (supervisor before
     // qemu) so the kill loop below still fires supervisor-first — a killed qemu
     // can't be respawned before the supervisor itself dies.
     const perImage = await Promise.all(EMU_IMAGES.map((img) => pidsByImage(img)));
-    const fromImage = perImage.flat();
+    if (perImage.some((pids) => pids === null)) enumUnknown = true;
+    const fromImage = perImage.flatMap((pids) => pids ?? []);
     const imageSet = new Set(fromImage);
 
     // Verify each state pid before trusting it.
@@ -363,12 +383,14 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
    */
   const reap = async (): Promise<void> => {
     verifiedClean = false; // a throw or an unclean pass below leaves it clear
+    const gen = spawnGen;
+    enumUnknown = false;
     const { indeterminate } = await killSweep();
     // Keep the state file when the sweep couldn't verify its pids (wedged
     // tasklist): they may be live orphans and the file is their only record.
     if (!indeterminate) await rm(paths.emuInfo);
     const free = await settleKilled();
-    verifiedClean = free && !indeterminate;
+    verifiedClean = free && !indeterminate && !enumUnknown && gen === spawnGen;
   };
 
   const killAll = async (): Promise<void> => {
@@ -418,6 +440,7 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
       // prior run (see readBootLog).
       lastBootAt = Date.now();
       verifiedClean = false; // a new stack is being spawned
+      spawnGen += 1;
       const c = pebble(["emu-control", "--emulator", id, "--vnc"]);
       // Snapshot restore: thread the migration URI into THIS spawn's env only
       // (PEBBLE_QEMU_INCOMING) so the patched pebble-tool appends `-incoming <uri>`

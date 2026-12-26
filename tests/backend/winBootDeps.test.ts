@@ -464,6 +464,48 @@ describe("verifiedClean skips only when ports are free", () => {
     expect(d.killPid).toHaveBeenCalledWith(72480);
   });
 
+  it("reap overlapping a spawn never marks clean", async () => {
+    let releaseSweep!: () => void;
+    const gate = new Promise<void>((r) => { releaseSweep = r; });
+    let gated = true;
+    const d = clean({
+      pidsByImage: vi.fn(async (_img: string) => { if (gated) await gate; return [] as number[]; }),
+    });
+    const b = makeWinBootDeps(d);
+    const reaping = b.reap(); // its tasklist snapshot is in flight…
+    await new Promise((r) => setTimeout(r, 0));
+    expect(d.pidsByImage).toHaveBeenCalled();
+    await b.bootControl("basalt"); // …when a new stack is spawned (ports not bound yet)
+    gated = false;
+    releaseSweep();
+    await reaping; // ports read free, but the snapshot predates the spawn
+    d.pidsByImage.mockClear();
+    await b.killAll();
+    expect(d.pidsByImage).toHaveBeenCalled(); // full sweep, not skipped
+  });
+
+  it("tasklist timeout never marks clean", async () => {
+    // A wedged/timed-out image enumeration (pidsByImage → null) is an unknown, not "none".
+    const rm = vi.fn(async () => {});
+    const d = clean({ rm, pidsByImage: vi.fn(async (img: string) => (img === "qemu-pebble.exe" ? null : [])) });
+    const b = makeWinBootDeps(d);
+    await b.killAll();
+    expect(rm).toHaveBeenCalled(); // otherwise unchanged: the state file still goes
+    d.pidsByImage.mockClear();
+    await b.killAll();
+    expect(d.pidsByImage).toHaveBeenCalled();
+  });
+
+  it("bootControl clears the flag even when detachSpawn throws", async () => {
+    const d = clean({ detachSpawn: vi.fn(async () => { throw new Error("spawn failed"); }) });
+    const b = makeWinBootDeps(d);
+    await b.killAll();
+    await expect(b.bootControl("basalt")).rejects.toThrow("spawn failed");
+    d.pidsByImage.mockClear();
+    await b.killAll();
+    expect(d.pidsByImage).toHaveBeenCalled();
+  });
+
   it("an indeterminate killAll (state pid unverifiable) does not set the flag", async () => {
     const state = JSON.stringify({ emery: { "4.9": { qemu: { pid: 7002 } } } });
     const d = clean({ readFile: vi.fn(async () => state), imageOfPid: vi.fn(async () => null) });

@@ -699,16 +699,19 @@ export async function bootEmulator(
   //     open here, a stale listener survived the kill and the fresh qemu will die
   //     on "address already in use" — the classic stuck-boot cause; we surface it
   //     as a note. NOT awaited: it only produces a log line (its tasklist can take
-  //     a few hundred ms), so the boot goes on while it runs and the note lands
-  //     whenever it resolves. Its failure is swallowed (diagnostics only).
+  //     a few hundred ms), so the boot goes on while it runs. A note that resolves
+  //     after the first spawn is DROPPED — by then its ports may already describe
+  //     the new stack, which would read as a stale listener. Its failure is
+  //     swallowed (diagnostics only).
   //   - preflight (native/win only; omitted on POSIX/WSL): if a FOREIGN process
   //     still holds the VNC/ws ports after our teardown, abort now with a clear
   //     error rather than letting the fresh qemu die three attempts in a row. Runs
   //     once, before the retry loop; a throw here propagates straight out (not
   //     retried). This one IS awaited — it gates the spawn.
   if (d.preflight) step("Checking emulator ports…");
+  let spawned = false;
   void d.diagnose().then(
-    (after) => { step(`Stale stack cleared, ${fmtProbe(after)}`); },
+    (after) => { if (!spawned) step(`Pre-spawn probe: ${fmtProbe(after)}`); },
     () => { /* probe is best-effort */ },
   );
   if (d.preflight) await d.preflight();
@@ -759,6 +762,7 @@ export async function bootEmulator(
     }
     if (token?.cancelled) throw new BootAborted();
     step(incoming ? "Launching qemu (restoring snapshot)…" : "Launching qemu (pebble emu-control --vnc)…");
+    spawned = true;
     await d.bootControl(platformId, incoming);
     // Each wait emits periodic elapsed + health-snapshot notes so a stall shows
     // which component is hung. waitForEmuInfo → the pebble state file gets a pid;

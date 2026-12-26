@@ -797,31 +797,53 @@ describe("bootEmulator child liveness (websockify / pypkjs exit during boot)", (
 });
 
 describe("diagnose does not block the boot", () => {
-  it("calls bootControl while the post-teardown diagnose is still pending; its note still lands later", async () => {
-    let release!: (p: { qemuAlive: boolean; stateFile: boolean; rfbOpen: boolean; wsOpen: boolean }) => void;
-    const pending = new Promise<{ qemuAlive: boolean; stateFile: boolean; rfbOpen: boolean; wsOpen: boolean }>((r) => { release = r; });
+  type Probe = { qemuAlive: boolean; stateFile: boolean; rfbOpen: boolean; wsOpen: boolean };
+  const DEAD: Probe = { qemuAlive: false, stateFile: false, rfbOpen: false, wsOpen: false };
+  const fakes = (diagnose: () => Promise<Probe>, preflight: () => Promise<void>, bootControl = vi.fn(async () => {})) => ({
+    killAll: async () => {},
+    ensureKeymap: async () => {},
+    bootControl,
+    waitForEmuInfo: async () => {},
+    waitForPort: async () => {},
+    preflight,
+    diagnose,
+  });
+
+  it("calls bootControl while the post-teardown diagnose is still pending", async () => {
+    let release!: (p: Probe) => void;
+    const pending = new Promise<Probe>((r) => { release = r; });
     let first = true;
-    const diagnose = vi.fn(() => {
-      if (first) { first = false; return pending; }
-      return NOPROBE();
-    });
+    const diagnose = vi.fn(() => { if (first) { first = false; return pending; } return NOPROBE(); });
     const bootControl = vi.fn(async () => {});
-    const steps: string[] = [];
-    const ep = await bootEmulator("basalt", {
-      killAll: async () => {},
-      ensureKeymap: async () => {},
-      bootControl,
-      waitForEmuInfo: async () => {},
-      waitForPort: async () => {},
-      preflight: async () => {},
-      diagnose,
-    }, undefined, (m) => steps.push(m));
+    const ep = await bootEmulator("basalt", fakes(diagnose, async () => {}, bootControl));
     expect(ep).toEqual({ host: "localhost", port: 6080, wsPath: "/" });
     expect(bootControl).toHaveBeenCalledTimes(1);
-    expect(steps.some((s) => s.startsWith("Stale stack cleared"))).toBe(false);
-    release({ qemuAlive: false, stateFile: false, rfbOpen: false, wsOpen: false });
+    release(DEAD);
+  });
+
+  it("an on-time diagnose (before the spawn) still logs its pre-spawn note", async () => {
+    const steps: string[] = [];
+    let releasePre!: () => void;
+    const pre = new Promise<void>((r) => { releasePre = r; });
+    const boot = bootEmulator("basalt", fakes(async () => DEAD, () => pre), undefined, (m) => steps.push(m));
     await new Promise((r) => setTimeout(r, 0));
-    expect(steps).toContain("Stale stack cleared, qemu not ready, state-file not ready, RFB:5901 not ready, ws:6080 not ready");
+    releasePre();
+    await boot;
+    expect(steps).toContain("Pre-spawn probe: qemu not ready, state-file not ready, RFB:5901 not ready, ws:6080 not ready");
+    expect(steps.indexOf("Pre-spawn probe: qemu not ready, state-file not ready, RFB:5901 not ready, ws:6080 not ready"))
+      .toBeLessThan(steps.findIndex((s) => s.startsWith("Launching qemu")));
+  });
+
+  it("late diagnose note is dropped after spawn", async () => {
+    let release!: (p: Probe) => void;
+    const pending = new Promise<Probe>((r) => { release = r; });
+    let first = true;
+    const diagnose = vi.fn(() => { if (first) { first = false; return pending; } return NOPROBE(); });
+    const steps: string[] = [];
+    await bootEmulator("basalt", fakes(diagnose, async () => {}), undefined, (m) => steps.push(m));
+    release({ qemuAlive: true, stateFile: true, rfbOpen: true, wsOpen: true }); // describes the NEW stack
+    await new Promise((r) => setTimeout(r, 0));
+    expect(steps.some((s) => s.startsWith("Pre-spawn probe") || s.startsWith("Stale stack cleared"))).toBe(false);
   });
 });
 
