@@ -223,12 +223,13 @@ export class WindowsNativeDriver implements BackendDriver {
     return this.inner.stop();
   }
 
-  /** Quit-path stop. stop()'s killAll probes liveness and offers a graceful
-   * `pebble kill` BEFORE the force-kill — under load those bounded steps can add
-   * up past before-quit's exit deadline, so the first TerminateProcess would
-   * never dispatch and the stack would outlive the app (the historic orphan
-   * scenario). Skip the niceties and reap directly: kill sweep first, port
-   * settle after. Falls back to stop() when no reaper is wired. */
+  /** Quit-path stop. Historically stop()'s killAll probed liveness and ran a
+   * graceful `pebble kill` BEFORE the force-kill (v3.6.0 dropped both) — under
+   * load those steps could add up past before-quit's exit deadline, so the first
+   * TerminateProcess would never dispatch and the stack would outlive the app
+   * (the historic orphan scenario). Reap directly: kill sweep first, port settle
+   * after, never the verified-clean skip. Falls back to stop() when no reaper is
+   * wired. */
   async stopFast(): Promise<void> {
     this.running = null;
     this.deps.inputChannel?.stop();

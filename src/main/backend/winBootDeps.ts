@@ -76,27 +76,8 @@ export async function tasklistImage(pid: number, deps: TasklistDeps = {}): Promi
   const out = await tasklistStdout(tasklistPidArgs(pid), deps);
   return out === null ? null : parseTasklistImage(out);
 }
-/** Max wait for the graceful `pebble kill` (bundled-interpreter spawn) before we
- * stop awaiting it and move on to the direct force-kill. Keeps a hung interpreter
- * from wedging teardown on "stopping…". */
-const PEBBLE_KILL_TIMEOUT_MS = 2000;
 /** Max time the kill settle/retry loop polls for the ports to free. */
 const KILL_SETTLE_TIMEOUT_MS = 5000;
-
-/**
- * Resolve `p`, or reject after `ms`. Used to BOUND a best-effort step (the
- * graceful `pebble kill`): we stop awaiting on timeout, but the underlying child
- * keeps running harmlessly — the direct kill sweep that follows reaps it anyway.
- */
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error("timeout")), ms);
-    p.then(
-      (v) => { clearTimeout(t); resolve(v); },
-      (e) => { clearTimeout(t); reject(e); },
-    );
-  });
-}
 
 /** Argv runner (shell:false). Injected so tests don't spawn real processes. */
 export type WinRunner = (cmd: string, args: string[], env?: Record<string, string>) => Promise<{ code: number; stdout: string; stderr: string }>;
@@ -209,42 +190,6 @@ function portOpen(host: string, port: number): Promise<boolean> {
   });
 }
 
-/** Probes for {@link anythingAlive} — the SAME injectable probes killAll/reap use. */
-export interface AliveProbeDeps {
-  /** Read the emulator state file as utf8 ("" if missing). */
-  readState: () => Promise<string>;
-  /** Enumerate the pids of one of OUR images (bounded tasklist). */
-  pidsByImage: (image: string) => Promise<number[]>;
-  /** Probe whether a TCP port is open. */
-  portOpen: (host: string, port: number) => Promise<boolean>;
-}
-
-/**
- * Best-effort "is any of our emulator stack alive?" — true iff one of OUR images
- * is running, OR the state file names a pid, OR either fixed port (5901/6080) is
- * occupied. Cheap gate for killAll's FAST PATH: when everything reads dead we skip
- * the graceful `pebble kill` bundled-interpreter spawn (~0.3–1s wasted per boot
- * with nothing running). It reuses ONLY the probes killAll/reap already perform.
- *
- * Correctness is NOT critical: a false "alive" costs one harmless graceful kill; a
- * false "dead" still gets force-reaped by killSweep afterward. Short-circuits —
- * pids first (cheap image/state check), and only probes ports if still unknown, so
- * it adds no port I/O on the common "already have pids" path.
- */
-export async function anythingAlive(deps: AliveProbeDeps): Promise<boolean> {
-  const [stateRaw, perImage] = await Promise.all([
-    deps.readState(),
-    Promise.all(EMU_IMAGES.map((img) => deps.pidsByImage(img))),
-  ]);
-  if (perImage.some((pids) => pids.length > 0)) return true;
-  if (parseStatePids(stateRaw).length > 0) return true;
-  const [rfb, ws] = await Promise.all([
-    deps.portOpen("127.0.0.1", VNC_RFB_PORT),
-    deps.portOpen("127.0.0.1", WS_PORT),
-  ]);
-  return rfb || ws;
-}
-
 function stateHasLivePid(json: string, id: PlatformId): boolean {
   try {
     const o = JSON.parse(json) as Record<string, Record<string, { qemu?: { pid?: number } }>>;
@@ -283,6 +228,21 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
   // Timestamp of the most recent bootControl (emu-control launch). readBootLog
   // treats a log file untouched since this instant as stale (see readBootLog).
   let lastBootAt = 0;
+  // Set by a teardown that ended with every sweep verdict definitive AND both
+  // emulator ports free; cleared by bootControl (a new stack is being spawned) and
+  // at the start of every full teardown (so a failed/indeterminate one leaves it
+  // clear). While set, killAll only re-probes the ports — a switch's second
+  // teardown (emu:stop's killAll, then bootEmulator's) costs two port connects
+  // instead of four tasklists + the settle loop. A busy port always forces the
+  // full teardown, so a foreign/leftover listener still reaches preflight.
+  let verifiedClean = false;
+  const portsFree = async (): Promise<boolean> => {
+    const [rfb, ws] = await Promise.all([
+      checkPortOpen("127.0.0.1", VNC_RFB_PORT),
+      checkPortOpen("127.0.0.1", WS_PORT),
+    ]);
+    return !rfb && !ws;
+  };
 
   const diagnose = async (): Promise<BootProbe> => {
     // qemu liveness goes through the BOUNDED pid enumeration (alive ⇔ non-empty),
@@ -298,7 +258,7 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
     return { qemuAlive: qpids.length > 0, stateFile: stateRaw.trim().length > 0, rfbOpen, wsOpen };
   };
 
-  // Both readiness gates share the adaptive cadence (100ms hot for 1.5s, then
+  // Both readiness gates share the adaptive cadence (50ms hot for 6s, then
   // 300ms) via pollUntil, which also honors the token (abort within one interval)
   // and the per-attempt timeout — identical semantics to the old fixed-300ms loops.
   const waitForEmuInfo = (id: PlatformId, timeoutMs: number, token?: BootToken): Promise<void> =>
@@ -381,19 +341,15 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
    * kill again rather than returning on a silent failure. Bounded so it can never
    * hang the app.
    */
-  const settleKilled = async (): Promise<void> => {
+  const settleKilled = async (): Promise<boolean> => {
     const deadline = Date.now() + KILL_SETTLE_TIMEOUT_MS;
     for (;;) {
-      const [rfb, ws] = await Promise.all([
-        checkPortOpen("127.0.0.1", VNC_RFB_PORT),
-        checkPortOpen("127.0.0.1", WS_PORT),
-      ]);
-      if (!rfb && !ws) return;
-      if (Date.now() >= deadline) return; // give up gracefully; never hang the app
+      if (await portsFree()) return true;
+      if (Date.now() >= deadline) return false; // give up gracefully; never hang the app
       // If a sweep found NOTHING of ours yet a port is still held, the owner is a
       // FOREIGN process (e.g. a WSL Pebble emulator that mirrors localhost) — we
       // can't free it, so don't burn the full settle budget polling next to it.
-      if ((await killSweep()).killed === 0) return;
+      if ((await killSweep()).killed === 0) return false;
       await new Promise((r) => setTimeout(r, 200));
     }
   };
@@ -406,34 +362,26 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
    * legitimate emulator yet, so the image-wide kill can only hit orphans.
    */
   const reap = async (): Promise<void> => {
+    verifiedClean = false; // a throw or an unclean pass below leaves it clear
     const { indeterminate } = await killSweep();
     // Keep the state file when the sweep couldn't verify its pids (wedged
     // tasklist): they may be live orphans and the file is their only record.
     if (!indeterminate) await rm(paths.emuInfo);
-    await settleKilled();
+    const free = await settleKilled();
+    verifiedClean = free && !indeterminate;
   };
 
   const killAll = async (): Promise<void> => {
-    // 1. Ask pebble-tool to kill the emulator FIRST (graceful supervisor
-    //    shutdown) — but ONLY when something is actually alive. FAST PATH: a fresh
-    //    boot with no prior emulator has nothing to gracefully kill, so spawning
-    //    the bundled interpreter for a no-op `pebble kill` just wastes ~0.3–1s.
-    //    When anythingAlive reads dead we skip straight to the (idempotent) reap.
-    //    BOUNDED: under load the bundled-interpreter spawn can be slow, and a hung
-    //    `pebble kill` used to wedge teardown on "stopping…"; we never wait more
-    //    than PEBBLE_KILL_TIMEOUT_MS for it. Best-effort, non-fatal.
-    const alive = await anythingAlive({
-      readState: () => readFile(paths.emuInfo),
-      pidsByImage,
-      portOpen: checkPortOpen,
-    });
-    if (alive) {
-      const k = pebble(["kill"]);
-      await withTimeout(run(k.cmd, k.args, k.env), PEBBLE_KILL_TIMEOUT_MS).catch(() => {});
-    }
-    // 2. Force-kill OUR stack via direct TerminateProcess (NOT taskkill /T, whose
-    //    tree-walk times out and silently fails under load — the orphan bug) and
-    //    settle the ports with re-sweep retry.
+    // Nothing spawned since a verified-clean teardown and the ports are still
+    // free: there is nothing to kill. Any busy port falls through to the full
+    // teardown (and then preflight's foreign-port error if it stays busy).
+    if (verifiedClean && (await portsFree())) return;
+    // Force-kill OUR stack via direct TerminateProcess (NOT taskkill /T, whose
+    // tree-walk times out and silently fails under load — the orphan bug) and
+    // settle the ports with re-sweep retry. No graceful `pebble kill` first: the
+    // sweep already terminates the supervisor (first, so it can't respawn qemu),
+    // qemu, and the state file's pypkjs + websockify, and removes the state file —
+    // everything `pebble kill` did — without a bundled-interpreter spawn.
     await reap();
   };
 
@@ -469,6 +417,7 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
       // Stamp the launch time so readBootLog can reject a log left over from a
       // prior run (see readBootLog).
       lastBootAt = Date.now();
+      verifiedClean = false; // a new stack is being spawned
       const c = pebble(["emu-control", "--emulator", id, "--vnc"]);
       // Snapshot restore: thread the migration URI into THIS spawn's env only
       // (PEBBLE_QEMU_INCOMING) so the patched pebble-tool appends `-incoming <uri>`

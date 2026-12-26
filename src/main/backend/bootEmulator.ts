@@ -71,9 +71,9 @@ export class BootAborted extends Error {
 export interface PollUntilOpts {
   /** Overall deadline (ms). `fn` is always evaluated at least once, even at 0. */
   timeoutMs: number;
-  /** Duration of the fast "hot" window, measured from pollUntil entry (default 1500ms). */
+  /** Duration of the fast "hot" window, measured from pollUntil entry (default 6000ms). */
   hotMs?: number;
-  /** Re-poll interval during the hot window (default 100ms). */
+  /** Re-poll interval during the hot window (default 50ms). */
   hotIntervalMs?: number;
   /** Re-poll interval once past the hot window (default 300ms). */
   intervalMs?: number;
@@ -85,10 +85,10 @@ export interface PollUntilOpts {
 
 /**
  * Poll `fn` on an ADAPTIVE cadence until it returns true, the timeout elapses, or
- * the boot token is cancelled. For the first `hotMs` (1.5s) it re-checks every
- * `hotIntervalMs` (100ms) so a readiness condition that becomes true early in a
- * boot is observed up to ~100ms sooner than the old fixed 300ms cadence; after the
- * hot window it settles to `intervalMs` (300ms) to keep steady-state polling cheap.
+ * the boot token is cancelled. For the first `hotMs` (6s — a warm boot's whole
+ * readiness phase) it re-checks every `hotIntervalMs` (50ms) so a readiness
+ * condition is observed at most ~50ms after it becomes true; after the hot window
+ * it settles to `intervalMs` (300ms) to keep a slow boot's polling cheap.
  *
  * Cancellation and the timeout are honored EXACTLY as the fixed-cadence loops this
  * replaces: the token is re-checked around every await — before each `fn` call,
@@ -105,8 +105,8 @@ export async function pollUntil(
 ): Promise<void> {
   const {
     timeoutMs,
-    hotMs = 1500,
-    hotIntervalMs = 100,
+    hotMs = 6000,
+    hotIntervalMs = 50,
     intervalMs = 300,
     token,
     timeoutMessage = "timeout",
@@ -120,7 +120,7 @@ export async function pollUntil(
     // cancellation must win (BootAborted, not a retryable-looking timeout).
     if (token?.cancelled) throw new BootAborted();
     if (Date.now() > deadline) throw new Error(timeoutMessage);
-    // Hot for the first hotMs (measured from entry), then steady 300ms.
+    // Hot (50ms) for the first hotMs (measured from entry), then steady 300ms.
     const interval = Date.now() - start < hotMs ? hotIntervalMs : intervalMs;
     await new Promise((r) => setTimeout(r, interval));
     if (token?.cancelled) throw new BootAborted();
@@ -296,8 +296,8 @@ function probePortOpen(host: string, port: number): Promise<boolean> {
 }
 
 function defaultWaitForPort(host: string, port: number, timeoutMs: number, token?: BootToken): Promise<void> {
-  // Adaptive cadence (100ms hot for 1.5s, then 300ms) so a port that binds early
-  // in a boot is seen ~100ms sooner. Cancellation/timeout are honored by pollUntil.
+  // Adaptive cadence (50ms hot for 6s, then 300ms) so a port that binds early
+  // in a boot is seen within ~50ms. Cancellation/timeout are honored by pollUntil.
   return pollUntil(() => probePortOpen(host, port), {
     timeoutMs,
     token,
@@ -312,7 +312,7 @@ function defaultWaitForPort(host: string, port: number, timeoutMs: number, token
  */
 function makeWaitForEmuInfo(shell: Shell) {
   return function waitForEmuInfo(id: PlatformId, timeoutMs: number, token?: BootToken): Promise<void> {
-    // Adaptive cadence (100ms hot for 1.5s, then 300ms) via pollUntil, which also
+    // Adaptive cadence (50ms hot for 6s, then 300ms) via pollUntil, which also
     // honors the token (abort within one interval) and the per-attempt timeout.
     return pollUntil(async () => {
       const { code, stdout } = await shell.run(`cat ${EMU_INFO_PATH} 2>/dev/null`);
@@ -694,25 +694,24 @@ export async function bootEmulator(
   // 1. Tear down any prior emulator so we own a clean stack.
   step("Killing stale emulator…");
   await d.killAll();
-  // 1b. Post-teardown probes, run CONCURRENTLY (single Promise.all). Both do
-  // bounded (~1s) port connects, so overlapping them makes probe wall-clock ≈ max
-  // not sum:
+  // 1b. Post-teardown probes, both STARTED here so their port connects overlap:
   //   - diagnose: best-effort health snapshot. If RFB:5901 / ws:6080 are STILL
   //     open here, a stale listener survived the kill and the fresh qemu will die
   //     on "address already in use" — the classic stuck-boot cause; we surface it
-  //     as a note. Its failure is swallowed (diagnostics only).
+  //     as a note. NOT awaited: it only produces a log line (its tasklist can take
+  //     a few hundred ms), so the boot goes on while it runs and the note lands
+  //     whenever it resolves. Its failure is swallowed (diagnostics only).
   //   - preflight (native/win only; omitted on POSIX/WSL): if a FOREIGN process
   //     still holds the VNC/ws ports after our teardown, abort now with a clear
   //     error rather than letting the fresh qemu die three attempts in a row. Runs
   //     once, before the retry loop; a throw here propagates straight out (not
-  //     retried) — Promise.all rejects with it while the diagnose note stays
-  //     best-effort (its own catch keeps it from ever rejecting the group).
+  //     retried). This one IS awaited — it gates the spawn.
   if (d.preflight) step("Checking emulator ports…");
-  const diagnoseNote = d.diagnose().then(
+  void d.diagnose().then(
     (after) => { step(`Stale stack cleared, ${fmtProbe(after)}`); },
     () => { /* probe is best-effort */ },
   );
-  await Promise.all([diagnoseNote, d.preflight ? d.preflight() : Promise.resolve()]);
+  if (d.preflight) await d.preflight();
   // 2. Make the tool's VNC keymap path valid.
   step("Preparing keymap…");
   await d.ensureKeymap();

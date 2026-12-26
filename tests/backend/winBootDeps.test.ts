@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { makeWinBootDeps, tasklistPids, anythingAlive, isPidAlive } from "../../src/main/backend/winBootDeps.js";
+import { makeWinBootDeps, tasklistPids, isPidAlive } from "../../src/main/backend/winBootDeps.js";
 
 /** Minimal stand-in for a spawned child process (stdout + close/error + kill). */
 function fakeChild() {
@@ -254,26 +254,8 @@ describe("makeWinBootDeps killAll — process-leak fix", () => {
     expect(d.killPid).toHaveBeenCalledWith(6001);
   });
 
-  it("calls pebble kill first (supervisor shutdown) through the bundled builder", async () => {
-    const calls: { cmd: string; args: string[] }[] = [];
-    const pebble = (args: string[]) => ({ cmd: "C:\\py\\python.exe", args: ["-c", "run", ...args], env: { X: "1" } });
-    const d = deps({
-      pebble,
-      run: vi.fn(async (cmd: string, args: string[]) => { calls.push({ cmd, args }); return { code: 0, stdout: "", stderr: "" }; }),
-      readFile: vi.fn(async () => ""),
-      // A live image makes the fast-path gate report "alive", so the graceful
-      // `pebble kill` still fires (this test asserts the graceful-first ordering).
-      pidsByImage: vi.fn(async (img: string) => (img === "qemu-pebble.exe" ? [4242] : [])),
-      rm: vi.fn(async () => {}),
-      portOpen: vi.fn(async () => false),
-    });
-    await makeWinBootDeps(d).killAll();
-    expect(calls.some((c) => c.cmd === "C:\\py\\python.exe" && c.args.includes("kill"))).toBe(true);
-  });
-
-  it("FAST PATH: skips the graceful pebble kill spawn when nothing is alive", async () => {
-    // No state file, no images running, both ports free → nothing to gracefully
-    // kill, so we must NOT pay the bundled-interpreter spawn cost for `pebble kill`.
+  it("nothing alive: no pebble kill spawn, the force-reap still clears the state file", async () => {
+    // No state file, no images running, both ports free.
     const d = deps({
       readFile: vi.fn(async () => ""),
       pidsByImage: vi.fn(async () => [] as number[]),
@@ -289,8 +271,7 @@ describe("makeWinBootDeps killAll — process-leak fix", () => {
 
   it("still force-reaps (sweep + settle) when a port is occupied but no pids are found", async () => {
     // A foreign owner (e.g. WSL emulator) holds the port with none of OUR pids.
-    // The gate reads "alive" (port busy), so graceful kill fires, AND the reap
-    // sweep + settle still run unconditionally.
+    // No graceful kill (never on Windows), but the reap sweep + settle still run.
     const d = deps({
       readFile: vi.fn(async () => ""),
       pidsByImage: vi.fn(async () => [] as number[]),
@@ -298,36 +279,9 @@ describe("makeWinBootDeps killAll — process-leak fix", () => {
       portOpen: vi.fn(async () => true),
     });
     await makeWinBootDeps(d).killAll();
-    expect(d.run.mock.calls.some(([, args]: [string, string[]]) => args?.includes("kill"))).toBe(true);
+    expect(d.run.mock.calls.some(([, args]: [string, string[]]) => args?.includes("kill"))).toBe(false);
     expect(d.pidsByImage).toHaveBeenCalled(); // sweep enumerated our images
     expect(d.rm).toHaveBeenCalled();
-  });
-});
-
-describe("anythingAlive — killAll fast-path gate", () => {
-  const base = {
-    readState: async () => "",
-    pidsByImage: async (_img: string) => [] as number[],
-    portOpen: async (_h: string, _p: number) => false,
-  };
-  it("false when there are no state pids, no image pids, and both ports are free", async () => {
-    expect(await anythingAlive({ ...base })).toBe(false);
-  });
-  it("true when the state file names a pid", async () => {
-    const readState = async () => JSON.stringify({ emery: { "4.9": { qemu: { pid: 1001 } } } });
-    expect(await anythingAlive({ ...base, readState })).toBe(true);
-  });
-  it("true when one of our images is running", async () => {
-    const pidsByImage = async (img: string) => (img === "qemu-pebble.exe" ? [123] : []);
-    expect(await anythingAlive({ ...base, pidsByImage })).toBe(true);
-  });
-  it("true when the ws port (6080) is occupied", async () => {
-    const portOpen = async (_h: string, p: number) => p === 6080;
-    expect(await anythingAlive({ ...base, portOpen })).toBe(true);
-  });
-  it("true when the RFB port (5901) is occupied", async () => {
-    const portOpen = async (_h: string, p: number) => p === 5901;
-    expect(await anythingAlive({ ...base, portOpen })).toBe(true);
   });
 });
 
@@ -432,5 +386,91 @@ describe("makeWinBootDeps deadChild — boot-time child liveness", () => {
     expect(isPidAlive(5, err("EPERM"))).toBe(true);
     expect(isPidAlive(5, () => true)).toBe(true);
     expect(isPidAlive(process.pid)).toBe(true);
+  });
+});
+
+describe("windows killAll does not run pebble kill", () => {
+  it("terminates live pids via the sweep and never spawns `pebble kill`", async () => {
+    const pebble = vi.fn((args: string[]) => ({ cmd: "C:\\py\\PebbleStudioEmu.exe", args, env: {} }));
+    const state = JSON.stringify({ emery: { "4.9": { qemu: { pid: 4242 }, pypkjs: { pid: 4243 }, websockify: { pid: 4244 } } } });
+    const rm = vi.fn(async () => {});
+    const d = deps({
+      pebble,
+      readFile: vi.fn(async () => state),
+      pidsByImage: vi.fn(async (img: string) => (img === "qemu-pebble.exe" ? [4242] : img === "PebbleStudioEmu.exe" ? [4240] : [])),
+      imageOfPid: vi.fn(async (_pid: number) => "PebbleStudioEmu.exe"),
+      rm,
+      portOpen: vi.fn(async () => false),
+    });
+    await makeWinBootDeps(d).killAll();
+    // Supervisor first, then qemu, then the state-file bridge + proxy.
+    expect(d.killPid.mock.calls.map(([p]) => p)).toEqual([4240, 4242, 4243, 4244]);
+    expect(pebble).not.toHaveBeenCalledWith(["kill"]);
+    expect(d.run.mock.calls.some(([, args]: [string, string[]]) => args?.includes("kill"))).toBe(false);
+    // The state file is still removed after a clean kill.
+    expect(rm).toHaveBeenCalled();
+  });
+});
+
+describe("verifiedClean skips only when ports are free", () => {
+  const clean = (over = {}) => deps({
+    readFile: vi.fn(async () => ""),
+    pidsByImage: vi.fn(async (img: string) => (img === "qemu-pebble.exe" ? [72480] : [])),
+    rm: vi.fn(async () => {}),
+    portOpen: vi.fn(async () => false),
+    ...over,
+  });
+
+  it("after a clean killAll, a second killAll does no tasklist or kill calls when the ports are free", async () => {
+    const d = clean();
+    const b = makeWinBootDeps(d);
+    await b.killAll();
+    expect(d.killPid).toHaveBeenCalledWith(72480);
+    d.pidsByImage.mockClear(); d.killPid.mockClear(); d.imageOfPid.mockClear(); d.run.mockClear();
+    await b.killAll();
+    expect(d.pidsByImage).not.toHaveBeenCalled();
+    expect(d.imageOfPid).not.toHaveBeenCalled();
+    expect(d.killPid).not.toHaveBeenCalled();
+    expect(d.run).not.toHaveBeenCalled();
+    expect(d.portOpen).toHaveBeenCalled(); // the skip is gated on the port probes
+  });
+
+  it("when a port probe says busy, it does the full teardown (and preflight still names the foreign port)", async () => {
+    let busy = false;
+    const d = clean({ portOpen: vi.fn(async (_h: string, p: number) => busy && p === 6080) });
+    const b = makeWinBootDeps(d);
+    await b.killAll();
+    // A FOREIGN listener (none of our pids) now holds ws :6080.
+    d.pidsByImage.mockClear(); d.pidsByImage.mockImplementation(async () => [] as number[]);
+    busy = true;
+    await b.killAll();
+    expect(d.pidsByImage).toHaveBeenCalled(); // full sweep, not skipped
+    await expect(b.preflight!()).rejects.toThrow(/6080 is already in use by another process/);
+    // Still held after that teardown ⇒ not clean: the next killAll sweeps again.
+    busy = false;
+    d.pidsByImage.mockClear();
+    await b.killAll();
+    expect(d.pidsByImage).toHaveBeenCalled();
+  });
+
+  it("after bootControl, the flag is cleared", async () => {
+    const d = clean();
+    const b = makeWinBootDeps(d);
+    await b.killAll();
+    await b.bootControl("basalt");
+    d.pidsByImage.mockClear(); d.killPid.mockClear();
+    await b.killAll();
+    expect(d.pidsByImage).toHaveBeenCalled();
+    expect(d.killPid).toHaveBeenCalledWith(72480);
+  });
+
+  it("an indeterminate killAll (state pid unverifiable) does not set the flag", async () => {
+    const state = JSON.stringify({ emery: { "4.9": { qemu: { pid: 7002 } } } });
+    const d = clean({ readFile: vi.fn(async () => state), imageOfPid: vi.fn(async () => null) });
+    const b = makeWinBootDeps(d);
+    await b.killAll();
+    d.pidsByImage.mockClear();
+    await b.killAll();
+    expect(d.pidsByImage).toHaveBeenCalled();
   });
 });

@@ -317,7 +317,7 @@ describe("pollUntil (adaptive readiness cadence)", () => {
     vi.useRealTimers();
   });
 
-  it("detects a condition true at t=150ms by ~200ms (hot 100ms cadence, not 300ms)", async () => {
+  it("detects a condition true at t=75ms by ~100ms (hot 50ms cadence, not 300ms)", async () => {
     vi.useFakeTimers();
     const t0 = Date.now();
     const checkedAt: number[] = [];
@@ -326,35 +326,15 @@ describe("pollUntil (adaptive readiness cadence)", () => {
       () => { checkedAt.push(Date.now() - t0); return ready; },
       { timeoutMs: 60_000 },
     );
-    // Hot phase: checks fire at t=0 and t=100 (both false).
-    await vi.advanceTimersByTimeAsync(120);
-    expect(checkedAt).toEqual([0, 100]);
-    // Condition becomes true at ~t=150; the NEXT hot check (t=200) sees it — a
-    // fixed 300ms cadence would not check until t=300, so this is ~100ms sooner.
+    // Hot phase: checks fire at t=0 and t=50 (both false).
+    await vi.advanceTimersByTimeAsync(60);
+    expect(checkedAt).toEqual([0, 50]);
+    // Condition becomes true at ~t=75; the NEXT hot check (t=100) sees it — a
+    // fixed 300ms cadence would not check until t=300.
     ready = true;
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(50);
     await expect(p).resolves.toBeUndefined();
-    expect(checkedAt).toEqual([0, 100, 200]);
-  });
-
-  it("drops from the 100ms hot cadence to 300ms after 1.5s", async () => {
-    vi.useFakeTimers();
-    const t0 = Date.now();
-    const checkedAt: number[] = [];
-    const p = pollUntil(
-      () => { checkedAt.push(Date.now() - t0); return false; },
-      { timeoutMs: 2_000 },
-    );
-    const assertion = expect(p).rejects.toThrow(/timeout/i);
-    await vi.advanceTimersByTimeAsync(2_150);
-    await assertion;
-    const diffs = checkedAt.slice(1).map((v, i) => v - checkedAt[i]);
-    // Every gap taken while elapsed < 1500ms is the 100ms hot interval…
-    for (let i = 0; i < checkedAt.length - 1; i++) {
-      expect(diffs[i]).toBe(checkedAt[i] < 1500 ? 100 : 300);
-    }
-    // …and the cadence really did reach the 300ms steady state.
-    expect(diffs.some((d) => d === 300)).toBe(true);
+    expect(checkedAt).toEqual([0, 50, 100]);
   });
 
   it("honors a custom timeoutMessage when the deadline elapses", async () => {
@@ -813,5 +793,54 @@ describe("bootEmulator child liveness (websockify / pypkjs exit during boot)", (
     const ep = await bootEmulator("basalt", base({ waitForPort: async () => {}, deadChild }));
     expect(ep).toEqual({ host: "localhost", port: 6080, wsPath: "/" });
     expect(deadChild).toHaveBeenCalled();
+  });
+});
+
+describe("diagnose does not block the boot", () => {
+  it("calls bootControl while the post-teardown diagnose is still pending; its note still lands later", async () => {
+    let release!: (p: { qemuAlive: boolean; stateFile: boolean; rfbOpen: boolean; wsOpen: boolean }) => void;
+    const pending = new Promise<{ qemuAlive: boolean; stateFile: boolean; rfbOpen: boolean; wsOpen: boolean }>((r) => { release = r; });
+    let first = true;
+    const diagnose = vi.fn(() => {
+      if (first) { first = false; return pending; }
+      return NOPROBE();
+    });
+    const bootControl = vi.fn(async () => {});
+    const steps: string[] = [];
+    const ep = await bootEmulator("basalt", {
+      killAll: async () => {},
+      ensureKeymap: async () => {},
+      bootControl,
+      waitForEmuInfo: async () => {},
+      waitForPort: async () => {},
+      preflight: async () => {},
+      diagnose,
+    }, undefined, (m) => steps.push(m));
+    expect(ep).toEqual({ host: "localhost", port: 6080, wsPath: "/" });
+    expect(bootControl).toHaveBeenCalledTimes(1);
+    expect(steps.some((s) => s.startsWith("Stale stack cleared"))).toBe(false);
+    release({ qemuAlive: false, stateFile: false, rfbOpen: false, wsOpen: false });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(steps).toContain("Stale stack cleared, qemu not ready, state-file not ready, RFB:5901 not ready, ws:6080 not ready");
+  });
+});
+
+describe("pollUntil polls every 50 ms for 6 s", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("probes 120 ± 1 times in the first 6000 ms, then every 300 ms", async () => {
+    vi.useFakeTimers();
+    const t0 = Date.now();
+    const checkedAt: number[] = [];
+    const p = pollUntil(() => { checkedAt.push(Date.now() - t0); return false; }, { timeoutMs: 8_000 });
+    const assertion = expect(p).rejects.toThrow(/timeout/i);
+    await vi.advanceTimersByTimeAsync(8_400);
+    await assertion;
+    const hot = checkedAt.filter((t) => t < 6000);
+    expect(Math.abs(hot.length - 120)).toBeLessThanOrEqual(1);
+    const later = checkedAt.filter((t) => t >= 6000);
+    const gaps = later.slice(1).map((v, i) => v - later[i]);
+    expect(gaps.length).toBeGreaterThan(3);
+    for (const g of gaps) expect(g).toBe(300);
   });
 });
