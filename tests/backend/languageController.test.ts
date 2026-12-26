@@ -122,6 +122,15 @@ describe("reduceCatalog", () => {
     expect(fr).toEqual({ isoLocal: "fr_FR", name: "French", localName: "Français", version: 38, file: "b.pbl" });
     expect(out.find((e) => e.isoLocal === "de_DE")!.version).toBe(12);
   });
+  it("carries a row's 64-hex sha256 (lower-cased) so the download is checked; drops a malformed one", () => {
+    const sha = "AB".repeat(32);
+    const out = reduceCatalog([
+      { ISOLocal: "fr_FR", version: 1, file: "a.pbl", sha256: sha },
+      { ISOLocal: "de_DE", version: 1, file: "c.pbl", sha256: "not-a-hash" },
+    ]);
+    expect(out.find((e) => e.isoLocal === "fr_FR")!.sha256).toBe(sha.toLowerCase());
+    expect(out.find((e) => e.isoLocal === "de_DE")).not.toHaveProperty("sha256");
+  });
 });
 
 // ---------------------------------------------------------------------------

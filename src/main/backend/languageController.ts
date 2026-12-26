@@ -238,6 +238,7 @@ interface RawCatalogEntry {
   localName?: string;
   version?: number | string;
   file?: string;
+  sha256?: string;
 }
 
 /** Reduce the raw catalog to the newest `version` per `ISOLocal`, projecting to
@@ -261,6 +262,8 @@ export function reduceCatalog(raw: unknown): CatalogEntry[] {
       localName: String(r.localName ?? r.name ?? isoLocal),
       version,
       file,
+      // Rebble publishes no checksum today; when a row carries one, the download is checked.
+      ...(typeof r.sha256 === "string" && /^[0-9a-fA-F]{64}$/.test(r.sha256) ? { sha256: r.sha256.toLowerCase() } : {}),
     });
   }
   return [...byLocale.values()];
@@ -699,15 +702,15 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     return dst;
   }
 
-  /** Download (once) and verify a Core Devices pack. Everything is checked BEFORE a
-   * byte is written: size (when given), sha256, then the pbpack header. A pack
-   * without a sha256 (a re-assert of a persisted selection) is only accepted from
-   * Studio's own previously verified download. */
   /** No sha256 on the entry (a persisted selection's re-assert) → header check only. */
   function shaMatches(bytes: Uint8Array, sha256: string | undefined): boolean {
     return !sha256 || createHash("sha256").update(bytes).digest("hex") === sha256.toLowerCase();
   }
 
+  /** Download (once) and verify a Core Devices pack. Everything is checked BEFORE a
+   * byte is written: size (when given), sha256, then the pbpack header. A pack
+   * without a sha256 (a re-assert of a persisted selection) is only accepted from
+   * Studio's own previously verified download. */
   async function resolveCorePack(board: string, boardDir: string, entry: CatalogEntry): Promise<string> {
     const rawUrl = entry.url ?? entry.file;
     if (!isCoreUrl(rawUrl)) throw new Error(CORE_NOT_ALLOWED);

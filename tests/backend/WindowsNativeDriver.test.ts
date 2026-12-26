@@ -622,12 +622,10 @@ describe("no emulator running", () => {
     expect(run).not.toHaveBeenCalled();
   });
   it("a boot cancelled before it returns does not mark the board running", async () => {
-    const { d } = mkd();
     const token = { cancelled: false };
     const d2 = new WindowsNativeDriver({ run: vi.fn(async () => ({ code: 0, stdout: "", stderr: "" })), boot: async () => { token.cancelled = true; return ep; }, stop: async () => {} });
     await d2.start("basalt", token as never);
     expect(d2.runningBoard()).toBeNull();
-    expect(d.runningBoard()).toBeNull();
   });
   it("streamLogs has no pebble-logs fallback while stopped", () => {
     const { d, logSpawn } = mkd();
