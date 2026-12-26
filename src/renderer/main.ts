@@ -9,6 +9,7 @@ import { NavRail } from "./components/NavRail.js";
 import { SettingsPane } from "./components/SettingsPane.js";
 import { createPluginsPanel } from "./components/PluginsPanel.js";
 import { showToast } from "./ui/toast.js";
+import { openPluginLog } from "./pluginLog.js";
 import { NAV_ITEMS } from "./navItems.js";
 import type { PlatformId, LibraryEntry } from "../shared/types.js";
 import { logoMark } from "./ui/logo.js";
@@ -313,12 +314,8 @@ captureBody.append(captureBar.el, settings.capturesEl);
 // "Open log" on a plugin row: jump to the Emulator tab and filter the app log to that
 // plugin (by name or uuid). The log panel's "Clear filter" button undoes it.
 const pluginsPanel = createPluginsPanel(window.studio, {
-  openLog: (uuid, name) => {
-    navRail.select("emulator");
-    if (!view.setLogFilter([name, uuid])) {
-      showToast({ message: "Turn on Show emulator logs in Settings to see plugin logs." });
-    }
-  },
+  openLog: (uuid, name) =>
+    openPluginLog({ select: (id) => navRail.select(id), setLogFilter: (f) => view.setLogFilter(f), toast: showToast }, uuid, name),
   showEmulatorTab: () => navRail.select("emulator"),
 });
 

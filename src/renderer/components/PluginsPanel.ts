@@ -69,6 +69,10 @@ export function createPluginsPanel(
     }
   };
   let phoneView: PhoneDataView | null = null;
+  // refresh() re-reads the phone view only when the fixtures changed since the last refresh.
+  let seenRev: number | undefined;
+  let refreshedRev: number | undefined;
+  const unsubFixtures = api.onFixturesChanged((s) => { seenRev = s.rev; });
   const seg = segmented<"installed" | "phone">({
     label: "Plugins view",
     options: [{ value: "installed", label: "Installed" }, { value: "phone", label: "Phone data" }],
@@ -225,13 +229,14 @@ export function createPluginsPanel(
   async function refresh(): Promise<void> {
     try {
       paint(await api.pluginsList());
-      if (phoneView) void phoneView.refresh();
+      if (phoneView && seenRev !== refreshedRev) void phoneView.refresh();
+      refreshedRev = seenRev;
     } catch (err) {
       groupsEl.replaceChildren(el("p", "plug-error", err instanceof Error ? err.message : "Couldn't load plugins"));
     }
   }
 
   // Dispose the phone view (and its listeners) when the panel is torn down.
-  const tearDown = (): void => { phoneView?.dispose(); phoneView = null; unsubPhone?.(); };
+  const tearDown = (): void => { phoneView?.dispose(); phoneView = null; unsubPhone?.(); unsubFixtures(); };
   return { el: root, phoneDataEl, refresh, showPhoneData: () => setView("phone"), dispose: tearDown };
 }

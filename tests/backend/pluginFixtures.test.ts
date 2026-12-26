@@ -376,18 +376,40 @@ describe("PluginFixturesStore v3.4.1 hardening", () => {
     expect(r.ok).toBe(true);
   });
 
-  it("pollWatchEvents: does not truncate while the PC-music helper is tailing (.pcmusic marker)", () => {
+  it("pollWatchEvents: never empties the file while the PC-music helper is tailing (.pcmusic marker)", () => {
     const { store, file } = mk();
     const line = ev("music/track");
     appendFileSync(file + ".events", line.repeat(Math.ceil(EVENTS_ROTATE_BYTES / line.length) + 1));
     store.setPcMusicMarker(true);
-    const size = nodeFs.statSync(file + ".events").size;
     expect(store.pollWatchEvents()).toEqual(["music/track"]);
-    expect(nodeFs.statSync(file + ".events").size).toBe(size);
+    expect(nodeFs.statSync(file + ".events").size).toBeGreaterThan(60 * 1024);
     store.setPcMusicMarker(false);
-    appendFileSync(file + ".events", ev("phone/phone_state"));
+    appendFileSync(file + ".events", line.repeat(Math.ceil(EVENTS_ROTATE_BYTES / line.length) + 1));
     store.pollWatchEvents();
     expect(nodeFs.statSync(file + ".events").size).toBe(0);
+  });
+
+  it("rotation with pcmusic keeps the tail lines", () => {
+    const { store, file } = mk();
+    const lines: string[] = [];
+    let total = 0;
+    for (let i = 0; total < EVENTS_ROTATE_BYTES + 1000; i++) {
+      const l = JSON.stringify({ t: i, by: "watch", keys: ["music/track"] }) + "\n";
+      lines.push(l); total += l.length;
+    }
+    appendFileSync(file + ".events", lines.join(""));
+    store.setPcMusicMarker(true);
+    store.pollWatchEvents();
+    const kept = nodeFs.readFileSync(file + ".events", "utf-8");
+    expect(kept.length).toBeLessThanOrEqual(64 * 1024);
+    expect(kept.length).toBeGreaterThan(60 * 1024);
+    expect(kept.endsWith("\n")).toBe(true);
+    for (const l of kept.split("\n").filter(Boolean)) expect(() => JSON.parse(l)).not.toThrow();
+    expect(lines.join("").endsWith(kept)).toBe(true);
+    expect(existsSync(file + ".pcmusic")).toBe(true);
+    // A new line is still seen after rotation.
+    appendFileSync(file + ".events", ev("phone/phone_state"));
+    expect(store.pollWatchEvents()).toEqual(["phone/phone_state"]);
   });
 
   it("writeKeyRaw first write applies the single Studio weather location", () => {

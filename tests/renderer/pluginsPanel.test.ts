@@ -139,6 +139,29 @@ describe("plugins tab", () => {
     expect(panel.el.querySelector<HTMLElement>(".plug-installed")!.hidden).toBe(true);
   });
 
+  it("plugins refresh without fixture change skips phone refresh", async () => {
+    const fxCbs: ((s: unknown) => void)[] = [];
+    const fxCb = (s: unknown) => fxCbs.forEach((f) => f(s));
+    const { panel } = mount();
+    studio.onFixturesChanged = vi.fn((cb: (s: unknown) => void) => { fxCbs.push(cb); return () => {}; });
+    const p2 = createPluginsPanel(studio as never, { openLog: vi.fn() });
+    document.body.replaceChildren(p2.el);
+    void panel;
+    p2.showPhoneData();
+    await settle();
+    const base = studio.fixturesGet.mock.calls.length;
+    await p2.refresh();
+    await settle();
+    expect(studio.fixturesGet.mock.calls.length).toBe(base);
+    fxCb({ fixtures: {}, drafts: {}, rev: 2, watchChanged: [] });
+    await p2.refresh();
+    await settle();
+    expect(studio.fixturesGet.mock.calls.length).toBe(base + 1);
+    await p2.refresh();
+    await settle();
+    expect(studio.fixturesGet.mock.calls.length).toBe(base + 1);
+  });
+
   it("plugins empty state", async () => {
     const { panel } = mount({ rows: [], running: true });
     await panel.refresh();
@@ -154,10 +177,16 @@ describe("plugins tab", () => {
     expect(document.querySelector(".toast__msg")!.textContent).toBe("Couldn't open the file picker.");
   });
 
-  it("refresh also refreshes the Phone data view once it exists", async () => {
-    const { panel } = mount();
+  it("refresh also refreshes the Phone data view once it exists (after a fixture change)", async () => {
+    const fxCbs: ((s: unknown) => void)[] = [];
+    const fxCb = (s: unknown) => fxCbs.forEach((f) => f(s));
+    mount();
+    studio.onFixturesChanged = vi.fn((cb: (s: unknown) => void) => { fxCbs.push(cb); return () => {}; });
+    const panel = createPluginsPanel(studio as never, { openLog: vi.fn() });
+    document.body.replaceChildren(panel.el);
     panel.showPhoneData();
     await settle();
+    fxCb({ fixtures: {}, drafts: {}, rev: 5, watchChanged: [] });
     const before = studio.fixturesGet.mock.calls.length;
     await panel.refresh();
     await settle();

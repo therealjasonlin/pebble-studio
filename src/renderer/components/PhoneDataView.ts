@@ -569,12 +569,6 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     loadError.textContent = st.error ?? "";
   };
 
-  const paintAll = (): void => {
-    paintLoadError();
-    for (const rt of runtimes.values()) paintForm(rt);
-    paintJson(true);
-  };
-
   async function load(): Promise<void> {
     const [s, m, sm] = await Promise.all([
       api.fixturesGet().catch(() => null),

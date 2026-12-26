@@ -23,6 +23,7 @@ export function pluginFixturesPath(userDataDir: string): string {
 
 /** Truncate the watch-events file once it has been fully consumed and is at least this big. */
 export const EVENTS_ROTATE_BYTES = 256 * 1024;
+const EVENTS_KEEP_TAIL_BYTES = 64 * 1024;
 export const WEATHER_BLOCKED = "Weather follows Simulated location and weather. Turn that off to edit it here.";
 
 type Obj = Record<string, unknown>;
@@ -409,10 +410,25 @@ export class PluginFixturesStore {
     // it hasn't read yet are lost.
     // Lost-line window: a line appended between our read and the truncate is dropped with the rest. That is accepted:
     // rotation happens once per EVENTS_ROTATE_BYTES, the window is a few microseconds, and that key's next change is seen.
-    if (r.size >= EVENTS_ROTATE_BYTES && this.eventsOffset >= r.size && !this.fs.existsSync(this.file + ".pcmusic")) {
-      try { this.fs.truncateSync(events); this.eventsOffset = 0; } catch { /* best-effort: try again next poll */ }
+    if (r.size >= EVENTS_ROTATE_BYTES && this.eventsOffset >= r.size) {
+      try {
+        if (!this.fs.existsSync(this.file + ".pcmusic")) { this.fs.truncateSync(events); this.eventsOffset = 0; }
+        else this.rotateKeepingTail(events, r.size);
+      } catch { /* best-effort: try again next poll */ }
     }
     return seen;
+  }
+  /** PC music is on: keep the last EVENTS_KEEP_TAIL_BYTES starting at a line boundary, so no partial line stays. The marker file is untouched. */
+  private rotateKeepingTail(events: string, size: number): void {
+    // One extra byte in front tells whether the window already starts at a line start.
+    const { data } = this.fs.readRange(events, size - EVENTS_KEEP_TAIL_BYTES - 1);
+    let tail = data.subarray(1);
+    if (data[0] !== 0x0a) {
+      const nl = tail.indexOf(0x0a);
+      tail = nl < 0 ? Buffer.alloc(0) : tail.subarray(nl + 1);
+    }
+    this.fs.writeFileSync(events, tail.toString("utf-8"));
+    this.eventsOffset = tail.length; // consumed: don't re-report them
   }
   private musicDraftFromFile(): void {
     try {
