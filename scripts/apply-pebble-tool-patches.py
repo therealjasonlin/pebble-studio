@@ -365,9 +365,9 @@ WEBSOCKET_PATCHES = [
      "        # Studio's window (file://), the dev server (VITE_DEV_SERVER_URL) and\n"
      "        # non-browser clients (no Origin; Studio's clients suppress it) get in.\n"
      "        # Config pages are served from this server's own loopback origin, which\n"
-     "        # also re-serves remote pages, so that origin only reaches a page's own\n"
-     "        # /config/<uuid>/bridge. gevent-websocket has already upgraded: a refusal\n"
-     "        # closes the socket.\n"
+     "        # also re-serves remote pages, so that origin (this server's own port only,\n"
+     "        # not another local server's) reaches just /config/<uuid>/bridge.\n"
+     "        # gevent-websocket has already upgraded: a refusal closes the socket.\n"
      "        if environ.get('wsgi.websocket') is not None:\n"
      "            import os as _studio_os, re as _studio_re\n"
      "            _studio_origin = environ.get('HTTP_ORIGIN')\n"
@@ -375,8 +375,8 @@ WEBSOCKET_PATCHES = [
      "            _studio_ok = (_studio_origin is None or _studio_origin == 'file://'\n"
      "                          or (_studio_dev_origin is not None and _studio_origin == _studio_dev_origin.group(0)))\n"
      "            if not _studio_ok and environ['PATH_INFO'].startswith('/config/'):\n"
-     "                _studio_ok = _studio_re.fullmatch(\n"
-     "                    r'https?://(?:localhost|127\\.0\\.0\\.1)(?::[0-9]{1,5})?', _studio_origin) is not None\n"
+     "                _studio_ok = _studio_origin in (['http://%s:%s' % (_studio_h, environ.get('SERVER_PORT'))\n"
+     "                                                 for _studio_h in ('localhost', '127.0.0.1')])\n"
      "            if not _studio_ok:\n"
      "                self.logger.warning(\"Pebble Studio patch 22: refused websocket from origin %r\", _studio_origin)\n"
      "                try:\n"
@@ -385,7 +385,7 @@ WEBSOCKET_PATCHES = [
      "                    pass\n"
      "                return []\n"
      "        if environ['PATH_INFO'].startswith('/config/'):\n",
-     "_studio_dev_origin"),
+     "for _studio_h in"),
 ]
 
 # Patch 22 (client half). Studio's and pebble-tool's websocket-client connections

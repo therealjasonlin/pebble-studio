@@ -850,8 +850,11 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
     const ALLOWED = ["None", "'file://'"];
     const FOREIGN = ["'null'", "'https://evil.example'", "'http://localhost.evil.example'", "'http://127.0.0.1.nip.io:80'", "'file://evil'", "''"];
     const REFUSED = [...FOREIGN, ...LOOPBACK];
-    // A config page's own bridge also takes the loopback origin it is served from.
-    const BRIDGE_ALLOWED = [...ALLOWED, ...LOOPBACK];
+    // A config page's own bridge also takes the loopback origin it is served from (this
+    // server's port, 50123 in the probe), but not another local server's pages.
+    const SELF = ["'http://127.0.0.1:50123'", "'http://localhost:50123'"];
+    const BRIDGE_ALLOWED = [...ALLOWED, ...SELF];
+    const BRIDGE_REFUSED = [...FOREIGN, "'http://localhost:5173'", "'http://localhost'", "'https://localhost:50123'"];
     const DEV = "http://localhost:5173/";
 
     it("--patch-websocket adds the origin check once and stays idempotent", () => {
@@ -862,7 +865,7 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
         const first = spawnSync(python, ["-I", script, "--patch-websocket", file], { encoding: "utf-8" });
         expect(first.status, first.stderr).toBe(0);
         const once = readFileSync(file, "utf-8");
-        expect(once.split("_studio_re.fullmatch(").length - 1).toBe(1);
+        expect(once.split("for _studio_h in").length - 1).toBe(1);
         const second = spawnSync(python, ["-I", script, "--patch-websocket", file], { encoding: "utf-8" });
         expect(second.stdout).not.toContain("[apply]");
         expect(readFileSync(file, "utf-8")).toBe(once);
@@ -898,7 +901,7 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
           "    def handle(self, environ, start_response): opened.append('page'); return []",
           "r.config_pages = Pages()",
           "def go(origin, path='/'):",
-          "    raw = Raw(); env = {'PATH_INFO': path, 'wsgi.websocket': raw}",
+          "    raw = Raw(); env = {'PATH_INFO': path, 'wsgi.websocket': raw, 'SERVER_PORT': '50123'}",
           "    if origin is not None: env['HTTP_ORIGIN'] = origin",
           "    del opened[:]",
           "    W.WebsocketRunner.handle_ws(r, env, lambda *a: None)",
@@ -910,7 +913,7 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
           ...REFUSED.map((o) => `assert go(${o}) == (False, True), ${o}`),
           // The config-page bridge is a websocket too (Pebble.sendMessage into the app's PKJS).
           ...BRIDGE_ALLOWED.map((o) => `assert go(${o}, BRIDGE) == (True, False), ('bridge', ${o})`),
-          ...FOREIGN.map((o) => `assert go(${o}, BRIDGE) == (False, True), ('bridge', ${o})`),
+          ...BRIDGE_REFUSED.map((o) => `assert go(${o}, BRIDGE) == (False, True), ('bridge', ${o})`),
           // Under the dev server, its own origin reaches the phone socket; a neighbour's does not.
           `os.environ['VITE_DEV_SERVER_URL'] = '${DEV}'`,
           "assert go('http://localhost:5173') == (True, False)",
