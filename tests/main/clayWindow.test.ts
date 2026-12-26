@@ -200,3 +200,37 @@ describe("clay:phonesimPort uses the running board", () => {
     expect(readPypkjsPort("x", () => file, "emery")).toBe(2222);
   });
 });
+
+import { isAllowedConfigNav as _nav, shouldReuseConfigWindow } from "../../src/main/clayWindow";
+
+describe("isAllowedConfigNav edge cases", () => {
+  const P = 5000;
+  it("allows plain loopback on the port", () => {
+    expect(_nav("http://localhost:5000/config/x/", P)).toBe(true);
+    expect(_nav("http://LOCALHOST:5000/x", P)).toBe(true);
+  });
+  it("rejects userinfo tricks", () => {
+    expect(_nav("http://localhost:5000@evil.com/", P)).toBe(false);
+    expect(_nav("http://user:pw@localhost:5000/", P)).toBe(false);
+  });
+  it("rejects [::1], lookalike hosts, data:, javascript:", () => {
+    expect(_nav("http://[::1]:5000/", P)).toBe(false);
+    expect(_nav("http://localhost.evil.com:5000/", P)).toBe(false);
+    expect(_nav("data:text/html,hi", P)).toBe(false);
+    expect(_nav("javascript:alert(1)", P)).toBe(false);
+  });
+  it("a missing port means the scheme default, never the pypkjs port", () => {
+    expect(_nav("http://localhost/", P)).toBe(false);
+    expect(_nav("http://localhost/", 80)).toBe(true);
+  });
+});
+
+describe("openConfigPageWindow dedupes per uuid", () => {
+  it("reuses a live window for the same uuid only", () => {
+    const live = { isDestroyed: () => false } as never;
+    const dead = { isDestroyed: () => true } as never;
+    expect(shouldReuseConfigWindow(live)).toBe(true);
+    expect(shouldReuseConfigWindow(dead)).toBe(false);
+    expect(shouldReuseConfigWindow(undefined)).toBe(false);
+  });
+});
