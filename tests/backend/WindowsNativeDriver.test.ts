@@ -279,6 +279,18 @@ describe("WindowsNativeDriver", () => {
       const batteryCalls = run.mock.calls.filter((c) => (c[1] as string[]).includes("emu-battery")).length;
       expect(batteryCalls).toBe(BATTERY_PUSH_MAX_ATTEMPTS);
     });
+
+    // Review minor 6: a Stop mid-clear left the clear in this retry loop for ~2.4 s,
+    // and Launch was refused until it unwound. A stopped emulator is not "starting up".
+    it("gives up at once when the emulator is stopped (no retry window)", async () => {
+      const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+      const sleep = vi.fn(async () => {});
+      const d = new WindowsNativeDriver({ run, boot: async () => ep, stop: async () => {}, sleep });
+      d.setPlatform("emery");
+      await expect(d.battery(31, false)).rejects.toThrow(/not running/i);
+      expect(sleep).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+    });
   });
 
   it("setFakeTime is a no-op that resolves when no timeShim dep is wired", async () => {

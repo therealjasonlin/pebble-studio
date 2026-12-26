@@ -380,6 +380,9 @@ export class WindowsNativeDriver implements BackendDriver {
         await this.inner.battery(percent, charging);
         return;
       } catch (e) {
+        // Stopped (or stopped mid-retry): nothing will come up to answer, so don't
+        // hold a clear or reboot in this loop for the whole retry window.
+        if (e instanceof Error && e.message === NOT_RUNNING) throw e;
         lastErr = e;
         if (attempt < BATTERY_PUSH_MAX_ATTEMPTS - 1) await sleep(BATTERY_PUSH_RETRY_MS);
       }

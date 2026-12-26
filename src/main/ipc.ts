@@ -111,6 +111,8 @@ function trackBoot<T>(p: Promise<T>): Promise<T> {
 /** The `emu:start` call still in flight (waiting or booting). A second one is
  * refused while it runs, so two boots never race for the VNC / pypkjs ports. */
 let currentStartPromise: Promise<unknown> | null = null;
+/** The teardownGen a running clear started under (null when currentStartPromise is not a clear). */
+let currentClearGen: number | null = null;
 
 /** An SDK swap in flight (use / install / reset / Full-featured apply or revert).
  * `emu:start` waits for it, so a boot never runs against a half-switched SDK. */
@@ -669,8 +671,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     if (quitting) throw new Error("Pebble Studio is closing.");
     // A clear reboots the board: it is a boot, so it shares emu:start's one-at-a-time guard.
     if (currentStartPromise) throw new Error("A boot is already in progress.");
-    const s: Promise<void> = clearAndReboot(platformId, teardownGen).finally(() => { if (currentStartPromise === s) currentStartPromise = null; });
+    const gen = teardownGen;
+    const s: Promise<void> = clearAndReboot(platformId, gen).finally(() => {
+      if (currentStartPromise === s) { currentStartPromise = null; currentClearGen = null; }
+    });
     currentStartPromise = s;
+    currentClearGen = gen;
     return s;
   });
   const clearAndReboot = async (platformId: PlatformId, gen: number): Promise<void> => {
@@ -942,8 +948,13 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     await runPostLive(id, token);
     return ep;
   };
-  ipcMain.handle("emu:start", (e, id: PlatformId) => {
+  ipcMain.handle("emu:start", async (e, id: PlatformId) => {
     assertMainSender(e);
+    // A clear that a Stop has already superseded is only unwinding (it boots nothing
+    // more): wait for it instead of refusing a Launch clicked right after the Stop.
+    if (currentStartPromise && currentClearGen !== null && currentClearGen !== teardownGen) {
+      await currentStartPromise.catch(() => {});
+    }
     // One boot at a time: a second start would race the first for the ports.
     if (currentStartPromise) return Promise.reject(new Error("A boot is already in progress."));
     const gen = teardownGen;

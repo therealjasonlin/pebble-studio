@@ -75,6 +75,14 @@ describe("ipc.ts lifecycle serialization", () => {
       expect(seg, anchor).toMatch(/gen !== teardownGen/);
     }
   });
+  it("Launch waits out a clear a Stop already superseded instead of refusing it (review minor 6)", () => {
+    const clear = src.slice(src.indexOf('ipcMain.handle("loaded:clear"'), src.indexOf("const clearAndReboot"));
+    expect(clear).toMatch(/currentClearGen = gen/);
+    const start = src.slice(src.indexOf('ipcMain.handle("emu:start"'), src.indexOf('ipcMain.handle("emu:abort"'));
+    const wait = start.indexOf("currentClearGen !== teardownGen");
+    expect(wait).toBeGreaterThan(-1);
+    expect(wait).toBeLessThan(start.indexOf("A boot is already in progress."));
+  });
   it("install bridge recovery tells the renderer it rebooted, so the screen reconnects (C4)", () => {
     const at = src.indexOf("const recoverBridge = platform");
     const body = src.slice(at, src.indexOf("await queueInstall(", at));
