@@ -73,3 +73,24 @@ export async function reapplyMicPermissions(d: ReapplyDeps): Promise<string | nu
   })));
   return first;
 }
+
+export interface ReapplyReportDeps extends Omit<ReapplyDeps, "cancelled"> {
+  /** The boot this re-apply belongs to; a cancelled token skips (and stops) the loop. */
+  token?: { cancelled: boolean };
+  mic: { noteError(error: string): void; clearNote(): void };
+  log?: (m: string) => void;
+}
+
+/**
+ * The fire-and-forget re-apply ipc.ts kicks after every successful start: a failure
+ * logs and surfaces through mic status (noteError); a success drops an earlier note.
+ * Never rejects.
+ */
+export async function reapplyAndReport(d: ReapplyReportDeps): Promise<void> {
+  if (d.token?.cancelled) return;
+  const { token, mic, log = (m: string) => console.error(m), ...rest } = d;
+  try {
+    const err = await reapplyMicPermissions({ ...rest, cancelled: () => !!token?.cancelled });
+    if (err) { log(`[mic] permission re-apply: ${err}`); mic.noteError(err); } else mic.clearNote();
+  } catch { /* non-fatal */ }
+}

@@ -7,7 +7,10 @@ import {
   clayThemeIsDark,
   configPageUrl,
   isAllowedConfigNav,
+  shouldReuseConfigWindow,
+  configUuidFromUrl,
 } from "../../src/main/clayWindow.js";
+import { readPypkjsPort } from "../../src/main/backend/winInputChannel.js";
 
 describe("parsePhonesimPort", () => {
   const sample = JSON.stringify({
@@ -171,8 +174,6 @@ describe("clayThemeIsDark", () => {
   });
 });
 
-import { readPypkjsPort } from "../../src/main/backend/winInputChannel.js";
-
 describe("configPageUrl", () => {
   it("builds the pypkjs config page url", () => {
     expect(configPageUrl(5000, "abc")).toBe("http://localhost:5000/config/abc/");
@@ -201,27 +202,25 @@ describe("clay:phonesimPort uses the running board", () => {
   });
 });
 
-import { isAllowedConfigNav as _nav, shouldReuseConfigWindow } from "../../src/main/clayWindow";
-
 describe("isAllowedConfigNav edge cases", () => {
   const P = 5000;
   it("allows plain loopback on the port", () => {
-    expect(_nav("http://localhost:5000/config/x/", P)).toBe(true);
-    expect(_nav("http://LOCALHOST:5000/x", P)).toBe(true);
+    expect(isAllowedConfigNav("http://localhost:5000/config/x/", P)).toBe(true);
+    expect(isAllowedConfigNav("http://LOCALHOST:5000/x", P)).toBe(true);
   });
   it("rejects userinfo tricks", () => {
-    expect(_nav("http://localhost:5000@evil.com/", P)).toBe(false);
-    expect(_nav("http://user:pw@localhost:5000/", P)).toBe(false);
+    expect(isAllowedConfigNav("http://localhost:5000@evil.com/", P)).toBe(false);
+    expect(isAllowedConfigNav("http://user:pw@localhost:5000/", P)).toBe(false);
   });
   it("rejects [::1], lookalike hosts, data:, javascript:", () => {
-    expect(_nav("http://[::1]:5000/", P)).toBe(false);
-    expect(_nav("http://localhost.evil.com:5000/", P)).toBe(false);
-    expect(_nav("data:text/html,hi", P)).toBe(false);
-    expect(_nav("javascript:alert(1)", P)).toBe(false);
+    expect(isAllowedConfigNav("http://[::1]:5000/", P)).toBe(false);
+    expect(isAllowedConfigNav("http://localhost.evil.com:5000/", P)).toBe(false);
+    expect(isAllowedConfigNav("data:text/html,hi", P)).toBe(false);
+    expect(isAllowedConfigNav("javascript:alert(1)", P)).toBe(false);
   });
   it("a missing port means the scheme default, never the pypkjs port", () => {
-    expect(_nav("http://localhost/", P)).toBe(false);
-    expect(_nav("http://localhost/", 80)).toBe(true);
+    expect(isAllowedConfigNav("http://localhost/", P)).toBe(false);
+    expect(isAllowedConfigNav("http://localhost/", 80)).toBe(true);
   });
 });
 
@@ -232,5 +231,22 @@ describe("openConfigPageWindow dedupes per uuid", () => {
     expect(shouldReuseConfigWindow(live)).toBe(true);
     expect(shouldReuseConfigWindow(dead)).toBe(false);
     expect(shouldReuseConfigWindow(undefined)).toBe(false);
+  });
+});
+
+describe("configUuidFromUrl", () => {
+  const U = "0123ABCD-0123-4abc-8def-0123456789ab";
+  it("returns the lower-cased uuid of a config page", () => {
+    expect(configUuidFromUrl(`http://localhost:5000/config/${U}/`)).toBe(U.toLowerCase());
+    expect(configUuidFromUrl(`http://localhost:5000/config/${U}`)).toBe(U.toLowerCase());
+    expect(configUuidFromUrl(`http://localhost:5000/config/${U}?x=1`)).toBe(U.toLowerCase());
+    expect(configUuidFromUrl(`http://localhost:5000/config/${U}#a`)).toBe(U.toLowerCase());
+  });
+  it("a non-uuid config path is not a config page", () => {
+    expect(configUuidFromUrl("http://localhost:5000/config/abc/")).toBeNull();
+    expect(configUuidFromUrl("http://localhost:5000/config/__proto__/")).toBeNull();
+    expect(configUuidFromUrl(`http://localhost:5000/config/${U}0/`)).toBeNull();
+    expect(configUuidFromUrl(`http://localhost:5000/config/${U}x`)).toBeNull();
+    expect(configUuidFromUrl("http://localhost:5000/other/")).toBeNull();
   });
 });

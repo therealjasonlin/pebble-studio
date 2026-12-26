@@ -1,14 +1,16 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { makeReadyGate } from "../../src/main/readyGate.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MusicBridge, parseBridgeLine, MUSIC_STOPPED } from "../../src/main/backend/musicBridge.js";
+import { MusicBridge, parseBridgeLine, makeMusicSetEnabled, MUSIC_STOPPED, MUSIC_NEEDS_NATIVE } from "../../src/main/backend/musicBridge.js";
 import { musicTrack } from "../../src/main/backend/pluginFixtures.js";
 import type { MusicStatus, MusicTrack } from "../../src/shared/phone.js";
 
 const T: MusicTrack = { title: "a", artist: "b", album: "c", playing: true };
 
 function mk(opts: { port?: number | null; pcMusic?: boolean; draft?: MusicTrack; kind?: "windows-native" | "other" } = {}) {
+  let kind: "windows-native" | "other" = opts.kind ?? "windows-native";
   const calls: { args: string[]; onLine: (l: string) => void; onExit: (c: number | null) => void; kill: ReturnType<typeof vi.fn> }[] = [];
   const spawnHelper = vi.fn((args: string[], onLine: (l: string) => void, onExit: (c: number | null) => void) => {
     const kill = vi.fn();
@@ -25,8 +27,8 @@ function mk(opts: { port?: number | null; pcMusic?: boolean; draft?: MusicTrack;
   };
   const events: MusicStatus[] = [];
   let port: number | null = opts.port === undefined ? 9000 : opts.port;
-  const b = new MusicBridge({ spawnHelper, port: () => port, fixtures, prefs, emit: (s) => events.push(s), backendKind: () => opts.kind ?? "windows-native" });
-  return { b, calls, spawnHelper, fixtures, prefs, events, setPort: (p: number | null) => { port = p; } };
+  const b = new MusicBridge({ spawnHelper, port: () => port, fixtures, prefs, emit: (s) => events.push(s), backendKind: () => kind });
+  return { b, calls, spawnHelper, fixtures, prefs, events, setPort: (p: number | null) => { port = p; }, setKind: (k: "windows-native" | "other") => { kind = k; } };
 }
 
 describe("parseBridgeLine", () => {
@@ -150,5 +152,49 @@ describe("musicBridge", () => {
     const { b, spawnHelper } = mk();
     spawnHelper.mockImplementationOnce(() => { throw new Error("no python"); });
     expect(b.setEnabled(true)).toMatchObject({ running: false, error: "no python" });
+  });
+});
+
+describe("musicBridge on a non-native backend", () => {
+  it("WSL refusal clears pref and child", () => {
+    const { b, calls, prefs, setKind } = mk({ pcMusic: true });
+    b.setEnabled(true);
+    expect(calls).toHaveLength(1);
+    setKind("other");
+    const s = b.setEnabled(true);
+    expect(calls[0].kill).toHaveBeenCalled();
+    expect(prefs.pcMusic()).toBe(false);
+    expect(s).toMatchObject({ enabled: false, running: false, error: MUSIC_NEEDS_NATIVE });
+  });
+});
+
+describe("music:setEnabled handler", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  it("music:setEnabled waits for the gate", async () => {
+    const gate = makeReadyGate();
+    const { b, spawnHelper, setKind } = mk({ kind: "other" });
+    const handler = makeMusicSetEnabled({ music: b, gate, paused: () => null, timeoutMs: 15000 });
+    const p = handler(true);
+    await Promise.resolve();
+    expect(spawnHelper).not.toHaveBeenCalled(); // still waiting: backend:init hasn't set the kind
+    setKind("windows-native");
+    gate.open();
+    expect(await p).toMatchObject({ enabled: true, running: true });
+    expect(spawnHelper).toHaveBeenCalledTimes(1);
+  });
+  it("a paused phone refuses turning it on without waiting", async () => {
+    const gate = makeReadyGate();
+    const { b, spawnHelper } = mk();
+    const handler = makeMusicSetEnabled({ music: b, gate, paused: () => "paused", timeoutMs: 15000 });
+    expect(await handler(true)).toMatchObject({ error: "paused" });
+    expect(spawnHelper).not.toHaveBeenCalled();
+  });
+  it("a failed init gives the waiter the real error", async () => {
+    const gate = makeReadyGate();
+    const { b } = mk({ kind: "other" });
+    const handler = makeMusicSetEnabled({ music: b, gate, paused: () => null, timeoutMs: 15000 });
+    const p = handler(true);
+    gate.fail("createDriver failed: boom");
+    expect(await p).toMatchObject({ enabled: false, running: false, error: "createDriver failed: boom" });
   });
 });

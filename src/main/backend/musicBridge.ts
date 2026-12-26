@@ -1,5 +1,6 @@
 import type { MusicStatus, MusicTrack } from "../../shared/phone.js";
 import { musicTrack, type PluginFixturesStore } from "./pluginFixtures.js";
+import type { ReadyGate } from "../readyGate.js";
 
 export const MUSIC_STOPPED = "Music from this PC stopped. Turn it off and on to retry.";
 export const MUSIC_NEEDS_NATIVE = "Music from this PC needs the native Windows backend.";
@@ -92,6 +93,9 @@ export class MusicBridge {
 
   setEnabled(on: boolean): MusicStatus {
     if (on && this.deps.backendKind() !== "windows-native") {
+      // Also drop a stale "on" left from a native session, and any child it started.
+      this.killChild();
+      this.deps.prefs.setPcMusic(false);
       return this.set({ enabled: false, running: false, track: null, error: MUSIC_NEEDS_NATIVE });
     }
     this.deps.prefs.setPcMusic(on);
@@ -122,4 +126,24 @@ export class MusicBridge {
     if (!was) return this.status();
     return this.set({ enabled: this.st.enabled, running: false, track: null });
   }
+}
+
+/**
+ * The `music:setEnabled` handler body. Turning it on is refused while a real phone is
+ * connected (`paused`), then waits (bounded) for backend:init so backendKind() is
+ * known; a failed init answers with its real error.
+ */
+export function makeMusicSetEnabled(deps: {
+  music: Pick<MusicBridge, "setEnabled" | "status">;
+  gate: ReadyGate;
+  paused: () => string | null;
+  timeoutMs: number;
+}): (on: unknown) => Promise<MusicStatus> {
+  return async (on) => {
+    if (on === true) { const p = deps.paused(); if (p) return { ...deps.music.status(), error: p }; } // turning it off is still allowed
+    await deps.gate.wait(deps.timeoutMs);
+    const failed = deps.gate.error();
+    if (failed && on === true) return { ...deps.music.status(), error: failed };
+    return deps.music.setEnabled(on === true);
+  };
 }

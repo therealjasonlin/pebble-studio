@@ -77,7 +77,11 @@ export class MicController {
         (code) => {
           if (this.child !== mine) return; // a replaced/stopped child's exit is not news
           this.child = null;
-          this.set({ running: false, source: null, ...(code ? { error: this.st.error ?? (lastLine || `emu-mic exited (code ${code})`) } : this.st.error ? { error: this.st.error } : {}) });
+          // A noteError message belongs to the running mic only: at exit the child's own
+          // last line wins over it, and a clean exit drops it.
+          const real = this.noted ? undefined : this.st.error;
+          const error = code ? (real ?? (lastLine || `emu-mic exited (code ${code})`)) : real;
+          this.set({ running: false, source: null, ...(error ? { error } : {}) });
         },
       );
     } catch (err) {
@@ -93,7 +97,8 @@ export class MicController {
   /** A later permission apply succeeded: drop a noteError message (never a real mic error). */
   clearNote(): void {
     if (!this.noted) return;
-    const { error: _e, ...rest } = this.st;
+    const rest: MicStatus = { ...this.st };
+    delete rest.error;
     this.set(rest);
   }
 

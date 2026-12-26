@@ -72,67 +72,78 @@ export interface LangHandlers {
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+/** The controller, or the error to surface: not supported (null controller), still
+ * starting / a failed init (the getter throws). */
+async function controllerOr(deps: LangIpcDeps): Promise<{ c: LanguageController } | { error: string }> {
+  try {
+    const c = await deps.getController();
+    return c ? { c } : { error: LANG_NOT_SUPPORTED };
+  } catch (e) {
+    return { error: errMsg(e) };
+  }
+}
+
 /** Build the language IPC handlers over injected deps. Each handler DELEGATES to
  * the controller; the layer here owns only gating + error mapping + the picker. */
 export function makeLangHandlers(deps: LangIpcDeps): LangHandlers {
   return {
     async catalog(board) {
-      const c = await deps.getController();
-      if (!c) return { entries: [], catalogUnavailable: true, error: LANG_NOT_SUPPORTED };
+      const got = await controllerOr(deps);
+      if ("error" in got) return { entries: [], catalogUnavailable: true, error: got.error };
       if (!isPlatformId(board)) return { entries: [], error: INVALID_BOARD };
-      return c.fetchCatalog(board, await deps.getFwVersion());
+      return got.c.fetchCatalog(board, await deps.getFwVersion());
     },
 
     async install(board, ref) {
-      const c = await deps.getController();
-      if (!c) return { error: LANG_NOT_SUPPORTED };
+      const got = await controllerOr(deps);
+      if ("error" in got) return got;
       if (!isPlatformId(board)) return { error: INVALID_BOARD };
       try {
-        return await c.installPack(board, ref);
+        return await got.c.installPack(board, ref);
       } catch (e) {
         return { error: errMsg(e) };
       }
     },
 
     async sideload() {
-      const c = await deps.getController();
-      if (!c) return { error: LANG_NOT_SUPPORTED };
+      const got = await controllerOr(deps);
+      if ("error" in got) return got;
       const src = await deps.pickPblFile();
       if (!src) return { cancelled: true };
       try {
-        return { pack: await c.sideload(src) };
+        return { pack: await got.c.sideload(src) };
       } catch (e) {
         return { error: errMsg(e) };
       }
     },
 
     async active(board) {
-      const c = await deps.getController();
-      if (!c || !isPlatformId(board)) return null;
-      return c.queryActive(board);
+      const got = await controllerOr(deps);
+      if ("error" in got || !isPlatformId(board)) return null;
+      return got.c.queryActive(board);
     },
 
     async resetEnglish(board) {
-      const c = await deps.getController();
-      if (!c) return { error: LANG_NOT_SUPPORTED };
+      const got = await controllerOr(deps);
+      if ("error" in got) return got;
       if (!isPlatformId(board)) return { error: INVALID_BOARD };
       try {
-        return await c.resetToEnglish(board);
+        return await got.c.resetToEnglish(board);
       } catch (e) {
         return { error: errMsg(e) };
       }
     },
 
     async getSelection(board) {
-      const c = await deps.getController();
-      if (!c || !isPlatformId(board)) return null;
-      return c.selection(board);
+      const got = await controllerOr(deps);
+      if ("error" in got || !isPlatformId(board)) return null;
+      return got.c.selection(board);
     },
 
     async setSelection(board, sel) {
-      const c = await deps.getController();
-      if (!c || !isPlatformId(board)) return; // no-op on unsupported backend / bad board
-      await c.setSelection(board, sel);
+      const got = await controllerOr(deps);
+      if ("error" in got || !isPlatformId(board)) return; // no-op on unsupported / not-ready backend or bad board
+      await got.c.setSelection(board, sel);
     },
   };
 }

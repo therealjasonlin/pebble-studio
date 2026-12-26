@@ -86,4 +86,17 @@ describe("micController", () => {
     mic.clearNote();
     expect(mic.status().error).toBe("PortAudio error");
   });
+  it("exit line wins over a stale note", () => {
+    const { mic, children } = setup();
+    mic.start({ kind: "live" });
+    mic.noteError("emu-permission failed");
+    children[0].line("ToolError: bad wav");
+    children[0].exit(1);
+    expect(mic.status()).toMatchObject({ running: false, error: "ToolError: bad wav" });
+    // the note shows only while running: a clean exit drops it
+    mic.start({ kind: "live" });
+    mic.noteError("emu-permission failed");
+    children[1].exit(0);
+    expect(mic.status().error).toBeUndefined();
+  });
 });

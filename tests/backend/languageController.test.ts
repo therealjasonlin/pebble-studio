@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { win32 as winPath } from "node:path";
 import { createHash } from "node:crypto";
 import {
@@ -851,11 +851,11 @@ describe("rebble wrapped catalog", () => {
   }
 });
 
-describe("empty rebble catalog is never trusted", () => {
+describe("empty rebble catalog", () => {
   const cacheFile = winPath.join(USER, "lang-packs", "catalog", "snowy_dvt-4.4.2.json");
   const live = { languages: [{ ISOLocal: "es_ES", file: "https://binaries.rebble.io/lp/a.pbl", name: "Spanish", localName: "Español", version: 3 }] };
 
-  it("fresh empty rebble cache is refetched", async () => {
+  it("a fresh empty cache without the empty marker (pre-3.5.0) is refetched", async () => {
     const m = memFs();
     m.files.set(cacheFile, Buffer.from(JSON.stringify({ fetchedAt: 1_000_000, entries: [] })));
     const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(live));
@@ -865,11 +865,140 @@ describe("empty rebble catalog is never trusted", () => {
     expect(res.entries.map((e) => e.isoLocal)).toEqual(["es_ES"]);
   });
 
-  it("empty rebble catalog is not cached", async () => {
+  it("empty catalog is re-fetched after 10 min", async () => {
     const m = memFs();
-    const { ctl } = make({ fs: m.fs, fetchFn: async () => jsonResponse({ languages: [] }) });
-    const res = await ctl.fetchCatalog("basalt", "4.4.2");
-    expect(res.entries).toEqual([]);
+    let t = 1_000_000;
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse({ languages: [] }));
+    const { ctl } = make({ fs: m.fs, fetchFn, now: () => t });
+    expect((await ctl.fetchCatalog("basalt", "4.4.2")).entries).toEqual([]);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    t += 9 * 60_000; // inside the 10 min negative cache: no network
+    expect(await ctl.fetchCatalog("basalt", "4.4.2")).toEqual({ entries: [] });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    t += 60_000 + 1; // past it: ask Rebble again
+    fetchFn.mockImplementation(async () => jsonResponse(live));
+    expect((await ctl.fetchCatalog("basalt", "4.4.2")).entries.map((e) => e.isoLocal)).toEqual(["es_ES"]);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("a garbled (non-catalog) response is not cached", async () => {
+    const m = memFs();
+    const { ctl } = make({ fs: m.fs, fetchFn: async () => jsonResponse({ nope: 1 }) });
+    expect((await ctl.fetchCatalog("basalt", "4.4.2")).entries).toEqual([]);
     expect(await m.fs.exists(cacheFile)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v3.5.0 polish: Rebble redirect hosts, 10 s Rebble timeout, bounded catalog
+// ---------------------------------------------------------------------------
+describe("rebble download hardening (v3.5.0)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  for (const to of [
+    "https://evil.example.com/x.pbl",
+    "http://binaries.rebble.io/x.pbl",
+    "https://user@binaries.rebble.io/x.pbl",
+    "https://binaries.rebble.io:8443/x.pbl",
+    "https://objects.githubusercontent.com/x.pbl",
+  ]) {
+    it(`rebble redirect to another host is refused: ${to}`, async () => {
+      const fetchFn = vi.fn<FetchFn>(async (url) => (url.startsWith("https://lp.rebble.io/") ? redirect(to) : bytesResponse(GOOD_PACK)));
+      const { ctl, files } = make({ fetchFn, spawn: okSpawn() as unknown as LanguageControllerDeps["spawn"] });
+      await expect(ctl.installPack("basalt", deRef)).rejects.toThrow("Language packs can only be downloaded from the official catalog.");
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(packFiles(files)).toEqual([]);
+    });
+  }
+
+  for (const to of ["https://binaries.rebble.io/lp/de.pbl", "https://release-assets.githubusercontent.com/a/de.pbl?x=1"]) {
+    it(`a rebble redirect to an allowed host installs: ${to}`, async () => {
+      const fetchFn = vi.fn<FetchFn>(async (url) => (url.startsWith("https://lp.rebble.io/") ? redirect(to) : bytesResponse(GOOD_PACK)));
+      const { ctl } = make({ fetchFn, spawn: okSpawn() as unknown as LanguageControllerDeps["spawn"] });
+      expect(await ctl.installPack("basalt", deRef)).toEqual({ language: "fr_FR" });
+      expect(fetchFn.mock.calls[1][0]).toBe(to);
+    });
+  }
+
+  it("rebble download uses the 10 s timeout", async () => {
+    vi.useFakeTimers();
+    const { ctl } = make({ fetchFn: () => new Promise<FetchResponse>(() => {}) });
+    const settled = vi.fn();
+    const p = ctl.installPack("basalt", deRef);
+    p.catch(settled);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledTimes(1);
+    await expect(p).rejects.toThrow(/timed out/i);
+  });
+
+  it("the core download timeout stays 30 s", async () => {
+    vi.useFakeTimers();
+    const { ctl } = make({ fetchFn: () => new Promise<FetchResponse>(() => {}) });
+    const settled = vi.fn();
+    const p = ctl.installPack("emery", { source: "catalog", entry: coreEntry() });
+    p.catch(settled);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(p).rejects.toThrow(/timed out/i);
+  });
+
+  it("catalog over 1 MiB is refused", async () => {
+    const pad = "x".repeat(1024 * 1024 + 16);
+    const big = Buffer.from(JSON.stringify({ languages: [{ ISOLocal: "de_DE", file: "a.pbl", version: 1, pad }] }));
+    const { ctl, files } = make({ fetchFn: async () => bytesResponse(big) });
+    const res = await ctl.fetchCatalog("basalt", "4.4.2");
+    expect(res).toEqual({ entries: [], catalogUnavailable: true });
+    expect([...files.keys()].filter((k) => k.includes("catalog"))).toEqual([]);
+  });
+
+  it("a streamed catalog over 1 MiB is aborted before it is fully read", async () => {
+    const { res, state } = streamResponse(Array.from({ length: 40 }, () => Buffer.alloc(256 * 1024, 32)));
+    const { ctl } = make({ fetchFn: async () => res });
+    expect((await ctl.fetchCatalog("basalt", "4.4.2")).catalogUnavailable).toBe(true);
+    expect(state.bytes).toBeGreaterThan(0);
+    expect(state.bytes).toBeLessThan(2 * 1024 * 1024);
+  });
+
+  it("redirect body is cancelled", async () => {
+    const cancel = vi.fn(async () => {});
+    const hop: FetchResponse = {
+      ok: false, status: 302,
+      headers: { get: (n) => (n.toLowerCase() === "location" ? "https://binaries.rebble.io/lp/de.pbl" : null) },
+      body: { getReader: () => ({ read: async () => ({ done: true }), cancel }) },
+      text: async () => "", arrayBuffer: async () => new ArrayBuffer(0),
+    };
+    const fetchFn = vi.fn<FetchFn>(async (url) => (url.startsWith("https://lp.rebble.io/") ? hop : bytesResponse(GOOD_PACK)));
+    const { ctl } = make({ fetchFn, spawn: okSpawn() as unknown as LanguageControllerDeps["spawn"] });
+    expect(await ctl.installPack("basalt", deRef)).toEqual({ language: "fr_FR" });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("encoded slash in query is allowed", async () => {
+    const url = `${CORE_PREFIX}fr_FR.pbl?token=a%2Fb%5Cc`;
+    const fetchFn = vi.fn<FetchFn>(async () => bytesResponse(GOOD_PACK));
+    const { ctl } = make({ fetchFn, spawn: okSpawn() as unknown as LanguageControllerDeps["spawn"] });
+    expect(await ctl.installPack("emery", { source: "catalog", entry: coreEntry({ url }) })).toEqual({ language: "fr_FR" });
+    expect(fetchFn.mock.calls[0][0]).toBe(url);
+  });
+
+  it("an encoded slash in the path is still refused", async () => {
+    const fetchFn = vi.fn<FetchFn>();
+    const { ctl } = make({ fetchFn });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry({ url: `${CORE_PREFIX}a%2fb.pbl?x=1` }) })).rejects.toThrow(/Core Devices/);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("positive lp.rebble.io-hosted file installs", async () => {
+    const fetchFn = vi.fn<FetchFn>(async () => bytesResponse(GOOD_PACK));
+    const spawn = okSpawn();
+    const { ctl, files } = make({ fetchFn, spawn: spawn as unknown as LanguageControllerDeps["spawn"] });
+    expect(await ctl.installPack("basalt", deRef)).toEqual({ language: "fr_FR" });
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(fetchFn.mock.calls[0][0]).toBe("https://lp.rebble.io/packs/de.pbl");
+    expect(files.get(winPath.join(USER, "lang-packs", "basalt", "de.pbl"))).toEqual(GOOD_PACK);
+    expect(spawn).toHaveBeenCalledOnce();
   });
 });

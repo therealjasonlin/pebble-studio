@@ -27,6 +27,8 @@ import { deployWinHelpers } from "./backend/winHelpers.js";
 import { makeLanguageController, type LanguageController, type PackRef, type Selection } from "./backend/languageController.js";
 import { makeLangHandlers, kickLangReassert } from "./langIpc.js";
 import { makeReadyGate } from "./readyGate.js";
+import { assertMainSender, setMainWindowGetter } from "./mainSender.js";
+import { replaceBootToken } from "./bootToken.js";
 import { makeGatedLangGetter, BACKEND_READY_TIMEOUT_MS } from "./langBackendWait.js";
 import { ensureWinSdkProvisioned, pickSdkVersion, realProvisionFs, readActiveSdkOverride } from "./backend/winSdkProvision.js";
 import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherToActiveSdk, revertFullLauncherOnActiveSdk, importSdkCore, listLocalSdks, useSdk, removeSdk, reapplyOverlayIfStale, restorePendingSdks } from "./backend/sdkController.js";
@@ -54,12 +56,12 @@ import { installLibrary, addToApps, assertNotPluginOnly } from "./libraryInstall
 import { PluginLibrary } from "./pluginLibrary.js";
 import { PluginController, kickPluginReassert } from "./backend/pluginController.js";
 import { MicController } from "./backend/micController.js";
-import { MusicBridge } from "./backend/musicBridge.js";
+import { MusicBridge, makeMusicSetEnabled } from "./backend/musicBridge.js";
 import { PhonePrefs } from "./phonePrefs.js";
 import { PhoneLink, NEEDS_NATIVE } from "./backend/phoneLink.js";
 import { adbCandidates, makeAdb } from "./backend/adb.js";
 import { makePhoneHandlers, pausedGuard, phonePaused } from "./phoneIpc.js";
-import { applyMicPermission, reapplyMicPermissions, normalizeUuid, createSerialQueue } from "./micPermissions.js";
+import { applyMicPermission, reapplyAndReport, normalizeUuid, createSerialQueue } from "./micPermissions.js";
 import { boardHasMic, type MicPermission, type MicPermissionRow, type MicSource } from "../shared/phone.js";
 
 let driver: BackendDriver | null = null;
@@ -216,19 +218,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   // repoint it. Resolved here (not at module load) so app paths are ready.
   captureDir = path.resolve(app.getPath("downloads"));
 
-  /**
-   * Reject an IPC invoke from any frame that isn't the MAIN window's top frame.
-   * Applied to EVERY handler (tests/main/ipcSenderSweep.test.ts enforces it). The
-   * config-page / Clay child windows carry NO preload, so they never invoke IPC;
-   * the clay:* channels are driven by the MAIN window. Before the main window
-   * exists (or if the frame was disposed) the strict !== check rejects.
-   */
-  const assertMainSender = (e: IpcMainInvokeEvent): void => {
-    const main = getMainWindow();
-    if (!main || e.senderFrame !== main.webContents.mainFrame) {
-      throw new Error("ipc: rejected sender (not the main window)");
-    }
-  };
+  setMainWindowGetter(getMainWindow); // the shared assertMainSender checks against this window
 
   /** Return the active driver or throw a clean, typed error — instead of the raw
    * TypeError a `driver!` deref produces — when a write/spawn handler is invoked
@@ -394,15 +384,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   // sim:set reboot, install bridge recovery, loaded:clear). Fire-and-forget; failures log + surface in mic status.
   const micPermQueue = createSerialQueue(); // every emu-permission apply goes through this
   const kickMicPermissions = (id: PlatformId, token?: BootToken): void => {
-    if (token?.cancelled) return;
-    void reapplyMicPermissions({
+    void reapplyAndReport({
       runPebble: driver?.runPebble?.bind(driver), board: id, queue: micPermQueue,
       uuids: phonePrefs.nonDefault().map(([u]) => u),
       read: (u) => phonePrefs.micPermission(u), // fresh, inside the queued op
-      cancelled: () => !!token?.cancelled,
-    }).then((err) => {
-      if (err) { console.error(`[mic] permission re-apply: ${err}`); mic.noteError(err); } else mic.clearNote();
-    }).catch(() => { /* non-fatal */ });
+      token, mic,
+    });
   };
   const music = new MusicBridge({
     spawnHelper: (args, onLine, onExit) => {
@@ -659,6 +646,11 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   ipcMain.handle("loaded:clear", async (e, platformId: PlatformId) => {
     assertMainSender(e);
     getPlatform(platformId); // reject an unknown/injected platform id before it reaches a bash -lc line
+    // Cancel the previous token (the live boot's, or an earlier clear still in flight) before
+    // starting, so its follow-up reinstalls stop. The fresh token is current, so a teardown/stop
+    // during the clean reboot below cancels this clear's own follow-ups too.
+    currentBootToken = replaceBootToken(currentBootToken);
+    const clearToken = currentBootToken;
     // Stop the bridge-health monitor before teardown so it doesn't poll a dead
     // emulator during the wipe window (mirrors emu:stop). It is re-started after
     // the clean reboot below via bridgeMonitor.start(platformId).
@@ -675,9 +667,6 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     await driver!.wipe();
     // 3. Reboot the current platform clean — WITHOUT reinstalling library apps
     //    (that's what "clear" means: the watch starts fresh with no user apps).
-    // Fresh token stored as current so a teardown/stop during the clean reboot cancels the follow-up reinstalls.
-    const clearToken: BootToken = { cancelled: false };
-    currentBootToken = clearToken;
     await driver!.start(platformId, clearToken);
     kickMicPermissions(platformId, clearToken);
     kickPluginReassert(() => plugins, (m) => console.error(m), () => clearToken.cancelled); // the wipe emptied pypkjs's pbw cache; plugins follow the user
@@ -708,7 +697,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     try {
       ({ driver: d, kind } = await createDriver());
     } catch (err) {
-      backendReady.open(); // never leave startup-time waiters hanging
+      backendReady.fail(err instanceof Error ? err.message : String(err)); // never leave startup-time waiters hanging; they get the real error
       throw err;
     }
     driver = d;
@@ -1137,9 +1126,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   ipcMain.handle("mic:status", async (e) => { assertMainSender(e); return mic.status(); });
   ipcMain.handle("music:setEnabled", async (e, on: unknown) => {
     assertMainSender(e);
-    if (on === true) { const paused = phonePaused(phoneLink); if (paused) return { ...music.status(), error: paused }; } // turning it off is still allowed
-    await backendReady.wait(BACKEND_READY_TIMEOUT_MS); // backendKind() reads driverKind, set by backend:init
-    return music.setEnabled(on === true);
+    // Turning it on is refused while a real phone is connected; then it waits for backend:init (backendKind() reads driverKind).
+    return makeMusicSetEnabled({ music, gate: backendReady, paused: () => phonePaused(phoneLink), timeoutMs: BACKEND_READY_TIMEOUT_MS })(on);
   });
   ipcMain.handle("music:status", async (e) => { assertMainSender(e); return music.status(); });
   ipcMain.handle("mic:pickWav", async (e): Promise<string | null> => {

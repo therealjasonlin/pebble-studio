@@ -31,4 +31,19 @@ describe("makeReadyGate", () => {
     g.open();
     expect(await g.wait(10)).toBe(true);
   });
+  it("fail() releases waiters and records the error", async () => {
+    const g = makeReadyGate();
+    const p = g.wait(1000);
+    expect(g.error()).toBeNull();
+    g.fail("boom");
+    expect(await p).toBe(true);
+    expect(g.isOpen()).toBe(true);
+    expect(g.error()).toBe("boom");
+  });
+  it("a later successful open clears a recorded failure", () => {
+    const g = makeReadyGate();
+    g.fail("boom");
+    g.open();
+    expect(g.error()).toBeNull();
+  });
 });

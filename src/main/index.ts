@@ -1,10 +1,11 @@
-import { app, BrowserWindow, ipcMain, Menu, dialog, session, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, dialog, session, shell } from "electron";
 import { isAllowedExternalUrl } from "./externalLinks.js";
 import { allowPermission, allowPermissionCheck } from "./permissionPolicy.js";
 import { writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerIpc } from "./ipc.js";
+import { assertMainSender } from "./mainSender.js"; // the main-window getter is set by registerIpc
 import { createQuitHandler } from "./quitHandler.js";
 import { buildMenuTemplate } from "./menu.js";
 
@@ -103,12 +104,6 @@ function createWindow(): void {
   // Runtime background-throttling toggle. Guard against duplicate registration
   // if createWindow is ever called more than once (e.g. macOS re-activate).
   ipcMain.removeHandler("app:setBackgroundThrottling");
-  // Same sender check as ipc.ts's assertMainSender: only the main window's top frame.
-  const assertMainSender = (e: IpcMainInvokeEvent): void => {
-    if (!mainWindow || e.senderFrame !== mainWindow.webContents.mainFrame) {
-      throw new Error("ipc: rejected sender (not the main window)");
-    }
-  };
   ipcMain.handle("app:setBackgroundThrottling", (e, throttle: boolean) => {
     assertMainSender(e);
     if (mainWindow && !mainWindow.isDestroyed()) {

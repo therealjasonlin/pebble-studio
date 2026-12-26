@@ -46,6 +46,13 @@ const CATALOG_BASE = "https://lp.rebble.io/v1/languages";
 const REBBLE_ORIGIN = "https://lp.rebble.io/";
 /** Hosts a Rebble catalog `file` may be served from (live entries use binaries.rebble.io). */
 const REBBLE_PACK_HOSTS = ["lp.rebble.io", "binaries.rebble.io"];
+/** Hosts a LATER hop (a redirect) of a Rebble download may go to. */
+const REBBLE_REDIRECT_HOSTS = [...REBBLE_PACK_HOSTS, "release-assets.githubusercontent.com"];
+/** Whole-download bound (redirects + body) for a Rebble pack. */
+export const REBBLE_DOWNLOAD_TIMEOUT_MS = 10_000;
+/** Hard cap on a Rebble catalog response body. */
+const CATALOG_MAX_BYTES = 1024 * 1024;
+const CATALOG_TOO_LARGE = "The language catalog was larger than expected.";
 
 /** Core Devices (pebbleos-translations) manifest — the language catalog for the
  * boards Rebble doesn't cover. Packs and the manifest may only come from CORE_ALLOWED_HOSTS. */
@@ -68,6 +75,8 @@ const CORE_TOO_LARGE = "The downloaded language pack was larger than expected. N
 
 /** Cache time-to-live: serve a cache younger than this without hitting the network. */
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+/** A board whose live catalog is genuinely empty is asked again after this long. */
+export const EMPTY_CATALOG_TTL_MS = 600_000;
 /** Bound on the catalog/download HTTP request. */
 const HTTP_TIMEOUT_MS = 10_000;
 /** Hard bound on the install/query helper process (the helper self-bounds ~12s). */
@@ -188,7 +197,7 @@ export interface LanguageControllerDeps {
   readPort: () => number | null;
   /** HTTP fetch (default: Node global fetch). */
   fetchFn?: FetchFn;
-  /** Whole-download bound for core fetches (default 30 s). Tests shorten it. */
+  /** Whole-download bound for pack/manifest fetches (default: 30 s Core, 10 s Rebble). Tests shorten it. */
   httpTimeoutMs?: number;
   /** Spawn a bounded child (default: spawnRunner). */
   spawn?: (cmd: string, args: string[], env?: Record<string, string>, timeoutMs?: number) => Promise<RunResult>;
@@ -302,6 +311,28 @@ export function coverageLabel(e: CatalogEntry): string | null {
   return `${e.translated} of ${e.total} strings`;
 }
 
+/** https on an allowed host, with no userinfo and no explicit port. */
+function isHttpsOn(u: string, hosts: readonly string[]): boolean {
+  try {
+    const url = new URL(u);
+    return url.protocol === "https:" && !url.username && !url.password && url.port === "" && hosts.includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** A Rebble download hop: the first must be a Rebble pack host; later (redirect)
+ * hops may also go to GitHub's release-assets host, nowhere else. */
+export function rebbleHopOk(u: string, hop: number): boolean {
+  return isHttpsOn(u, hop === 0 ? REBBLE_PACK_HOSTS : REBBLE_REDIRECT_HOSTS);
+}
+
+/** True when a parsed catalog response is a real list that is empty (not garbage). */
+function isEmptyCatalogList(raw: unknown): boolean {
+  const list = Array.isArray(raw) ? raw : (raw as { languages?: unknown } | null)?.languages;
+  return Array.isArray(list) && list.length === 0;
+}
+
 function isCoreUrl(u: string): boolean {
   try {
     const url = new URL(u);
@@ -384,13 +415,13 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     return winPath.join(catalogDir, `${hw}-${safeFw}.json`);
   }
 
-  async function readCache(p: string): Promise<{ fetchedAt: number; entries: CatalogEntry[] } | null> {
+  async function readCache(p: string): Promise<{ fetchedAt: number; entries: CatalogEntry[]; empty: boolean } | null> {
     const text = await fs.readText(p).catch(() => null);
     if (!text) return null;
     try {
-      const o = JSON.parse(text) as { fetchedAt?: number; entries?: CatalogEntry[] };
+      const o = JSON.parse(text) as { fetchedAt?: number; entries?: CatalogEntry[]; empty?: boolean };
       if (!Array.isArray(o.entries)) return null;
-      return { fetchedAt: Number(o.fetchedAt) || 0, entries: o.entries };
+      return { fetchedAt: Number(o.fetchedAt) || 0, entries: o.entries, empty: o.empty === true && o.entries.length === 0 };
     } catch {
       return null;
     }
@@ -415,6 +446,35 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     try { await res.body?.getReader().cancel(); } catch { /* best-effort */ }
   }
 
+  /** Read a response body with a running byte count that throws `tooLarge` past
+   * `maxBytes` (a declared content-length over it is refused before reading). */
+  async function readBoundedBody(res: FetchResponse, maxBytes: number, tooLarge: string): Promise<Buffer> {
+    const declared = Number(res.headers?.get("content-length"));
+    if (Number.isFinite(declared) && declared > maxBytes) { await discardBody(res); throw new Error(tooLarge); }
+    if (!res.body) {
+      const all = Buffer.from(await res.arrayBuffer());
+      if (all.length > maxBytes) throw new Error(tooLarge);
+      return all;
+    }
+    const reader = res.body.getReader();
+    const parts: Buffer[] = [];
+    let n = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        n += value.byteLength;
+        if (n > maxBytes) throw new Error(tooLarge);
+        parts.push(Buffer.from(value));
+      }
+    } catch (e) {
+      await reader.cancel().catch(() => {});
+      throw e;
+    }
+    return Buffer.concat(parts);
+  }
+
   /** GET `url` (following redirects by hand so every hop is checked by `hopOk`)
    * and read the body with a running byte count that aborts past `maxBytes`. The
    * whole thing — redirects AND body — is bounded by one timeout. Used for Core
@@ -423,11 +483,12 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     url: string,
     maxBytes: number,
     hopOk: (u: string, hop: number) => boolean = (u) => isCoreUrl(u),
+    timeoutMs: number = deps.httpTimeoutMs ?? CORE_DOWNLOAD_TIMEOUT_MS,
   ): Promise<{ ok: boolean; status: number; bytes: Buffer }> {
     const ctrl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { ctrl.abort(); reject(new Error("The language pack download timed out.")); }, deps.httpTimeoutMs ?? CORE_DOWNLOAD_TIMEOUT_MS);
+      timer = setTimeout(() => { ctrl.abort(); reject(new Error("The language pack download timed out.")); }, timeoutMs);
     });
     const work = (async () => {
       let cur = url;
@@ -445,30 +506,7 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
           await discardBody(res);
           return { ok: false, status: res.status, bytes: Buffer.alloc(0) };
         }
-        const declared = Number(res.headers?.get("content-length"));
-        if (Number.isFinite(declared) && declared > maxBytes) { await discardBody(res); throw new Error(CORE_TOO_LARGE); }
-        if (!res.body) {
-          const all = Buffer.from(await res.arrayBuffer());
-          if (all.length > maxBytes) throw new Error(CORE_TOO_LARGE);
-          return { ok: true, status: res.status, bytes: all };
-        }
-        const reader = res.body.getReader();
-        const parts: Buffer[] = [];
-        let n = 0;
-        try {
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (!value) continue;
-            n += value.byteLength;
-            if (n > maxBytes) throw new Error(CORE_TOO_LARGE);
-            parts.push(Buffer.from(value));
-          }
-        } catch (e) {
-          await reader.cancel().catch(() => {});
-          throw e;
-        }
-        return { ok: true, status: res.status, bytes: Buffer.concat(parts) };
+        return { ok: true, status: res.status, bytes: await readBoundedBody(res, maxBytes, CORE_TOO_LARGE) };
       }
       throw new Error("Too many redirects.");
     })();
@@ -555,21 +593,27 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     if (cached && cached.entries.length > 0 && now() - cached.fetchedAt < CACHE_TTL_MS) {
       return { entries: cached.entries }; // fresh cache — no network
     }
+    if (cached?.empty && now() - cached.fetchedAt < EMPTY_CATALOG_TTL_MS) {
+      return { entries: [] }; // Rebble said this board has no packs, a moment ago
+    }
 
     const url = `${CATALOG_BASE}?hw=${encodeURIComponent(hw)}&firmware=${encodeURIComponent(fwVersion)}`;
     try {
       const res = await withTimeout((signal) => doFetch(url, { signal }), HTTP_TIMEOUT_MS);
       if (!res.ok) { await discardBody(res); throw new Error(`catalog HTTP ${res.status}`); }
-      const entries = reduceCatalog(JSON.parse(await res.text()));
-      // An empty result is never cached: it is more likely a bad parse or outage than the truth.
-      if (entries.length > 0) {
+      const raw: unknown = JSON.parse((await readBoundedBody(res, CATALOG_MAX_BYTES, CATALOG_TOO_LARGE)).toString("utf8"));
+      const entries = reduceCatalog(raw);
+      // A non-empty result is cached for 24 h. A genuinely empty list is cached as
+      // empty for EMPTY_CATALOG_TTL_MS; garbage that reduces to nothing is never cached.
+      const empty = entries.length === 0 && isEmptyCatalogList(raw);
+      if (entries.length > 0 || empty) {
         await fs.mkdirp(catalogDir).catch(() => {});
-        await atomicWrite(p, JSON.stringify({ fetchedAt: now(), entries })).catch(() => {});
+        await atomicWrite(p, JSON.stringify(empty ? { fetchedAt: now(), entries, empty } : { fetchedAt: now(), entries })).catch(() => {});
       }
       return { entries };
     } catch (e) {
-      // Network/parse failure: serve any cache regardless of age; else unavailable.
-      if (cached) return { entries: cached.entries };
+      // Network/parse failure: serve any non-empty cache regardless of age; else unavailable.
+      if (cached && cached.entries.length > 0) return { entries: cached.entries };
       log(`[lang] catalog fetch failed (no cache): ${String(e)}`);
       return { entries: [], catalogUnavailable: true };
     }
@@ -638,11 +682,7 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     ) {
       throw new Error("Language packs can only be downloaded from the official catalog.");
     }
-    const res = await getBoundedBytes(
-      url.href,
-      CORE_PACK_MAX_BYTES,
-      (u, hop) => { const h = new URL(u); return h.protocol === "https:" && (hop > 0 || REBBLE_PACK_HOSTS.includes(h.hostname)); },
-    );
+    const res = await getBoundedBytes(url.href, CORE_PACK_MAX_BYTES, rebbleHopOk, deps.httpTimeoutMs ?? REBBLE_DOWNLOAD_TIMEOUT_MS);
     if (!res.ok) throw new Error(`Couldn't download the language pack (HTTP ${res.status}).`);
     const bytes = res.bytes;
     if (!validatePbpackHeader(bytes)) {
@@ -665,9 +705,12 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     const rawUrl = entry.url ?? entry.file;
     if (!isCoreUrl(rawUrl)) throw new Error(CORE_NOT_ALLOWED);
     // Pin the PARSED, normalized URL (resolves `..` / `%2e%2e`), and refuse anything
-    // that smuggles a separator. From here on only `url` (the normalized href) is used.
-    const url = new URL(rawUrl).href;
-    if (!url.startsWith(CORE_PACK_PREFIX) || /%2f|%5c|\\/i.test(rawUrl) || /%2f|%5c/i.test(url)) {
+    // that smuggles a separator into the PATH (a query string may carry them, e.g. a
+    // signed token). From here on only `url` (the normalized href) is used.
+    const parsed = new URL(rawUrl);
+    const url = parsed.href;
+    const rawPath = rawUrl.split(/[?#]/, 1)[0];
+    if (!url.startsWith(CORE_PACK_PREFIX) || /%2f|%5c|\\/i.test(rawPath) || /%2f|%5c/i.test(parsed.pathname)) {
       throw new Error(CORE_PIN_ERROR);
     }
     const tag = createHash("sha256").update(url).digest("hex").slice(0, 12);

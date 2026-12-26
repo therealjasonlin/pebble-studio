@@ -316,7 +316,13 @@ export function shouldReuseConfigWindow(existing: { isDestroyed(): boolean } | u
   return !!existing && !existing.isDestroyed();
 }
 
-const CONFIG_UUID_RE = /\/config\/([^/?#]+)/;
+/** A pypkjs config page path: `/config/<strict uuid>` then `/`, `?`, `#` or the end. */
+const CONFIG_UUID_RE = /\/config\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[/?#]|$)/i;
+
+/** The lower-cased app uuid of a pypkjs config page URL, or null when it isn't one. */
+export function configUuidFromUrl(url: string): string | null {
+  return CONFIG_UUID_RE.exec(url)?.[1]?.toLowerCase() ?? null;
+}
 
 /** Close every open config page window (emulator teardown). */
 export function closeConfigPageWindows(): void {
@@ -337,7 +343,7 @@ export function openConfigPageWindow(
   parent?: BrowserWindow,
   dark?: boolean,
 ): Promise<void> {
-  const uuidKey = CONFIG_UUID_RE.exec(url)?.[1]?.toLowerCase();
+  const uuidKey = configUuidFromUrl(url);
   if (uuidKey) {
     const entry = configWindowsByUuid.get(uuidKey);
     if (entry && shouldReuseConfigWindow(entry.win)) {
@@ -348,6 +354,8 @@ export function openConfigPageWindow(
   }
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const electron = require("electron") as typeof import("electron");
+  // The executor runs synchronously, so `opened.win` is set before the map entry below.
+  const opened: { win?: BrowserWindow } = {};
   const done = new Promise<void>((resolve, reject) => {
     let loadFailed = false;
     const win = new electron.BrowserWindow({
@@ -357,6 +365,7 @@ export function openConfigPageWindow(
       autoHideMenuBar: true,
       webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
     });
+    opened.win = win;
     openConfigWindows.add(win);
     const guard = (event: { preventDefault(): void }, target: string): void => {
       if (extractCloseFragment(target) !== null) {
@@ -390,12 +399,9 @@ export function openConfigPageWindow(
         .insertCSS(clayScrollbarCss(dark ?? electron.nativeTheme.shouldUseDarkColors))
         .catch(() => { /* window closed mid-load */ });
     });
-    if (uuidKey) configWindowsByUuid.set(uuidKey, { win, done: undefined as unknown as Promise<void> });
     win.loadURL(url).catch(() => { /* did-fail-load closes the window and rejects */ });
   });
-  if (uuidKey) {
-    const entry = configWindowsByUuid.get(uuidKey);
-    if (entry) entry.done = done;
-  }
+  // Registered right after the executor, before any window event can run.
+  if (uuidKey && opened.win) configWindowsByUuid.set(uuidKey, { win: opened.win, done });
   return done;
 }

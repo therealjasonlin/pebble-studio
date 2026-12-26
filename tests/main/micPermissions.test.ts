@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { applyMicPermission, reapplyMicPermissions, normalizeUuid, createSerialQueue, PERMISSION_TIMEOUT_MS } from "../../src/main/micPermissions.js";
+import { applyMicPermission, reapplyMicPermissions, reapplyAndReport, normalizeUuid, createSerialQueue, PERMISSION_TIMEOUT_MS } from "../../src/main/micPermissions.js";
 
 const U = "0123abcd-0123-4abc-8def-0123456789ab";
 const ok = { code: 0, stdout: "", stderr: "" };
@@ -77,5 +77,34 @@ describe("normalizeUuid", () => {
   it("lowercases valid, rejects the rest", () => {
     expect(normalizeUuid(U.toUpperCase())).toBe(U);
     for (const b of ["__proto__", "constructor", "", "x", `${U}0`, 5, null]) expect(normalizeUuid(b)).toBeNull();
+  });
+});
+
+describe("reapplyAndReport", () => {
+  const mk = (run: (a: string[]) => Promise<typeof ok>) => {
+    const mic = { noteError: vi.fn(), clearNote: vi.fn() };
+    const log = vi.fn();
+    const deps = { runPebble: run, board: "emery", uuids: [U], read: () => "grant" as const, queue: createSerialQueue(), mic, log };
+    return { mic, log, deps };
+  };
+  it("kickMicPermissions success calls clearNote", async () => {
+    const { mic, deps } = mk(async () => ok);
+    await reapplyAndReport(deps);
+    expect(mic.clearNote).toHaveBeenCalledTimes(1);
+    expect(mic.noteError).not.toHaveBeenCalled();
+  });
+  it("a failure notes the error and logs it", async () => {
+    const { mic, log, deps } = mk(async () => ({ code: 1, stdout: "", stderr: "bad" }));
+    await reapplyAndReport(deps);
+    expect(mic.noteError).toHaveBeenCalledWith(expect.stringContaining("bad"));
+    expect(mic.clearNote).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("[mic] permission re-apply:"));
+  });
+  it("a cancelled token applies nothing and reports nothing", async () => {
+    const run = vi.fn(async () => ok);
+    const { mic, deps } = mk(run);
+    await reapplyAndReport({ ...deps, token: { cancelled: true } });
+    expect(run).not.toHaveBeenCalled();
+    expect(mic.clearNote).not.toHaveBeenCalled();
   });
 });
