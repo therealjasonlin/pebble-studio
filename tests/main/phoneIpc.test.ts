@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from "vitest";
 import { makePhoneHandlers, pausedGuard, phonePaused, type PhoneIpcDeps } from "../../src/main/phoneIpc.js";
 import { PHONE_PAUSED } from "../../src/main/backend/phoneLink.js";
 import type { PhoneLinkStatus } from "../../src/shared/phone.js";
+import { makeReadyGate } from "../../src/main/readyGate.js";
+import { STILL_STARTING } from "../../src/main/readyGate.js";
 
 function deps(over: Partial<PhoneIpcDeps> = {}): PhoneIpcDeps & { link: { [k: string]: ReturnType<typeof vi.fn> } } {
   const st: PhoneLinkStatus = { state: "idle" };
@@ -10,7 +12,9 @@ function deps(over: Partial<PhoneIpcDeps> = {}): PhoneIpcDeps & { link: { [k: st
     connectUsb: vi.fn(async (_s?: string) => ({ state: "waiting", label: "Pixel 8" } as PhoneLinkStatus)),
     disconnect: vi.fn(async () => st),
   };
-  return { link, pickAdb: vi.fn(async () => "C:\\pt\\adb.exe"), setAdbPath: vi.fn(), ...over } as never;
+  const gate = makeReadyGate();
+  gate.open();
+  return { link, pickAdb: vi.fn(async () => "C:\\pt\\adb.exe"), setAdbPath: vi.fn(), gate, timeoutMs: 1000, ...over } as never;
 }
 
 describe("makePhoneHandlers", () => {
@@ -64,9 +68,35 @@ describe("makePhoneHandlers", () => {
 
 describe("pausedGuard", () => {
   it("throws PHONE_PAUSED only when connected", () => {
-    expect(() => pausedGuard({ isConnected: () => false })).not.toThrow();
-    expect(() => pausedGuard({ isConnected: () => true })).toThrow(PHONE_PAUSED);
+    expect(() => pausedGuard({ isConnected: () => false, isActive: () => false })).not.toThrow();
+    expect(() => pausedGuard({ isConnected: () => true, isActive: () => true })).toThrow(PHONE_PAUSED);
     expect(phonePaused({ isConnected: () => true })).toBe(PHONE_PAUSED);
     expect(phonePaused({ isConnected: () => false })).toBeNull();
+  });
+
+  it("paused guard refuses while waiting", () => {
+    // Waiting (or still connecting): the phone can take over at any moment, so an install must not start.
+    expect(() => pausedGuard({ isConnected: () => false, isActive: () => true })).toThrow(PHONE_PAUSED);
+  });
+});
+
+describe("connectUsb waits on backend init", () => {
+  it("connectUsb after failed init shows the init error", async () => {
+    const gate = makeReadyGate();
+    gate.fail("Couldn't find the emulator.");
+    const d = deps({ gate });
+    expect(await makePhoneHandlers(d).connectUsb(undefined)).toEqual({ state: "error", message: "Couldn't find the emulator." });
+    expect(d.link.connectUsb).not.toHaveBeenCalled();
+  });
+
+  it("connectUsb before init finishes answers still-starting", async () => {
+    vi.useFakeTimers();
+    try {
+      const d = deps({ gate: makeReadyGate(), timeoutMs: 50 });
+      const p = makePhoneHandlers(d).connectUsb(undefined);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(await p).toEqual({ state: "error", message: STILL_STARTING });
+      expect(d.link.connectUsb).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
   });
 });

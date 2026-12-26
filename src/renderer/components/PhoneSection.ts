@@ -2,7 +2,7 @@
 // emulator over USB (adb reverse + the Pebble app's debug receiver). While it is
 // connected, Studio's built-in phone is paused (main refuses those features).
 // All status text is set with textContent, never innerHTML.
-import type { PhoneLinkStatus } from "../../shared/phone.js";
+import { UNAUTHORIZED, type PhoneLinkStatus } from "../../shared/phone.js";
 import { button } from "../ui/button.js";
 
 /** The slice of the preload bridge this section uses. */
@@ -27,6 +27,7 @@ function statusLine(s: PhoneLinkStatus): string {
   if (s.state === "waiting") return "Waiting for the phone…";
   if (s.state === "connected") return `Connected: ${s.label ?? "phone"} (USB)`;
   if (s.state === "error") return s.message ?? "";
+  if (s.devices?.some((d) => d.state === "device" || d.state === "unauthorized")) return "Choose a phone:";
   return "";
 }
 
@@ -95,12 +96,19 @@ export function createPhoneSection(api: PhoneApi): PhoneSection {
       body.append(links);
     }
 
-    const ready = (status.devices ?? []).filter((d) => d.state === "device");
-    if (ready.length > 0) {
+    const listed = (status.devices ?? []).filter((d) => d.state === "device" || d.state === "unauthorized");
+    if (listed.length > 0) {
       const list = h("div", "phone-devices");
-      for (const d of ready) {
+      for (const d of listed) {
         const label = d.model ? `${d.model} (${d.serial})` : d.serial;
-        list.append(act(button({ label, onClick: () => { void run(() => api.phoneConnectUsb(d.serial)); } })));
+        const item = h("div", "phone-device");
+        const b = act(button({ label, onClick: () => { void run(() => api.phoneConnectUsb(d.serial)); } }));
+        if (d.state === "unauthorized") {
+          // Listed so the user knows it was seen, but it can't be picked until they accept the prompt.
+          b.disabled = true;
+          item.append(b, h("span", "settings-row-desc type-caption", UNAUTHORIZED));
+        } else item.append(b);
+        list.append(item);
       }
       body.append(list);
     }

@@ -65,6 +65,7 @@ export interface UpdateFlags {
 // v3.5.0 real-phone link (USB: adb reverse + broadcast, relay helper bridges to pypkjs).
 export const PHONE_PAUSED = "Your phone is connected, so Studio's built-in phone is paused. Disconnect it to use this.";
 export const ADB_LINK = "https://developer.android.com/tools/releases/platform-tools";
+export const UNAUTHORIZED = "Accept the USB debugging prompt on your phone";
 export interface AdbDevice { serial: string; state: string; model?: string }
 export type PhoneLinkState = "idle" | "waiting" | "connected" | "error";
 export interface PhoneLinkStatus {

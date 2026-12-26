@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   PhoneLink, ADB_MISSING, ADB_LINK, NO_DEVICE, UNAUTHORIZED, NO_APP, NEEDS_NATIVE, NEEDS_BOARD, NO_ANSWER, PHONE_PAUSED,
-  RELAY_FAILED, USB_LINK_FAILED,
+  RELAY_FAILED, USB_LINK_FAILED, INSTALL_BUSY,
 } from "../../src/main/backend/phoneLink.js";
 import type { PhoneLinkStatus } from "../../src/shared/phone.js";
 
@@ -14,6 +14,7 @@ const DEVICES_ONE = "List of devices attached\nABC123\tdevice\n\n";
 function mk(opts: {
   adb?: string | null; port?: number | null; kind?: "windows-native" | "other";
   script?: Record<string, R | (() => R | Promise<R>)>;
+  installBusy?: () => boolean;
 } = {}) {
   const script: Record<string, R | (() => R | Promise<R>)> = {
     "devices": ok(DEVICES_ONE),
@@ -48,6 +49,7 @@ function mk(opts: {
     spawnRelay, onConnected, onDisconnected,
     emit: (s) => events.push(s),
     log,
+    installBusy: opts.installBusy ?? (() => false),
   });
   return { link, run, adbCalls, relays, spawnRelay, events, onConnected, onDisconnected, script, log };
 }
@@ -415,5 +417,63 @@ describe("phoneLink", () => {
     await toWaiting(t);
     expect(await t.link.connectUsb()).toEqual({ state: "waiting", label: "Pixel 8" });
     expect(t.spawnRelay).toHaveBeenCalledTimes(1);
+  });
+  it("connect refuses while an install is running", async () => {
+    let busy = true;
+    const t = mk({ installBusy: () => busy });
+    expect(INSTALL_BUSY).toBe("Wait for the install to finish, then connect your phone.");
+    expect(await t.link.connectUsb()).toEqual({ state: "error", message: INSTALL_BUSY });
+    expect(t.run).not.toHaveBeenCalled();
+    expect(t.spawnRelay).not.toHaveBeenCalled();
+    busy = false;
+    await toWaiting(t);
+    expect(t.link.status().state).toBe("waiting");
+  });
+
+  it("isActive covers connecting, waiting and connected", async () => {
+    const t = mk();
+    expect(t.link.isActive()).toBe(false);
+    const p = t.link.connectUsb();
+    expect(t.link.isActive()).toBe(true); // connecting: an install could collide with the takeover
+    await flush();
+    t.relays[0].line("LISTENING 40001");
+    await p;
+    expect(t.link.isActive()).toBe(true); // waiting
+    t.relays[0].line("CONNECTED");
+    expect(t.link.isActive()).toBe(true);
+    await t.link.disconnect();
+    expect(t.link.isActive()).toBe(false);
+  });
+
+  it("emulator-closed tears down to idle", async () => {
+    const t = mk();
+    await toWaiting(t);
+    t.relays[0].line("CONNECTED");
+    t.relays[0].line("DISCONNECTED emulator-closed");
+    await flush();
+    expect(t.relays[0].kill).toHaveBeenCalled();
+    expect(t.adbCalls).toContain("-s ABC123 reverse --remove tcp:40001");
+    expect(t.onDisconnected).toHaveBeenCalledTimes(1);
+    expect(t.link.status()).toEqual({ state: "idle" });
+    // No lingering no-answer timer re-enters waiting/error later.
+    await vi.advanceTimersByTimeAsync(25000);
+    expect(t.link.status()).toEqual({ state: "idle" });
+  });
+
+  it("ready plus unauthorized asks to choose", async () => {
+    const t = mk({
+      script: {
+        devices: ok("List of devices attached\nAAA\tdevice\nBBB\tunauthorized\n"),
+        "-s AAA shell getprop ro.product.model": ok("Pixel 8\n"),
+      },
+    });
+    expect(await t.link.connectUsb()).toEqual({
+      state: "idle",
+      devices: [
+        { serial: "AAA", state: "device", model: "Pixel 8" },
+        { serial: "BBB", state: "unauthorized" },
+      ],
+    });
+    expect(t.spawnRelay).not.toHaveBeenCalled();
   });
 });

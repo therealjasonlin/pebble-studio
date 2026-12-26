@@ -98,4 +98,19 @@ describe("installWithBridgeRetry", () => {
     }, { attempts: 4, retryMs: 250, sleep: async (ms) => { sleeps.push(ms); } });
     expect(sleeps).toEqual([250, 250]); // two retries before the 3rd attempt succeeds
   });
+
+  it("install failure while phone linked does not reboot", async () => {
+    let recoveries = 0;
+    let n = 0;
+    await expect(installWithBridgeRetry(async () => {
+      n++;
+      throw new Error("Timed out waiting for install confirmation");
+    }, {
+      attempts: 4, sleep: noSleep,
+      recoverBridge: async () => { recoveries++; },
+      canRecover: () => false, // a real phone holds the link: rebooting would tear it down
+    })).rejects.toThrow(/Timed out waiting for install confirmation/);
+    expect(recoveries).toBe(0);
+    expect(n).toBe(1);
+  });
 });

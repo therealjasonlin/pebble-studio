@@ -1,16 +1,16 @@
-import { ADB_LINK, PHONE_PAUSED, type AdbDevice, type PhoneLinkStatus } from "../../shared/phone.js";
+import { ADB_LINK, PHONE_PAUSED, UNAUTHORIZED, type AdbDevice, type PhoneLinkStatus } from "../../shared/phone.js";
 import { PHONE_APP_PACKAGE, parseDevices, reverseArgs, reverseRemoveArgs, broadcastArgs, type AdbRun } from "./adb.js";
 
-export { ADB_LINK, PHONE_PAUSED };
+export { ADB_LINK, PHONE_PAUSED, UNAUTHORIZED };
 export const ADB_MISSING = "Install Android platform-tools to connect over USB";
 export const NO_DEVICE = "Plug in your phone and turn on USB debugging";
-export const UNAUTHORIZED = "Accept the USB debugging prompt on your phone";
 export const NO_APP = "Install the Pebble app on your phone first";
 export const NEEDS_NATIVE = "Connecting a real phone needs the native Windows backend.";
 export const NEEDS_BOARD = "Start the emulator first.";
 export const NO_ANSWER = "The Pebble app didn't connect. Open it on your phone and try again.";
 export const RELAY_FAILED = "The phone relay didn't start.";
 export const USB_LINK_FAILED = "Couldn't set up the USB link to your phone.";
+export const INSTALL_BUSY = "Wait for the install to finish, then connect your phone.";
 
 /** A failure whose `message` is user-facing copy (raw details were already logged). */
 class LinkError extends Error {}
@@ -30,6 +30,8 @@ export interface PhoneLinkDeps {
   onConnected(): void;                            // pause features (ipc wiring, Task 5)
   onDisconnected(): void;                         // resume features + apps-changed
   emit(s: PhoneLinkStatus): void;
+  /** A `pebble install` is running: passthrough would drop its PutBytes mid-transfer. */
+  installBusy(): boolean;
   log?: (m: string) => void;                      // default console.error
   setInterval?: typeof setInterval; clearInterval?: typeof clearInterval;
   setTimeout?: typeof setTimeout; clearTimeout?: typeof clearTimeout;
@@ -65,6 +67,10 @@ export class PhoneLink {
 
   status(): PhoneLinkStatus { return copy(this.st); }
   isConnected(): boolean { return this.st.state === "connected"; }
+  /** Connecting, waiting or connected: the phone holds (or may take over at any moment) the pypkjs link. */
+  isActive(): boolean {
+    return this.connecting || this.session !== null || this.st.state === "waiting" || this.st.state === "connected";
+  }
 
   private log(m: string): void { (this.deps.log ?? ((x: string) => console.error(x)))(`[phone] ${m}`); }
 
@@ -93,6 +99,7 @@ export class PhoneLink {
     if (this.deps.backendKind() !== "windows-native") return this.fail(NEEDS_NATIVE);
     const pyPort = this.deps.pypkjsPort();
     if (pyPort == null) return this.fail(NEEDS_BOARD);
+    if (this.deps.installBusy()) return this.fail(INSTALL_BUSY);
     const exe = this.deps.findAdb();
     if (!exe) return this.fail(ADB_MISSING, { link: ADB_LINK });
     const run = this.deps.adb(exe);
@@ -131,8 +138,9 @@ export class PhoneLink {
     } else {
       const ready = devices.filter((d) => d.state === "device");
       if (ready.length === 0) return this.fail(devices.some((d) => d.state === "unauthorized") ? UNAUTHORIZED : NO_DEVICE);
-      if (ready.length > 1) {
-        // No silent pick: return every listed device (with models) for the user to choose.
+      if (ready.length > 1 || devices.some((d) => d.state === "unauthorized")) {
+        // No silent pick: return every listed device (with models) for the user to choose —
+        // also one ready phone beside an unauthorized one (the user may mean the other).
         const withModels = await Promise.all(devices.map(async (d) => {
           if (d.state !== "device") return { ...d };
           const model = await this.model(run, d.serial);
@@ -215,7 +223,7 @@ export class PhoneLink {
           const lm = /^LISTENING (\d+)$/.exec(line);
           if (lm && !listening) { listening = true; done(() => resolve(Number(lm[1]))); return; }
           if (line === "CONNECTED") { this.onRelayConnected(sess); return; }
-          if (line.startsWith("DISCONNECTED")) { this.onRelayDisconnected(sess); return; }
+          if (line.startsWith("DISCONNECTED")) { this.onRelayDisconnected(sess, line.slice("DISCONNECTED".length).trim()); return; }
           if (line.startsWith("ERR ")) { lastErr = line.slice(4); this.log(line); }
         },
         (code) => {
@@ -246,8 +254,11 @@ export class PhoneLink {
     }
   }
 
-  private onRelayDisconnected(sess: Session): void {
-    if (this.session !== sess || !sess.connected) return;
+  private onRelayDisconnected(sess: Session, reason: string): void {
+    if (this.session !== sess) return;
+    // The emulator side closed: the relay's pypkjs port is dead, so waiting for the phone would never end.
+    if (reason === "emulator-closed") { void this.teardown(); return; }
+    if (!sess.connected) return;
     sess.connected = false;
     this.deps.onDisconnected();
     this.set({ state: "waiting", label: sess.label });

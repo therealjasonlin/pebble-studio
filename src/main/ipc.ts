@@ -419,6 +419,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     onConnected: () => { mic.stop(); music.stop(); closeConfigPageWindows(); },
     onDisconnected: () => { music.onLive(); }, // restarts only if the PC-music pref is on
     emit: (s) => { getMainWindow()?.webContents.send("phone:status", s); },
+    installBusy: () => queueInstall.busy(), // passthrough mid-install drops its PutBytes
   });
   const phoneHandlers = makePhoneHandlers({
     link: phoneLink,
@@ -433,6 +434,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
     },
     setAdbPath: (p) => phonePrefs.setAdbPath(p),
+    gate: backendReady, // backendKind() reads driverKind, set by backend:init
+    timeoutMs: BACKEND_READY_TIMEOUT_MS,
   });
   const teardownEmulator = async (opts?: { quit?: boolean }): Promise<void> => {
     if (opts?.quit) quitting = true;
@@ -1225,7 +1228,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     await queueInstall(() => {
       pausedGuard(phoneLink); // queued before the phone connected: refuse now
       return withAppLogPaused(() =>
-        installWithBridgeRetry(() => requireDriver().install(pbwPath), { recoverBridge }),
+        // Never reboot under a real phone's link: that tears it down. The install error stands instead.
+        installWithBridgeRetry(() => requireDriver().install(pbwPath), { recoverBridge, canRecover: () => !phoneLink.isActive() }),
       );
     });
     loaded.add(pbwPath);
@@ -1638,8 +1642,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   ipcMain.handle("phone:connectUsb", async (e, serial?: unknown) => {
     assertMainSender(e);
-    await backendReady.wait(BACKEND_READY_TIMEOUT_MS); // backendKind() reads driverKind, set by backend:init
-    return phoneHandlers.connectUsb(serial);
+    return phoneHandlers.connectUsb(serial); // waits on backend:init (timeout / failed init answered there)
   });
   ipcMain.handle("phone:disconnect", async (e) => {
     assertMainSender(e);

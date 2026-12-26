@@ -88,7 +88,7 @@ describe("PhoneSection", () => {
 
   it("device list connects with that serial", async () => {
     const { api } = mkApi({
-      state: "error", message: "Choose a phone",
+      state: "idle",
       devices: [
         { serial: "AAA", state: "device", model: "Pixel 8" },
         { serial: "BBB", state: "unauthorized" },
@@ -99,7 +99,11 @@ describe("PhoneSection", () => {
     await flush();
     expect(btn(s.el, "Pixel 8 (AAA)")).toBeDefined();
     expect(btn(s.el, "Galaxy S24 (CCC)")).toBeDefined();
-    expect([...s.el.querySelectorAll("button")].some((b) => b.textContent?.includes("BBB"))).toBe(false);
+    // The unauthorized phone is listed too, disabled, with what to do about it.
+    const bbb = btn(s.el, "BBB")!;
+    expect(bbb).toBeDefined();
+    expect(bbb.disabled).toBe(true);
+    expect(bbb.closest(".phone-device")!.textContent).toContain("Accept the USB debugging prompt on your phone");
     btn(s.el, "Galaxy S24 (CCC)")!.click();
     await flush();
     expect(api.phoneConnectUsb).toHaveBeenCalledWith("CCC");
@@ -154,5 +158,23 @@ describe("PhoneSection", () => {
     window.removeEventListener("pebble-studio:apps-changed", seen);
     s.dispose();
     expect(unsub).toHaveBeenCalled();
+  });
+
+  it("several devices shows choose prompt", async () => {
+    const { api } = mkApi({
+      state: "idle",
+      devices: [
+        { serial: "AAA", state: "device", model: "Pixel 8" },
+        { serial: "CCC", state: "device", model: "Galaxy S24" },
+      ],
+    });
+    const s = createPhoneSection(api);
+    await flush();
+    expect(statusText(s.el)).toBe("Choose a phone:");
+    // The prompt sits above the list.
+    const st = s.el.querySelector(".phone-status")!;
+    const list = s.el.querySelector(".phone-devices")!;
+    expect(st.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    s.dispose();
   });
 });

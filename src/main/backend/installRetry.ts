@@ -42,6 +42,8 @@ export interface InstallRetryOpts {
   sleep?: (ms: number) => Promise<void>;
   /** Restart the emulator bridge after a disconnect or protocol timeout. */
   recoverBridge?: () => Promise<void>;
+  /** False skips the reboot and rethrows the install error (a real phone holds the link). Default true. */
+  canRecover?: () => boolean;
 }
 
 /**
@@ -68,6 +70,7 @@ export async function installWithBridgeRetry(
         isBridgeDeadError(e) &&
         recoverBridge &&
         !recoveredBridge &&
+        (opts.canRecover?.() ?? true) &&
         i < attempts - 1
       ) {
         recoveredBridge = true;

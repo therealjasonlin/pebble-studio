@@ -1734,5 +1734,6 @@ body.lib-dragging .ui-tooltip { display: none; }
 .phone-adb { display: flex; align-items: center; gap: 10px; }
 .phone-link { color: var(--accent-text); text-decoration: underline; }
 .phone-devices { display: flex; flex-wrap: wrap; gap: 8px; }
+.phone-device { display: flex; align-items: center; gap: 8px; }
 .emu-phone-chip { padding: 1px 8px; border-radius: 999px; font-size: 12px; background: var(--surface-2, rgba(128,128,128,.15)); color: var(--text); }
 .pd-phone-banner[hidden] { display: none; }
