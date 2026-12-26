@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { INPUT_HELPER_PY, LANG_HELPER_PY, CLOCK_SYNC_HELPER_PY, CLOCK_OFFSET_PY, MUSIC_BRIDGE_PY, deployWinHelpers } from "../../src/main/backend/winHelpers.js";
+import { PHONE_RELAY_PY } from "../../src/main/backend/phoneRelayPy.js";
 
 describe("INPUT_HELPER_PY pin support", () => {
   it("imports the timeline protocol messages", () => {
@@ -89,6 +90,14 @@ describe("deployWinHelpers", () => {
     expect(langHelperPath).toBe(join(dir, "pb-lang-helper.py"));
     expect(readFileSync(langHelperPath, "utf8")).toBe(LANG_HELPER_PY);
     expect(readFileSync(inputHelperPath, "utf8")).toBe(INPUT_HELPER_PY);
+  });
+
+  it("writes the phone relay helper as pb-phone-relay.py", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
+    const { phoneRelayPath } = deployWinHelpers(dir);
+    expect(phoneRelayPath).toBe(join(dir, "pb-phone-relay.py"));
+    expect(phoneRelayPath.endsWith("pb-phone-relay.py")).toBe(true);
+    expect(readFileSync(phoneRelayPath, "utf8")).toBe(PHONE_RELAY_PY);
   });
 
   it("writes no file when the content is unchanged, and replaces a changed one atomically", () => {
@@ -329,7 +338,7 @@ describe("embedded helpers define names before module-level use", () => {
     "print(chr(10).join(bad)); sys.exit(1 if bad else 0)",
   ].join(String.fromCharCode(10));
   const helpers: Array<[string, string]> = [
-    ["inputHelperPath", "input"], ["langHelperPath", "lang"], ["clockSyncHelperPath", "clock"], ["musicBridgePath", "music"],
+    ["inputHelperPath", "input"], ["langHelperPath", "lang"], ["clockSyncHelperPath", "clock"], ["musicBridgePath", "music"], ["phoneRelayPath", "phone relay"],
   ];
   for (const [key, label] of helpers) {
     it.skipIf(!hasPy)(`${label} helper has no module-level use-before-define`, () => {

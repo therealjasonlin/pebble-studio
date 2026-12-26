@@ -12,6 +12,7 @@
 import * as realFs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { PHONE_RELAY_PY } from "./phoneRelayPy.js";
 
 /**
  * Persistent input helper: connects ONCE to the running emulator's pypkjs
@@ -837,6 +838,8 @@ export interface DeployedHelpers {
   clockSyncHelperPath: string;
   /** Absolute path to the deployed PC-music (SMTC) bridge. */
   musicBridgePath: string;
+  /** Absolute path to the deployed real-phone console-framing relay. */
+  phoneRelayPath: string;
 }
 
 /**
@@ -866,5 +869,6 @@ export function deployWinHelpers(dir: string, fs: HelperFs = realFs): DeployedHe
     langHelperPath: put("pb-lang-helper.py", LANG_HELPER_PY),
     clockSyncHelperPath: put("pb-sync-clock.py", CLOCK_SYNC_HELPER_PY),
     musicBridgePath: put("pb-music-bridge.py", MUSIC_BRIDGE_PY),
+    phoneRelayPath: put("pb-phone-relay.py", PHONE_RELAY_PY),
   };
 }
