@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -245,6 +245,195 @@ describe("apply-pebble-tool-patches.py", () => {
       } finally {
         rmSync(r.dir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe("patch 20: pypkjs websocket.py per-socket real-phone passthrough", () => {
+    const fixture = join(repo, "tests", "scripts", "fixtures", "pypkjs-3.1.0-websocket.py");
+    const vendorPkg = join(repo, "vendor", "pebble-py", "Lib", "site-packages", "pypkjs");
+    const hasVendor = existsSync(bundled) && existsSync(vendorPkg);
+
+    it("--patch-websocket is idempotent", () => {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch20-"));
+      try {
+        const file = join(dir, "websocket.py");
+        writeFileSync(file, readFileSync(fixture));
+        const first = spawnSync(python, ["-I", script, "--patch-websocket", file], { encoding: "utf-8" });
+        expect(first.status, first.stderr).toBe(0);
+        expect(first.stdout).toContain("[apply]");
+        expect(first.stdout).not.toContain("[skip]");
+        const once = readFileSync(file, "utf-8");
+        expect(once.split("def do_studio_passthrough(").length - 1).toBe(1);
+        expect(once.split("0x10: self.do_studio_passthrough").length - 1).toBe(1);
+        if (existsSync(bundled)) {
+          const c = spawnSync(python, ["-I", "-c", "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[1]+'.pyc', doraise=True)", file], { encoding: "utf-8" });
+          expect(c.status, c.stderr).toBe(0);
+        }
+        const second = spawnSync(python, ["-I", script, "--patch-websocket", file], { encoding: "utf-8" });
+        expect(second.status, second.stderr).toBe(0);
+        expect(second.stdout).not.toContain("[apply]");
+        expect(readFileSync(file, "utf-8")).toBe(once);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("--patch-websocket fails loudly on a missing anchor", () => {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch20e-"));
+      try {
+        const file = join(dir, "websocket.py");
+        writeFileSync(file, "");
+        const r = spawnSync(python, ["-I", script, "--patch-websocket", file], { encoding: "utf-8" });
+        expect(r.status).not.toBe(0);
+        expect(r.stderr).toContain("anchor not found");
+        expect(readFileSync(file, "utf-8")).toBe("");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    // Copies the vendor pypkjs package to a temp dir, patches the copy's
+    // runner/websocket.py, then drives WebsocketRunner's methods on a bare
+    // instance whose pebble.pebble is a recording stub.
+    function runProbe(scenario: string): { out: string; status: number | null } {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch20s-"));
+      try {
+        cpSync(vendorPkg, join(dir, "pypkjs"), { recursive: true });
+        const target = join(dir, "pypkjs", "runner", "websocket.py");
+        const ap = spawnSync(python, ["-I", script, "--patch-websocket", target], { encoding: "utf-8" });
+        expect(ap.status, ap.stderr).toBe(0);
+        const driver = join(dir, "..", `pb-patch20-driver-${process.pid}-${Date.now()}.py`);
+        writeFileSync(driver, [
+          "import sys, logging, types",
+          "sys.path.insert(0, sys.argv[1])",
+          "import pypkjs.runner.websocket as W",
+          "assert W.__file__.startswith(sys.argv[1]), W.__file__",
+          "from libpebble2.communication import _EventType",
+          "rec = []",
+          "class Handler(object):",
+          "    def broadcast_event(self, event, *args): rec.append(('event', event))",
+          "class Conn(object):",
+          "    def __init__(self): self.event_handler = Handler()",
+          "    def send_packet(self, packet): rec.append(('packet', packet))",
+          "    def send_raw(self, message): rec.append(('raw', message))",
+          "class Sock(object):",
+          "    def __init__(self, fail=False): self.authed = True; self.fail = fail; self.sent = []",
+          "    def send(self, m):",
+          "        if self.fail: raise W.WebSocketError('gone')",
+          "        self.sent.append(m)",
+          "    def close(self): pass",
+          "r = W.WebsocketRunner.__new__(W.WebsocketRunner)",
+          "r.requires_auth = False",
+          "r.websockets = []",
+          "logging.basicConfig(level=logging.INFO)",
+          "r.logger = logging.getLogger('probe')",
+          "conn = Conn()",
+          "r.pebble = types.SimpleNamespace(pebble=conn)",
+          "def sock(fail=False):",
+          "    s = Sock(fail)",
+          "    r.websockets.append(s)",
+          "    W.WebsocketRunner.on_open(r, s)",
+          "    return s",
+          "def msg(s, b): W.WebsocketRunner.on_message(r, s, bytearray(b))",
+          "WATCH = (_EventType.Watch, int)",
+          "TRANSPORT = (_EventType.Transport, int, int)",
+          "def exercise():",
+          "    del rec[:]",
+          "    conn.event_handler.broadcast_event(WATCH, 1)",
+          "    conn.event_handler.broadcast_event('raw_inbound', b'i')",
+          "    conn.event_handler.broadcast_event('raw_outbound', b'o')",
+          "    conn.event_handler.broadcast_event(TRANSPORT, 2)",
+          "    conn.send_packet('P')",
+          "    conn.send_raw(b'R')",
+          "    return list(rec)",
+          "ALL = [('event', WATCH), ('event', 'raw_inbound'), ('event', 'raw_outbound'), ('event', TRANSPORT), ('packet', 'P'), ('raw', b'R')]",
+          "PASS = [('event', 'raw_inbound'), ('event', 'raw_outbound'), ('event', TRANSPORT), ('raw', b'R')]",
+          scenario,
+          "print('ok')",
+        ].join("\n"));
+        try {
+          const r = spawnSync(python, ["-I", driver, dir], { encoding: "utf-8" });
+          return { out: r.stdout + r.stderr, status: r.status };
+        } finally {
+          rmSync(driver, { force: true });
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    it.skipIf(!hasVendor)("passthrough on drops watch events and pypkjs sends, keeps raw", () => {
+      const r = runProbe([
+        "owner = sock(); other = sock()",
+        "assert r.studio_passthrough_ws is None",
+        "msg(owner, b'\\x10\\x01')",
+        "assert r.studio_passthrough_ws is owner",
+        "assert exercise() == PASS, rec",
+        // Relays from every socket keep working.
+        "del rec[:]",
+        "msg(owner, b'\\x01abc'); msg(other, b'\\x01def')",
+        "assert rec == [('raw', b'abc'), ('raw', b'def')], rec",
+        "msg(owner, b'\\x10\\x00')",
+        "assert r.studio_passthrough_ws is None",
+        "assert exercise() == ALL, rec",
+        // Wrappers are installed once: a second on/off cycle still behaves.
+        "msg(owner, b'\\x10\\x01')",
+        "assert exercise() == PASS, rec",
+        "msg(owner, b'\\x10\\x00')",
+        "assert exercise() == ALL, rec",
+      ].join("\n"));
+      expect(r.out).toContain("ok");
+      expect(r.out).toContain("Pebble Studio patch 20: real phone passthrough on");
+      expect(r.out).toContain("Pebble Studio patch 20: real phone passthrough off");
+      expect(r.status).toBe(0);
+    });
+
+    it.skipIf(!hasVendor)("non-owner off is ignored", () => {
+      const r = runProbe([
+        "owner = sock(); other = sock()",
+        "msg(owner, b'\\x10\\x01')",
+        "msg(other, b'\\x10\\x00')",
+        "assert r.studio_passthrough_ws is owner",
+        "assert exercise() == PASS, rec",
+      ].join("\n"));
+      expect(r.out).toContain("ok");
+      expect(r.status).toBe(0);
+    });
+
+    it.skipIf(!hasVendor)("owner socket close turns passthrough off", () => {
+      const r = runProbe([
+        "owner = sock(); other = sock()",
+        "msg(owner, b'\\x10\\x01')",
+        "W.WebsocketRunner.on_close(r, owner)",
+        "assert r.studio_passthrough_ws is None",
+        "assert exercise() == ALL, rec",
+        // broadcast's drop-a-socket path clears it too.
+        "dead = sock(fail=True)",
+        "msg(dead, b'\\x10\\x01')",
+        "assert r.studio_passthrough_ws is dead",
+        "W.WebsocketRunner.broadcast(r, b'\\x02hi')",
+        "assert dead not in r.websockets",
+        "assert r.studio_passthrough_ws is None",
+        "assert exercise() == ALL, rec",
+      ].join("\n"));
+      expect(r.out).toContain("ok");
+      expect(r.status).toBe(0);
+    });
+
+    it.skipIf(!hasVendor)("non-owner close keeps passthrough", () => {
+      const r = runProbe([
+        "owner = sock(); helper = sock()",
+        "msg(owner, b'\\x10\\x01')",
+        "W.WebsocketRunner.on_close(r, helper)",
+        "assert r.studio_passthrough_ws is owner",
+        "flaky = sock(fail=True)",
+        "W.WebsocketRunner.broadcast(r, b'\\x02hi')",
+        "assert flaky not in r.websockets",
+        "assert r.studio_passthrough_ws is owner",
+        "assert exercise() == PASS, rec",
+      ].join("\n"));
+      expect(r.out).toContain("ok");
+      expect(r.status).toBe(0);
     });
   });
 });

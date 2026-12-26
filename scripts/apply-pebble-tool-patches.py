@@ -6,6 +6,7 @@ Usage:  python apply-pebble-tool-patches.py <site-packages-dir>
         python apply-pebble-tool-patches.py --self-test-present-anchor <dir>
         python apply-pebble-tool-patches.py --patch-pebble-manager <pebble_manager.py>
         python apply-pebble-tool-patches.py --patch-builtin <plugins/builtin.py>
+        python apply-pebble-tool-patches.py --patch-websocket <runner/websocket.py>
 (The --self-test-* modes run patch_file on <dir>/a.py; tests/scripts/patchScript.test.ts.)
 
 Idempotent: re-running is a no-op. Fails loudly ("anchor not found: <patch>",
@@ -53,6 +54,15 @@ Covers (validated Phase 1b, 2026-06-13/14):
                      When <fixtures>.pcmusic exists the three Music actions skip the
                      fake store and append {"by":"watch","action","args"} instead,
                      so Pebble Studio can drive the PC's real media session.
+  20   websocket.py - per-socket real-phone passthrough. Opcode 0x10: 0x10 0x01 from
+                     a socket (the real-phone relay) makes it the owner; while owned,
+                     watch-packet events ((_EventType.Watch, ...)) are not delivered
+                     to pypkjs and pypkjs's send_packet is dropped, so pypkjs stops
+                     acting as the phone. send_raw and the raw_inbound/raw_outbound
+                     events still flow, so every socket's 0x00/0x01 relay keeps
+                     working. 0x10 0x00 from the owner, the owner's close, or
+                     broadcast dropping the owner turns it off; a non-owner's
+                     0x10 0x00 or close (Studio's short-lived helper sockets) does not.
 (Patches 9-11 remove the Windows Defender firewall prompts for qemu-pebble.exe and
  python.exe, and the trio of console windows, by keeping every emulator listener on
  loopback and every child windowless. readline is handled by installing pyreadline3.)
@@ -218,6 +228,84 @@ BUILTIN_PATCHES = [
      "        self.store._write_back(key)\n"
      "        name = instance['properties']['name']['shortText']['text']\n",
      "self.store._write_back(key)\n        name = instance"),
+]
+
+
+# Patch 20 (see the module docstring). Data, like patches 18/19, so the build and
+# the --patch-websocket test mode apply the exact same text. Applied after the
+# websocket.py patches 7/11/15/16 (the broadcast anchor is unchanged by them).
+WEBSOCKET_PATCHES = [
+    ("websocket.py passthrough opcode 0x10",
+     "            0x0f: self.do_permission_command,\n        }\n",
+     "            0x0f: self.do_permission_command,\n"
+     "            0x10: self.do_studio_passthrough,  # Pebble Studio patch 20\n"
+     "        }\n",
+     "0x10: self.do_studio_passthrough"),
+    ("websocket.py passthrough methods + owner close",
+     "    def on_close(self, ws):\n"
+     "        if ws in self.websockets:\n",
+     "    # Pebble Studio patch 20: a real phone is relayed to the watch through one\n"
+     "    # websocket (0x10 0x01 from it turns this on, 0x10 0x00 off). While it is on,\n"
+     "    # pypkjs stops acting as the phone: watch packets are not delivered to its\n"
+     "    # services and its own sends are dropped. Raw traffic (the 0x00/0x01\n"
+     "    # relays to and from every socket) is untouched. Only the owning socket\n"
+     "    # can turn it off, and it turns off when that socket goes away.\n"
+     "    studio_passthrough_ws = None\n"
+     "    _studio_passthrough_wrapped = False\n"
+     "\n"
+     "    @must_auth\n"
+     "    def do_studio_passthrough(self, ws, message):\n"
+     "        if len(message) > 0 and message[0] == 0x01:\n"
+     "            self._studio_passthrough_wrap()\n"
+     "            self.studio_passthrough_ws = ws\n"
+     "            self.logger.info(\"Pebble Studio patch 20: real phone passthrough on\")\n"
+     "        elif ws is self.studio_passthrough_ws:\n"
+     "            self._studio_passthrough_off()\n"
+     "\n"
+     "    def _studio_passthrough_off(self):\n"
+     "        if self.studio_passthrough_ws is not None:\n"
+     "            self.studio_passthrough_ws = None\n"
+     "            self.logger.info(\"Pebble Studio patch 20: real phone passthrough off\")\n"
+     "\n"
+     "    def _studio_passthrough_wrap(self):\n"
+     "        # Installed once; each call checks the flag.\n"
+     "        if self._studio_passthrough_wrapped:\n"
+     "            return\n"
+     "        self._studio_passthrough_wrapped = True\n"
+     "        from libpebble2.communication import _EventType\n"
+     "        conn = self.pebble.pebble\n"
+     "        handler = conn.event_handler\n"
+     "        broadcast_event = handler.broadcast_event\n"
+     "        send_packet = conn.send_packet\n"
+     "        runner = self\n"
+     "\n"
+     "        def studio_broadcast_event(event, *args):\n"
+     "            if (runner.studio_passthrough_ws is not None and isinstance(event, tuple)\n"
+     "                    and len(event) > 0 and event[0] is _EventType.Watch):\n"
+     "                return None\n"
+     "            return broadcast_event(event, *args)\n"
+     "\n"
+     "        def studio_send_packet(packet):\n"
+     "            if runner.studio_passthrough_ws is not None:\n"
+     "                return None\n"
+     "            return send_packet(packet)\n"
+     "\n"
+     "        handler.broadcast_event = studio_broadcast_event\n"
+     "        conn.send_packet = studio_send_packet\n"
+     "\n"
+     "    def on_close(self, ws):\n"
+     "        if ws is self.studio_passthrough_ws:  # Pebble Studio patch 20 (close)\n"
+     "            self._studio_passthrough_off()\n"
+     "        if ws in self.websockets:\n",
+     "def do_studio_passthrough("),
+    ("websocket.py passthrough owner dropped by broadcast",
+     "        for i in reversed(to_remove):\n"
+     "            del self.websockets[i]\n",
+     "        for i in reversed(to_remove):\n"
+     "            if self.websockets[i] is self.studio_passthrough_ws:  # Pebble Studio patch 20 (drop)\n"
+     "                self._studio_passthrough_off()\n"
+     "            del self.websockets[i]\n",
+     "# Pebble Studio patch 20 (drop)"),
 ]
 
 
@@ -691,6 +779,8 @@ def main(sp):
          "                    to_remove.append(i)\n",
          "with gevent.Timeout(1.5)"),
     ])
+    # Patch 20 — per-socket real-phone passthrough (WEBSOCKET_PATCHES).
+    patch_file(wsock, WEBSOCKET_PATCHES)
 
     print(f"pypkjs/javascript/runtime.py:")
     # Patch 14 (JS event-loop resilience) is DROPPED: pypkjs 3 (quickjs-ng)
@@ -843,6 +933,9 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--patch-builtin":
         patch_file(sys.argv[2], BUILTIN_PATCHES)
+        raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--patch-websocket":
+        patch_file(sys.argv[2], WEBSOCKET_PATCHES)
         raise SystemExit(0)
     if len(sys.argv) != 2:
         raise SystemExit("usage: apply-pebble-tool-patches.py <site-packages-dir>")
