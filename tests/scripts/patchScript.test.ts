@@ -678,8 +678,8 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
         writeFileSync(file, readFileSync(fixture));
         const first = spawnSync(python, ["-I", script, "--patch-emulator", file], { encoding: "utf-8" });
         expect(first.status, first.stderr).toBe(0);
-        // The earlier patches are already in the fixture; only patch 21 applies.
-        expect(first.stdout.split("\n").filter((l) => l.includes("[apply]"))).toHaveLength(6);
+        // The earlier patches are already in the fixture; patch 21 (6) and patch 22 (websockify origin) apply.
+        expect(first.stdout.split("\n").filter((l) => l.includes("[apply]"))).toHaveLength(7);
         const once = readFileSync(file);
         const second = spawnSync(python, ["-I", script, "--patch-emulator", file], { encoding: "utf-8" });
         expect(second.status, second.stderr).toBe(0);
@@ -835,6 +835,119 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
       expect(r.out).toContain("_spawn_pypkjs connect raised \"Couldn't launch pypkjs:\\nboom: pypkjs\" after 0 tries");
       expect(r.out).toContain("_spawn_websockify connect raised \"Couldn't launch websockify:\\nboom: websockify\" after 0 tries");
       expect(r.out).toContain("ok");
+    });
+  });
+  // Security round B2/B3/C5: the pypkjs phone websocket and websockify (the watch screen,
+  // fixed :6080) took any Origin, so any web page could drive the emulator.
+  describe("patch 22: local websockets refuse other web pages' origins", () => {
+    const wsFixture = join(repo, "tests", "scripts", "fixtures", "pypkjs-3.1.0-websocket.py");
+    const emuFixture = join(repo, "tests", "scripts", "fixtures", "pebble-tool-5.5.1-emulator.py");
+    const vendorPkg = join(repo, "vendor", "pebble-py", "Lib", "site-packages", "pypkjs");
+    const noPkg = noVendor || skipNote(!existsSync(vendorPkg), `${vendorPkg} is missing: patch 22 probes skipped`);
+    const ALLOWED = ["None", "'file://'", "'http://localhost:5173'", "'http://127.0.0.1:50123'", "'http://localhost'"];
+    const REFUSED = ["'null'", "'https://evil.example'", "'http://localhost.evil.example'", "'http://127.0.0.1.nip.io:80'", "'file://evil'", "''"];
+
+    it("--patch-websocket adds the origin check once and stays idempotent", () => {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch22-"));
+      try {
+        const file = join(dir, "websocket.py");
+        writeFileSync(file, readFileSync(wsFixture));
+        const first = spawnSync(python, ["-I", script, "--patch-websocket", file], { encoding: "utf-8" });
+        expect(first.status, first.stderr).toBe(0);
+        const once = readFileSync(file, "utf-8");
+        expect(once.split("_studio_re.fullmatch(").length - 1).toBe(1);
+        const second = spawnSync(python, ["-I", script, "--patch-websocket", file], { encoding: "utf-8" });
+        expect(second.stdout).not.toContain("[apply]");
+        expect(readFileSync(file, "utf-8")).toBe(once);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it.skipIf(noPkg)("pypkjs handle_ws closes a foreign-origin socket and serves local ones", () => {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch22s-"));
+      try {
+        cpSync(vendorPkg, join(dir, "pypkjs"), { recursive: true });
+        const target = join(dir, "pypkjs", "runner", "websocket.py");
+        writeFileSync(target, readFileSync(wsFixture));
+        const ap = spawnSync(python, ["-I", script, "--patch-websocket", target], { encoding: "utf-8" });
+        expect(ap.status, ap.stderr).toBe(0);
+        const driver = join(dir, "driver.py");
+        writeFileSync(driver, [
+          "import sys, logging",
+          "sys.path.insert(0, sys.argv[1])",
+          "import pypkjs.runner.websocket as W",
+          "class Raw(object):",
+          "    def __init__(self): self.closed = False",
+          "    def receive(self): raise W.WebSocketError('gone')",
+          "    def send(self, m): pass",
+          "    def close(self): self.closed = True",
+          "r = W.WebsocketRunner.__new__(W.WebsocketRunner)",
+          "r.requires_auth = False; r.websockets = []; r.logger = logging.getLogger('p')",
+          "opened = []",
+          "r.on_open = lambda ws, *a, **k: opened.append(ws)",
+          "r.on_close = lambda ws: None",
+          "def go(origin):",
+          "    raw = Raw(); env = {'PATH_INFO': '/', 'wsgi.websocket': raw}",
+          "    if origin is not None: env['HTTP_ORIGIN'] = origin",
+          "    del opened[:]",
+          "    W.WebsocketRunner.handle_ws(r, env, lambda *a: None)",
+          "    return (len(opened) == 1, raw.closed)",
+          ...ALLOWED.map((o) => `assert go(${o}) == (True, False), ${o}`),
+          ...REFUSED.map((o) => `assert go(${o}) == (False, True), ${o}`),
+          "print('ok')",
+        ].join("\n"));
+        const r = spawnSync(python, ["-I", driver, dir], { encoding: "utf-8" });
+        expect(r.stdout + r.stderr).toContain("ok");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("websockify is spawned with Studio's origin plugin", () => {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch22e-"));
+      try {
+        const file = join(dir, "emulator.py");
+        writeFileSync(file, readFileSync(emuFixture));
+        const r = spawnSync(python, ["-I", script, "--patch-emulator", file], { encoding: "utf-8" });
+        expect(r.status, r.stderr).toBe(0);
+        const text = readFileSync(file, "utf-8");
+        expect(text.split("'--auth-plugin', 'pebble_studio_origin.StudioOrigin',").length - 1).toBe(1);
+        expect(text.indexOf("'--auth-plugin'")).toBeLessThan(text.indexOf("'127.0.0.1:6080'"));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it.skipIf(noVendor)("the websockify origin plugin allows Studio and loopback pages only", () => {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch22p-"));
+      try {
+        const w = spawnSync(python, ["-I", script, "--write-origin-plugin", dir], { encoding: "utf-8" });
+        expect(w.status, w.stderr).toBe(0);
+        const driver = join(dir, "..", `pb-patch22p-${process.pid}-${Date.now()}.py`);
+        writeFileSync(driver, [
+          "import sys",
+          "sys.path.insert(0, sys.argv[1])",
+          "import pebble_studio_origin as P",
+          "from websockify.auth_plugins import AuthenticationError",
+          "plug = P.StudioOrigin(None)",
+          "def ok(origin):",
+          "    h = {} if origin is None else {'Origin': origin}",
+          "    try: plug.authenticate(headers=h, target_host='localhost', target_port=5901); return True",
+          "    except AuthenticationError: return False",
+          ...ALLOWED.map((o) => `assert ok(${o}), ${o}`),
+          ...REFUSED.map((o) => `assert not ok(${o}), ${o}`),
+          "print('ok')",
+        ].join("\n"));
+        try {
+          const r = spawnSync(python, ["-I", driver, dir], { encoding: "utf-8" });
+          expect(r.stdout + r.stderr).toContain("ok");
+        } finally {
+          rmSync(driver, { force: true });
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 });

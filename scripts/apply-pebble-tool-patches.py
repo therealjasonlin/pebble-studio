@@ -78,6 +78,15 @@ Covers (validated Phase 1b, 2026-06-13/14):
                      asks kernel32 OpenProcess/GetExitCodeProcess instead of spawning
                      tasklist per call. Applied after patches 1+2/9/10, whose text it
                      anchors on. ExternalQemuTransport's own sleeps are unchanged.
+  22   websocket.py + emulator.py + pebble_studio_origin.py - local websockets
+                     refuse other web pages. Browsers let any page open a websocket
+                     to 127.0.0.1, so the pypkjs phone socket (handle_ws) and
+                     websockify (the watch screen on :6080, via the written
+                     pebble_studio_origin.StudioOrigin --auth-plugin) accept only
+                     Origin file:// (Studio's window), http(s)://localhost or
+                     127.0.0.1 on any port, or no Origin (non-browser clients;
+                     websocket-client sends http://localhost:<port>). "null" and
+                     every internet origin are refused.
 (Patches 9-11 remove the Windows Defender firewall prompts for qemu-pebble.exe and
  python.exe, and the trio of console windows, by keeping every emulator listener on
  loopback and every child windowless. readline is handled by installing pyreadline3.)
@@ -345,7 +354,68 @@ WEBSOCKET_PATCHES = [
      "                self._studio_passthrough_off()\n"
      "            del self.websockets[i]\n",
      "# Pebble Studio patch 20 (drop)"),
+    ("websocket.py phone socket refuses foreign origins",
+     "        if environ['PATH_INFO'] == '/':\n"
+     "            ws = Websocket(environ['wsgi.websocket'])\n",
+     "        if environ['PATH_INFO'] == '/':\n"
+     "            # Pebble Studio patch 22: browsers let ANY web page open a websocket to\n"
+     "            # 127.0.0.1, and this socket can install apps and drive the watch. Only\n"
+     "            # Studio's window (file://), loopback pages and non-browser clients (no\n"
+     "            # Origin; websocket-client sends http://localhost:<port>) get in.\n"
+     "            # gevent-websocket has already upgraded, so a refusal closes the socket.\n"
+     "            import re as _studio_re\n"
+     "            _studio_origin = environ.get('HTTP_ORIGIN')\n"
+     "            if _studio_origin is not None and not _studio_re.fullmatch(\n"
+     "                    r'file://|https?://(?:localhost|127\\.0\\.0\\.1)(?::[0-9]{1,5})?', _studio_origin):\n"
+     "                self.logger.warning(\"Pebble Studio patch 22: refused websocket from origin %r\", _studio_origin)\n"
+     "                try:\n"
+     "                    environ['wsgi.websocket'].close()\n"
+     "                except Exception:\n"
+     "                    pass\n"
+     "                return []\n"
+     "            ws = Websocket(environ['wsgi.websocket'])\n",
+     "Pebble Studio patch 22"),
 ]
+
+# Patch 22 (websockify half). websockify --auth-plugin class, written into
+# site-packages by write_origin_plugin(). Same rule as the pypkjs half above.
+_ORIGIN_PLUGIN = '''\
+# pebble_studio_origin.py - Pebble Studio patch 22 (websockify --auth-plugin).
+# websockify serves the watch screen (RFB over ws://127.0.0.1:6080, no password).
+# Browsers let any web page open a websocket to loopback, so refuse every page
+# that is not Studio's own window (file://) or a loopback page. A client that sends
+# no Origin is not a browser page and is allowed.
+import re
+
+_ALLOWED = re.compile(r"file://|https?://(?:localhost|127\\.0\\.0\\.1)(?::[0-9]{1,5})?")
+
+
+def origin_ok(origin):
+    return origin is None or _ALLOWED.fullmatch(origin) is not None
+
+
+class StudioOrigin(object):
+    def __init__(self, src=None):
+        self.source = src
+
+    def authenticate(self, headers, target_host, target_port):
+        origin = headers.get("Origin", None)
+        if not origin_ok(origin):
+            from websockify.auth_plugins import InvalidOriginError
+            raise InvalidOriginError(expected=["file://", "http://localhost"], actual=origin)
+'''
+
+
+def write_origin_plugin(sp):
+    path = os.path.join(sp, "pebble_studio_origin.py")
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            if f.read() == _ORIGIN_PLUGIN:
+                print("  [skip] pebble_studio_origin.py (already present)")
+                return
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(_ORIGIN_PLUGIN)
+    print("  [apply] pebble_studio_origin.py")
 
 
 # Patches 1+2, 9, 10 and 17b on sdk/emulator.py (see the module docstring). Data,
@@ -444,6 +514,13 @@ EMULATOR_PATCHES = [
          "'6080',",
          "'127.0.0.1:6080',",
          "'127.0.0.1:6080'"),
+        # Patch 22 — websockify checks the Origin with Studio's plugin
+        # (pebble_studio_origin.py, written by write_origin_plugin).
+        ("emulator.py websockify origin plugin",
+         "'127.0.0.1:6080',",
+         "'--auth-plugin', 'pebble_studio_origin.StudioOrigin',\n"
+         "            '127.0.0.1:6080',",
+         "'pebble_studio_origin.StudioOrigin'"),
         # Patch 17 — QEMU snapshot restore. When PEBBLE_QEMU_INCOMING is set (the
         # full "file:C:/..." migration URI), append `-incoming <uri>` to the qemu
         # argv so the guest boots by loading a saved VM migration stream instead of
@@ -1022,6 +1099,8 @@ def main(sp):
     ])
     print("sitecustomize.py (fake-time shim):")
     write_sitecustomize(sp)
+    print("pebble_studio_origin.py (websockify origin check, patch 22):")
+    write_origin_plugin(sp)
 
     print("All patches applied/verified.")
 
@@ -1133,6 +1212,9 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--patch-builtin":
         patch_file(sys.argv[2], BUILTIN_PATCHES)
+        raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--write-origin-plugin":
+        write_origin_plugin(sys.argv[2])
         raise SystemExit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--patch-websocket":
         patch_file(sys.argv[2], WEBSOCKET_PATCHES)
