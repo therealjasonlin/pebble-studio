@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -153,6 +153,97 @@ describe("apply-pebble-tool-patches.py", () => {
         expect(readFileSync(file, "utf-8")).toBe(once);
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    // Drives the patched FixtureStore against stub imports (the real pypkjs plugin
+    // package isn't needed: builtin.py only pulls names from it at import time).
+    function runStore(scenario: string): { out: string; status: number | null; dir: string; file: string } {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch19s-"));
+      const pkg = join(dir, "pk", "plugins");
+      mkdirSync(pkg, { recursive: true });
+      writeFileSync(join(dir, "pk", "__init__.py"), "");
+      writeFileSync(join(pkg, "__init__.py"), "INVALID_ARGS=INVALID_REQUEST=PLUGIN_UNAVAILABLE=1\ndef action_error(*a, **k): return None\n");
+      writeFileSync(join(pkg, "images.py"), "");
+      writeFileSync(join(pkg, "manifest.py"), "");
+      writeFileSync(join(pkg, "base.py"), "class Plugin(object):\n    pass\n");
+      writeFileSync(join(dir, "gevent.py"), "def sleep(*a, **k): pass\n");
+      const target = join(pkg, "builtin.py");
+      writeFileSync(target, readFileSync(fixture));
+      const ap = spawnSync(python, ["-I", script, "--patch-builtin", target], { encoding: "utf-8" });
+      expect(ap.status, ap.stderr).toBe(0);
+      const file = join(dir, "fixtures.json");
+      const driver = join(dir, "driver.py");
+      writeFileSync(driver, [
+        "import sys, os, json, glob",
+        "sys.path.insert(0, sys.argv[1])",
+        "from pk.plugins import builtin",
+        "path = sys.argv[2]",
+        "logs = []",
+        scenario,
+      ].join("\n"));
+      const r = spawnSync(python, ["-I", driver, dir, file], { encoding: "utf-8" });
+      return { out: r.stdout + r.stderr, status: r.status, dir, file };
+    }
+    it("patch19: write-back after host edit reloads host keys", () => {
+      const r = runStore([
+        "json.dump({'watch/x': [{'v': 1}]}, open(path, 'w'))",
+        "s = builtin.FixtureStore(path, logs.append)",
+        "s.load_file()",
+        "json.dump({'watch/x': [{'v': 1}], 'host/new': [{'h': 2}]}, open(path, 'w'))",
+        "os.utime(path, (s._mtime + 10, s._mtime + 10))",
+        "s._current['watch/x'] = [{'v': 99}]",
+        "s._write_back('watch/x')",
+        "data = json.load(open(path))",
+        "assert data['host/new'] == [{'h': 2}], data",
+        "assert data['watch/x'] == [{'v': 99}], data",
+        "assert s.instances('host/new') == [{'h': 2}], s._current",
+        "assert s.instances('watch/x') == [{'v': 99}]",
+        "print('ok')",
+      ].join("\n"));
+      try {
+        expect(r.out).toContain("ok");
+        expect(r.status).toBe(0);
+      } finally {
+        rmSync(r.dir, { recursive: true, force: true });
+      }
+    });
+    it("patch19: os.replace failure removes tmp", () => {
+      const r = runStore([
+        "json.dump({'watch/x': [{'v': 1}]}, open(path, 'w'))",
+        "s = builtin.FixtureStore(path, logs.append)",
+        "s.load_file()",
+        "s._current['watch/x'] = [{'v': 5}]",
+        "def boom(a, b): raise OSError('nope')",
+        "builtin.os.replace = boom",
+        "s._write_back('watch/x')",
+        "left = glob.glob(os.path.dirname(path) + '/*.tmp*')",
+        "assert left == [], left",
+        "print('ok')",
+      ].join("\n"));
+      try {
+        expect(r.out).toContain("ok");
+        expect(r.status).toBe(0);
+      } finally {
+        rmSync(r.dir, { recursive: true, force: true });
+      }
+    });
+    it("patch19: TypeError in write-back does not break the action", () => {
+      const r = runStore([
+        "json.dump({'watch/x': [{'v': 1}]}, open(path, 'w'))",
+        "s = builtin.FixtureStore(path, logs.append)",
+        "s.load_file()",
+        "s._current['watch/x'] = [{'v': object()}]",
+        "s._write_back('watch/x')",
+        "assert any('write-back failed' in m for m in logs), logs",
+        "assert glob.glob(os.path.dirname(path) + '/*.tmp*') == []",
+        "print('ok')",
+      ].join("\n"));
+      try {
+        expect(r.out).toContain("ok");
+        expect(r.status).toBe(0);
+      } finally {
+        rmSync(r.dir, { recursive: true, force: true });
       }
     });
   });
