@@ -1,12 +1,13 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { spawnSync } from "node:child_process";
+import nodeFs from "node:fs";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   PluginFixturesStore, FIXTURES_FILE, STUDIO_LOCATION_ID, WEATHER_BLOCKED,
   shortLong, numeric, musicTrack, calendarEvent, validateFixtures, weatherFromSim,
-  seedFixturesFromSim, type FsLike,
+  seedFixturesFromSim, EVENTS_ROTATE_BYTES, validateDrafts, type FsLike,
 } from "../../src/main/backend/pluginFixtures.js";
 import { readFileSync as rf } from "node:fs";
 import { DEFAULT_SIM_ENV, type SimEnvConfig } from "../../src/shared/simEnv.js";
@@ -336,5 +337,104 @@ describe("seedFixturesFromSim (backend:init)", () => {
     const seed = src.indexOf("seedFixturesFromSim(fixtures", init);
     expect(seed).toBeGreaterThan(init);
     expect(seed).toBeLessThan(src.indexOf("startup reap", init) > 0 ? src.indexOf("STARTUP REAP", init) : Infinity);
+  });
+});
+
+describe("PluginFixturesStore v3.4.1 hardening", () => {
+  const CAL = [{ name: "A", calendar: "Work", allDay: false, startInMin: 60, durationMin: 30, daysAhead: 0 }];
+
+  it("saveAll: render-only calendar change keeps drafts.calendar", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pfx-"));
+    let now = NOW;
+    const store = new PluginFixturesStore({ dir, clock: () => ({ nowUnix: now, tzOffsetMin: 0 }) });
+    store.noteSim(SIM_ON);
+    expect(store.saveForm("calendar", CAL, 0).ok).toBe(true);
+    const baseRev = store.read().rev;
+    const pre = readFileSync(join(dir, FIXTURES_FILE), "utf-8");
+    now += 600;
+    store.renderCalendar(); // clock moved: Studio rewrites calendar/event
+    expect(store.read().rev).toBeGreaterThan(baseRev);
+    const s2 = store;
+    const r = s2.saveAll(pre, baseRev);
+    expect(r.ok).toBe(false);
+    expect(r.conflict).toContain("calendar/event");
+    expect(s2.read().drafts.calendar).toBeDefined();
+  });
+
+  it("writeKeyRaw first write applies the single Studio weather location", () => {
+    const { store, file } = mk();
+    store.noteSim(SIM_OFF);
+    expect(existsSync(file)).toBe(false);
+    store.writeKeyRaw("music/track", [{ instanceId: "track", properties: {} }]);
+    const fx = JSON.parse(readFileSync(file, "utf-8"));
+    expect(fx["weather/location"]).toHaveLength(1);
+    expect(fx["weather/location"][0].instanceId).toBe(STUDIO_LOCATION_ID);
+    expect(fx["music/track"]).toHaveLength(1);
+  });
+
+  it("invalid file sets state.error without the app-log", () => {
+    const { store, file } = mk();
+    writeFileSync(file, "{not json");
+    expect(store.read().error).toMatch(/Phone data file/);
+    expect(readFileSync(file, "utf-8")).toBe("{not json");
+    writeFileSync(file, "{}");
+    expect(store.read().error).toBeUndefined();
+  });
+
+  function spyFs() {
+    const calls = { readFileEvents: 0, ranges: [] as number[] };
+    const fs: FsLike = {
+      readFileSync: (p) => { if (p.endsWith(".events")) calls.readFileEvents++; return nodeFs.readFileSync(p); },
+      writeFileSync: (p, d) => nodeFs.writeFileSync(p, d, "utf-8"),
+      renameSync: (a, b) => nodeFs.renameSync(a, b),
+      existsSync: (p) => nodeFs.existsSync(p),
+      mkdirSync: (p, o) => nodeFs.mkdirSync(p, o),
+      unlinkSync: (p) => nodeFs.unlinkSync(p),
+      readRange: (p, start) => {
+        calls.ranges.push(start);
+        const size = nodeFs.statSync(p).size;
+        if (start >= size) return { size, data: Buffer.alloc(0) };
+        const fd = nodeFs.openSync(p, "r");
+        try { const b = Buffer.alloc(size - start); nodeFs.readSync(fd, b, 0, b.length, start); return { size, data: b }; } finally { nodeFs.closeSync(fd); }
+      },
+      truncateSync: (p) => nodeFs.truncateSync(p, 0),
+    };
+    return { fs, calls };
+  }
+  const ev = (k: string) => JSON.stringify({ t: 1, by: "watch", keys: [k] }) + "\n";
+
+  it("pollWatchEvents: reads incrementally from the offset", () => {
+    const { fs, calls } = spyFs();
+    const { store, file } = mk({ fs });
+    appendFileSync(file + ".events", ev("music/track"));
+    expect(store.pollWatchEvents()).toEqual(["music/track"]);
+    const first = ev("music/track").length;
+    appendFileSync(file + ".events", ev("phone/phone_state"));
+    expect(store.pollWatchEvents()).toEqual(["phone/phone_state"]);
+    expect(calls.ranges.at(-1)).toBe(first);
+    expect(calls.readFileEvents).toBe(0);
+  });
+
+  it("pollWatchEvents: rotates after consuming, no lost lines", () => {
+    const { fs } = spyFs();
+    const { store, file } = mk({ fs });
+    const line = ev("music/track");
+    appendFileSync(file + ".events", line.repeat(Math.ceil(EVENTS_ROTATE_BYTES / line.length) + 1));
+    expect(store.pollWatchEvents()).toEqual(["music/track"]);
+    expect(nodeFs.statSync(file + ".events").size).toBe(0);
+    appendFileSync(file + ".events", ev("phone/phone_state"));
+    expect(store.pollWatchEvents()).toEqual(["phone/phone_state"]);
+  });
+
+  it("validateDrafts rejects wrong shapes", () => {
+    expect(typeof validateDrafts("phone", { battery: "x" })).toBe("string");
+    expect(validateDrafts("music", { title: "a", artist: "b", album: "c", playing: true })).toBeNull();
+    expect(validateDrafts("calendar", [{ name: 1 }])).toEqual(expect.any(String));
+    expect(validateDrafts("phone", null)).toBeNull();
+    const { store, file } = mk();
+    const r = store.saveForm("phone", { battery: "x" } as never, 0);
+    expect(r.ok).toBe(false);
+    expect(r.error).toEqual(expect.any(String));
+    expect(existsSync(file)).toBe(false);
   });
 });

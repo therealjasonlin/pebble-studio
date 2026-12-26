@@ -21,6 +21,8 @@ export function pluginFixturesPath(userDataDir: string): string {
   return path.join(userDataDir, FIXTURES_FILE);
 }
 
+/** Truncate the watch-events file once it has been fully consumed and is at least this big. */
+export const EVENTS_ROTATE_BYTES = 256 * 1024;
 export const WEATHER_BLOCKED = "Weather follows Simulated location and weather. Turn that off to edit it here.";
 
 type Obj = Record<string, unknown>;
@@ -213,6 +215,46 @@ export function validateFixtures(v: unknown): { ok: true; value: Fixtures } | { 
   return { ok: true, value: v as Fixtures };
 }
 
+// ------------------------------------------------------------------ draft shapes
+const isStr = (v: unknown): v is string => typeof v === "string";
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isBool = (v: unknown): v is boolean => typeof v === "boolean";
+const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
+
+function draftShapeError(form: FormId, d: unknown): string | null {
+  const bad = (what: string): string => `The ${form} form has ${what}. Check the values and try again.`;
+  switch (form) {
+    case "phone":
+      if (!isObj(d) || !isNum(d.battery) || !isBool(d.wifi) || !isStr(d.cell) || !isBool(d.mobileData)) return bad("a value of the wrong type");
+      return null;
+    case "music":
+      if (!isObj(d) || !isStr(d.title) || !isStr(d.artist) || !isStr(d.album) || !isBool(d.playing)) return bad("a value of the wrong type");
+      return null;
+    case "weather":
+      if (!isObj(d) || !isStr(d.name) || !isNum(d.tempC) || !isStr(d.condition)) return bad("a value of the wrong type");
+      return null;
+    case "calendar": {
+      if (!Array.isArray(d)) return bad("a value that isn't a list");
+      const ok = d.every((e) => isObj(e) && isStr(e.name) && isStr(e.calendar) && (e.location === undefined || isStr(e.location))
+        && isBool(e.allDay) && isNum(e.startInMin) && isNum(e.durationMin) && isNum(e.daysAhead));
+      return ok ? null : bad("an event with a value of the wrong type");
+    }
+    case "notifications": {
+      if (!Array.isArray(d)) return bad("a value that isn't a list");
+      return d.every((n) => isObj(n) && isStr(n.app) && isStr(n.title) && isStr(n.body) && isStr(n.color)) ? null : bad("a notification with a value of the wrong type");
+    }
+    case "slots": {
+      if (!Array.isArray(d)) return bad("a value that isn't a list");
+      return d.every((x) => isObj(x) && isStr(x.category) && isStr(x.item) && isNum(x.index) && isStr(x.prop)) ? null : bad("a slot with a value of the wrong type");
+    }
+  }
+}
+/** Check a form draft's shape before Studio builds fixtures from it. null draft = reset to defaults (valid). */
+export function validateDrafts(form: FormId, draft: unknown): string | null {
+  if (draft === null) return null;
+  return draftShapeError(form, draft);
+}
+
 // ------------------------------------------------------------------ store
 export interface FsLike {
   readFileSync(p: string): Buffer;
@@ -221,6 +263,9 @@ export interface FsLike {
   existsSync(p: string): boolean;
   mkdirSync(p: string, o: { recursive: boolean }): unknown;
   unlinkSync(p: string): void;
+  /** Bytes of `p` from `start` to the end, plus the file's current size. Empty data when start >= size. */
+  readRange(p: string, start: number): { size: number; data: Buffer };
+  truncateSync(p: string): void;
 }
 const realFs: FsLike = {
   readFileSync: (p) => nodeFs.readFileSync(p),
@@ -229,6 +274,22 @@ const realFs: FsLike = {
   existsSync: (p) => nodeFs.existsSync(p),
   mkdirSync: (p, o) => nodeFs.mkdirSync(p, o),
   unlinkSync: (p) => nodeFs.unlinkSync(p),
+  readRange: (p, start) => {
+    const fd = nodeFs.openSync(p, "r");
+    try {
+      const size = nodeFs.fstatSync(fd).size;
+      if (start >= size) return { size, data: Buffer.alloc(0) };
+      const data = Buffer.alloc(size - start);
+      let got = 0;
+      while (got < data.length) {
+        const n = nodeFs.readSync(fd, data, got, data.length - got, start + got);
+        if (n <= 0) break;
+        got += n;
+      }
+      return { size, data: got === data.length ? data : data.subarray(0, got) };
+    } finally { nodeFs.closeSync(fd); }
+  },
+  truncateSync: (p) => nodeFs.truncateSync(p, 0),
 };
 
 const ERROR_PREFIXES = ["Couldn't load plugin fixtures from", "Plugin fixtures:"];
@@ -253,6 +314,8 @@ export class PluginFixturesStore {
   private drafts: FormDrafts = {};
   private revN = 0;
   private watchRev = new Map<string, number>();
+  private studioRev = new Map<string, number>(); // keys last rewritten by a Studio render/restore, not by the user's save
+  private fileError: string | undefined; // the fixtures file itself is unreadable (set by state())
   private watchChanged: string[] = [];
   private loadError: string | undefined;
   private keyErrorInLoad = false; // a per-key "Plugin fixtures:" error was logged in the current load
@@ -269,7 +332,7 @@ export class PluginFixturesStore {
     this.file = pluginFixturesPath(deps.dir);
     this.draftsFile = path.join(deps.dir, DRAFTS_FILE);
     try { this.drafts = JSON.parse(this.fs.readFileSync(this.draftsFile).toString("utf-8"))?.drafts ?? {}; } catch { this.drafts = {}; }
-    try { this.eventsOffset = this.fs.readFileSync(this.file + ".events").length; } catch { this.eventsOffset = 0; }
+    try { this.eventsOffset = this.fs.readRange(this.file + ".events", Number.MAX_SAFE_INTEGER).size; } catch { this.eventsOffset = 0; }
   }
 
   get path(): string { return this.file; }
@@ -293,12 +356,19 @@ export class PluginFixturesStore {
   }
   private saveFile(fx: Fixtures): void { this.atomicWrite(this.file, JSON.stringify(fx, null, 2)); }
   private saveDrafts(): void { this.atomicWrite(this.draftsFile, JSON.stringify({ drafts: this.drafts }, null, 2)); }
-  private cur(): Fixtures { try { return this.loadFile() ?? {}; } catch { return {}; } }
+  private cur(): Fixtures {
+    try { const fx = this.loadFile() ?? {}; this.fileError = undefined; return fx; } catch (e) {
+      this.fileError = `Phone data file isn't valid JSON (${(e as Error).message}). Fix it in Edit raw, or reset it.`;
+      return {};
+    }
+  }
 
   private state(): FixturesState {
+    const fixtures = this.cur(); // also refreshes fileError
+    const error = this.fileError ?? this.loadError;
     return {
-      fixtures: this.cur(), drafts: this.drafts, rev: this.revN,
-      watchChanged: [...this.watchChanged], ...(this.loadError ? { error: this.loadError } : {}),
+      fixtures, drafts: this.drafts, rev: this.revN,
+      watchChanged: [...this.watchChanged], ...(error ? { error } : {}),
     };
   }
 
@@ -308,10 +378,13 @@ export class PluginFixturesStore {
 
   // ---- watch events
   pollWatchEvents(): string[] {
-    let buf: Buffer;
-    try { buf = this.fs.readFileSync(this.file + ".events"); } catch { this.eventsOffset = 0; return []; }
-    if (buf.length < this.eventsOffset) this.eventsOffset = 0; // truncated/rotated
-    const chunk = buf.subarray(this.eventsOffset);
+    const events = this.file + ".events";
+    let r: { size: number; data: Buffer };
+    try {
+      r = this.fs.readRange(events, this.eventsOffset);
+      if (r.size < this.eventsOffset) { this.eventsOffset = 0; r = this.fs.readRange(events, 0); } // truncated/rotated
+    } catch { this.eventsOffset = 0; return []; }
+    const chunk = r.data;
     const lastNl = chunk.lastIndexOf(0x0a);
     if (lastNl < 0) return [];
     this.eventsOffset += lastNl + 1;
@@ -331,6 +404,10 @@ export class PluginFixturesStore {
     }
     // While PC music is on, music/track holds the PC's track, never the user's form value: don't adopt it as the draft.
     if (seen.some((k) => k === "music/track" || k.startsWith("watch/")) && !this.fs.existsSync(this.file + ".pcmusic")) this.musicDraftFromFile();
+    // Everything up to the end of the file is consumed: truncate so it can't grow forever. A reader sees the size shrink.
+    if (r.size >= EVENTS_ROTATE_BYTES && this.eventsOffset >= r.size) {
+      try { this.fs.truncateSync(events); this.eventsOffset = 0; } catch { /* best-effort: try again next poll */ }
+    }
     return seen;
   }
   private musicDraftFromFile(): void {
@@ -364,7 +441,17 @@ export class PluginFixturesStore {
 
   // ---- writes
   private conflicts(keys: string[], baseRev: number): string[] {
-    return keys.filter((k) => (this.watchRev.get(k) ?? 0) > baseRev);
+    return keys.filter((k) => Math.max(this.watchRev.get(k) ?? 0, this.studioRev.get(k) ?? 0) > baseRev);
+  }
+  /** Studio changed these keys itself (calendar render, music restore): an editor loaded earlier is now stale for them. */
+  private bumpStudio(keys: string[]): void {
+    this.revN++;
+    for (const k of keys) this.studioRev.set(k, this.revN);
+  }
+  /** The first write of the file always drops London: sim weather when the sim is on, else the weather draft, else one Studio location. */
+  private applyFirstWrite(fx: Fixtures): void {
+    if (this.sim?.enabled === false && this.drafts.weather) this.applyWeatherDraft(fx, this.drafts.weather);
+    else this.simWeather(fx);
   }
   private simWeather(fx: Fixtures): void {
     const b = weatherFromSim(this.sim ?? { enabled: true, location: { lat: 0, lon: 0, name: "Studio" }, weather: { condition: "clear", tempC: 20, isDay: true }, units: "C" });
@@ -390,6 +477,8 @@ export class PluginFixturesStore {
 
   saveForm<F extends FormId>(form: F, draft: FormDrafts[F] | null, baseRev: number, force?: boolean): FixturesSaveResult {
     this.pollWatchEvents();
+    const shapeError = validateDrafts(form, draft);
+    if (shapeError) return { ok: false, error: shapeError };
     if (form === "weather" && this.sim?.enabled) return { ok: false, error: WEATHER_BLOCKED };
     const keys = FORM_KEYS[form];
     if (!force) {
@@ -402,12 +491,7 @@ export class PluginFixturesStore {
     }
     const first = fx === null;
     fx = fx ?? {};
-    if (first && form !== "weather") {
-      // London is always dropped once Studio first writes: sim weather when the sim is on, else the
-      // weather draft, else one Studio location built from the stored sim config.
-      if (this.sim?.enabled === false && this.drafts.weather) this.applyWeatherDraft(fx, this.drafts.weather);
-      else this.simWeather(fx);
-    }
+    if (first && form !== "weather") this.applyFirstWrite(fx);
     const prevDrafts = this.drafts;
     const nextDrafts: FormDrafts = { ...this.drafts };
     if (draft === null) {
@@ -499,15 +583,18 @@ export class PluginFixturesStore {
     const next = this.calendarInstances();
     if (JSON.stringify(fx["calendar/event"]) === JSON.stringify(next)) return;
     fx["calendar/event"] = next;
-    try { this.saveFile(fx); this.revN++; this.onChanged(); } catch { /* best-effort */ }
+    try { this.saveFile(fx); this.bumpStudio(["calendar/event"]); this.onChanged(); } catch { /* best-effort */ }
   }
 
   /** The music bridge's restore only: put a key's instances back (null removes the key). */
   writeKeyRaw(key: string, instances: unknown[] | null): void {
-    let fx: Fixtures;
-    try { fx = this.loadFile() ?? {}; } catch { return; }
+    let fx: Fixtures | null;
+    try { fx = this.loadFile(); } catch { return; }
+    const first = fx === null;
+    fx = fx ?? {};
+    if (first) this.applyFirstWrite(fx);
     if (instances === null) delete fx[key]; else fx[key] = instances;
-    try { this.saveFile(fx); this.revN++; this.onChanged(); } catch { /* best-effort */ }
+    try { this.saveFile(fx); this.bumpStudio([key]); this.onChanged(); } catch { /* best-effort */ }
   }
 
   setPcMusicMarker(on: boolean): void {
