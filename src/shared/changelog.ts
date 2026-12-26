@@ -15,8 +15,8 @@ export const CHANGELOG: ChangelogEntry[] = [
   // WSL-connected track. 2.0.1 is the first native release. 3.0.0 is the first
   // public open-source release. (3.0.6 was never released.)
   { version: "3.6.0", date: "2026-12-26", changes: [
-    "Watches boot about three times as fast: a launch from a saved snapshot now takes about 1.3 seconds instead of 3.7.",
-    "Switching watches takes about 3 to 4 seconds instead of 7, and clicking Launch while the old watch is still shutting down now just works instead of being ignored.",
+    "Watches boot about three times as fast: a launch from a saved snapshot takes about 1 second instead of 3.7, and the watch screen shows up in about 1.7 seconds instead of 4.2.",
+    "Switching watches takes about 1.3 seconds instead of 5.5, and clicking Launch while the old watch is still shutting down now just works instead of being ignored.",
     "A new animation when you switch watches: the old one slides away, the new one slides in, and its screen wakes up while it boots.",
     "Pebble apps install a little faster after the emulator starts.",
   ] },

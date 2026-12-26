@@ -255,6 +255,8 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
   // teardown (emu:stop's killAll, then bootEmulator's) costs two port connects
   // instead of four tasklists + the settle loop. A busy port always forces the
   // full teardown, so a foreign/leftover listener still reaches preflight.
+  // The ports are only a proxy: a leftover holding neither port is skipped once
+  // by this short-circuit (the next full teardown still reaps it).
   let verifiedClean = false;
   // Bumped by every bootControl. A reap whose tasklist snapshot was taken before a
   // spawn (the startup reap outliving its cap, or a stop's reap still settling
