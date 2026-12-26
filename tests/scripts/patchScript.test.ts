@@ -844,8 +844,15 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
     const emuFixture = join(repo, "tests", "scripts", "fixtures", "pebble-tool-5.5.1-emulator.py");
     const vendorPkg = join(repo, "vendor", "pebble-py", "Lib", "site-packages", "pypkjs");
     const noPkg = noVendor || skipNote(!existsSync(vendorPkg), `${vendorPkg} is missing: patch 22 probes skipped`);
-    const ALLOWED = ["None", "'file://'", "'http://localhost:5173'", "'http://127.0.0.1:50123'", "'http://localhost'"];
-    const REFUSED = ["'null'", "'https://evil.example'", "'http://localhost.evil.example'", "'http://127.0.0.1.nip.io:80'", "'file://evil'", "''"];
+    // The phone socket (/) and the watch screen: Studio's window and non-browser clients only.
+    // Loopback pages are refused: pypkjs serves (and re-serves remote) config pages from loopback.
+    const LOOPBACK = ["'http://localhost:5173'", "'http://127.0.0.1:50123'", "'http://localhost'"];
+    const ALLOWED = ["None", "'file://'"];
+    const FOREIGN = ["'null'", "'https://evil.example'", "'http://localhost.evil.example'", "'http://127.0.0.1.nip.io:80'", "'file://evil'", "''"];
+    const REFUSED = [...FOREIGN, ...LOOPBACK];
+    // A config page's own bridge also takes the loopback origin it is served from.
+    const BRIDGE_ALLOWED = [...ALLOWED, ...LOOPBACK];
+    const DEV = "http://localhost:5173/";
 
     it("--patch-websocket adds the origin check once and stays idempotent", () => {
       const dir = mkdtempSync(join(tmpdir(), "pb-patch22-"));
@@ -897,19 +904,27 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
           "    W.WebsocketRunner.handle_ws(r, env, lambda *a: None)",
           "    return (len(opened) == 1, raw.closed)",
           "BRIDGE = '/config/0123abcd-0123-4abc-8def-0123456789ab/bridge'",
+          "import os",
+          "os.environ.pop('VITE_DEV_SERVER_URL', None)",
           ...ALLOWED.map((o) => `assert go(${o}) == (True, False), ${o}`),
           ...REFUSED.map((o) => `assert go(${o}) == (False, True), ${o}`),
           // The config-page bridge is a websocket too (Pebble.sendMessage into the app's PKJS).
-          ...ALLOWED.map((o) => `assert go(${o}, BRIDGE) == (True, False), ('bridge', ${o})`),
-          ...REFUSED.map((o) => `assert go(${o}, BRIDGE) == (False, True), ('bridge', ${o})`),
+          ...BRIDGE_ALLOWED.map((o) => `assert go(${o}, BRIDGE) == (True, False), ('bridge', ${o})`),
+          ...FOREIGN.map((o) => `assert go(${o}, BRIDGE) == (False, True), ('bridge', ${o})`),
+          // Under the dev server, its own origin reaches the phone socket; a neighbour's does not.
+          `os.environ['VITE_DEV_SERVER_URL'] = '${DEV}'`,
+          "assert go('http://localhost:5173') == (True, False)",
+          "assert go('http://localhost:5174') == (False, True)",
+          "os.environ.pop('VITE_DEV_SERVER_URL')",
           // A plain (non-websocket) config page GET is unaffected by any Origin.
           "opened[:] = []",
           "W.WebsocketRunner.handle_ws(r, {'PATH_INFO': BRIDGE[:-6], 'HTTP_ORIGIN': 'https://evil.example'}, lambda *a: None)",
           "assert opened == ['page'], opened",
-          "print('ok')",
+          "print('PROBE-OK')",
         ].join("\n"));
         const r = spawnSync(python, ["-I", driver, dir], { encoding: "utf-8" });
-        expect(r.stdout + r.stderr).toContain("ok");
+        expect(r.status, r.stdout + r.stderr).toBe(0);
+        expect(r.stdout).toContain("PROBE-OK");
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -930,7 +945,7 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
       }
     });
 
-    it.skipIf(noVendor)("the websockify origin plugin allows Studio and loopback pages only", () => {
+    it.skipIf(noVendor)("the websockify origin plugin allows Studio's window and non-browser clients only", () => {
       const dir = mkdtempSync(join(tmpdir(), "pb-patch22p-"));
       try {
         const w = spawnSync(python, ["-I", script, "--write-origin-plugin", dir], { encoding: "utf-8" });
@@ -942,17 +957,23 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
           "import pebble_studio_origin as P",
           "from websockify.auth_plugins import AuthenticationError",
           "plug = P.StudioOrigin(None)",
-          "def ok(origin):",
+          "import os",
+          "os.environ.pop('VITE_DEV_SERVER_URL', None)",
+          "def admits(origin):",
           "    h = {} if origin is None else {'Origin': origin}",
           "    try: plug.authenticate(headers=h, target_host='localhost', target_port=5901); return True",
           "    except AuthenticationError: return False",
-          ...ALLOWED.map((o) => `assert ok(${o}), ${o}`),
-          ...REFUSED.map((o) => `assert not ok(${o}), ${o}`),
-          "print('ok')",
+          ...ALLOWED.map((o) => `assert admits(${o}), ${o}`),
+          ...REFUSED.map((o) => `assert not admits(${o}), ${o}`),
+          `os.environ['VITE_DEV_SERVER_URL'] = '${DEV}'`,
+          "assert admits('http://localhost:5173')",
+          "assert not admits('http://localhost:5174')",
+          "print('PROBE-OK')",
         ].join("\n"));
         try {
           const r = spawnSync(python, ["-I", driver, dir], { encoding: "utf-8" });
-          expect(r.stdout + r.stderr).toContain("ok");
+          expect(r.status, r.stdout + r.stderr).toBe(0);
+          expect(r.stdout).toContain("PROBE-OK");
         } finally {
           rmSync(driver, { force: true });
         }
@@ -960,5 +981,38 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
         rmSync(dir, { recursive: true, force: true });
       }
     });
+
+    // pebble-tool's own clients connect to the phone socket: they must send no Origin.
+    const CLIENTS: Array<[string, string, string]> = [
+      ["libpebble2", "            self.ws = websocket.create_connection(self.url)\n",
+        "create_connection(self.url, suppress_origin=True)"],
+      ["phonesim", "    ws = websocket.create_connection('ws://localhost:{}/'.format(transport.pypkjs_port), timeout=10)\n",
+        "timeout=10,\n                                     suppress_origin=True)"],
+    ];
+    for (const [key, anchor, expected] of CLIENTS) {
+      it(`--patch-origin-client ${key} suppresses the Origin once, and fails on a moved anchor`, () => {
+        const dir = mkdtempSync(join(tmpdir(), "pb-patch22c-"));
+        try {
+          const file = join(dir, "client.py");
+          writeFileSync(file, `import websocket\n\ndef connect(self, transport):\n${anchor}    return 1\n`);
+          const first = spawnSync(python, ["-I", script, "--patch-origin-client", key, file], { encoding: "utf-8" });
+          expect(first.status, first.stderr).toBe(0);
+          const once = readFileSync(file, "utf-8");
+          const lf = once.replace(/\r\n/g, "\n");
+          expect(lf.split(expected).length - 1).toBe(1);
+          expect(lf).not.toContain(anchor);
+          const second = spawnSync(python, ["-I", script, "--patch-origin-client", key, file], { encoding: "utf-8" });
+          expect(second.status, second.stderr).toBe(0);
+          expect(second.stdout).not.toContain("[apply]");
+          expect(readFileSync(file, "utf-8")).toBe(once);
+          writeFileSync(file, "import websocket\n");
+          const moved = spawnSync(python, ["-I", script, "--patch-origin-client", key, file], { encoding: "utf-8" });
+          expect(moved.status).not.toBe(0);
+          expect(moved.stderr).toContain("anchor not found");
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+    }
   });
 });

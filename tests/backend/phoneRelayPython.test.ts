@@ -120,7 +120,7 @@ describe("PHONE_RELAY_PY source", () => {
     expect(PHONE_RELAY_PY).not.toContain("0.0.0.0");
   });
   it("bounds the pypkjs connect with a timeout", () => {
-    expect(PHONE_RELAY_PY).toContain("create_connection('ws://127.0.0.1:%d/' % args.port, timeout=5)");
+    expect(PHONE_RELAY_PY).toContain("create_connection('ws://127.0.0.1:%d/' % args.port, timeout=5, suppress_origin=True)");
   });
   it("has no test-only hooks", () => {
     expect(PHONE_RELAY_PY).not.toContain("FAKE");

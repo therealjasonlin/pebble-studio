@@ -357,7 +357,8 @@ def main():
 
     def ws_connect():
         import websocket
-        return websocket.create_connection('ws://127.0.0.1:%d/' % args.port, timeout=5)
+        # No Origin: pypkjs refuses browser origins on its phone socket (patch 22).
+        return websocket.create_connection('ws://127.0.0.1:%d/' % args.port, timeout=5, suppress_origin=True)
 
     threading.Thread(target=_watch_stdin, daemon=True).start()
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
