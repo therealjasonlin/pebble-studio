@@ -378,14 +378,13 @@ async function init(): Promise<void> {
   view.setDiagnostics(localStorage.getItem("pebble-studio:diagnostics") === "on");
 
   // Sync the persisted capture directory into main once (CaptureBar then saves
-  // through it). Unset = main keeps its Downloads default.
+  // through it). Unset = main keeps its Downloads default. Not awaited: it runs
+  // alongside initBackend instead of in front of it (nothing at startup captures).
   const storedCaptureDir = localStorage.getItem("pebble-studio:capture-dir");
   if (storedCaptureDir) {
-    try {
-      await window.studio.setCaptureDir(storedCaptureDir);
-    } catch (err) {
+    void window.studio.setCaptureDir(storedCaptureDir).catch((err: unknown) => {
       console.warn("[main] setCaptureDir on startup failed (ignored):", err);
-    }
+    });
   }
 
   try {

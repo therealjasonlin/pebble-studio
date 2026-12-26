@@ -17,6 +17,7 @@ import { PluginFixturesStore, seedFixturesFromSim } from "./backend/pluginFixtur
 import { FORM_KEYS, type FormDrafts, type FormId, type FixturesSaveResult, type FixturesState } from "../shared/phone.js";
 import { installWithBridgeRetry } from "./backend/installRetry.js";
 import { makeBatteryController } from "./backend/batteryController.js";
+import { kickBatteryThenTime } from "./postLive.js";
 import { makeBridgeMonitor } from "./backend/bridgeMonitor.js";
 import { buildHealthCommand, interpretHealth } from "./backend/bridgeHealth.js";
 import { makeNativeHealthCheck } from "./backend/winBridgeHealth.js";
@@ -823,8 +824,9 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     }, SNAPSHOT_CREATE_DELAY_MS);
   };
   const runPostLive = async (id: PlatformId, token: BootToken): Promise<void> => {
-    await battery.reassert(); // re-assert the chosen battery level (before the time push, since emu-battery's connect re-syncs host time)
-    applyTimeAndCalendar(); // re-assert time settings (fire-and-forget)
+    // Re-assert the chosen battery level, then the time settings (battery first, since
+    // emu-battery's connect re-syncs host time). Fire-and-forget: never on the critical path.
+    kickBatteryThenTime(battery, applyTimeAndCalendar, (m) => console.error(m));
     startFixturesPolling();
     // Re-install the per-board language pack (Task 10): packs live in RAM and are
     // wiped on reboot, so re-assert the persisted selection after every boot.

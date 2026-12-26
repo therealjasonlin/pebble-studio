@@ -291,6 +291,17 @@ export class EmulatorView {
    */
   private state: EmuState = "stopped";
   /**
+   * v3.6.0: a Launch clicked while the old watch is still stopping. At most one;
+   * the latest pick wins. Booted when the newest stop finishes, cleared by Stop
+   * (forceClose) and by any boot that starts first.
+   */
+  private pendingLaunch: { platform: PlatformId } | null = null;
+  /** The model switch whose stop is in flight (the newest pick), null otherwise. */
+  private switching: { platform: PlatformId } | null = null;
+  /** stopEmulator() calls still awaiting the backend, and a counter naming the newest. */
+  private stopsInFlight = 0;
+  private stopGen = 0;
+  /**
    * Monotonic boot generation. Each boot captures the current gen; force-close
    * (and each new boot) increments it. A boot's start() goes `live` ONLY if its
    * gen is still current when it resolves — otherwise it bails silently. This is
@@ -1090,14 +1101,17 @@ export class EmulatorView {
    */
   private updateLifecycleButtons(): void {
     const s = this.state;
-    // "Relaunch" label for live or unresponsive; "Launch" otherwise.
-    const label = (s === "live" || s === "unresponsive") ? "Relaunch" : "Launch";
+    const queued = this.pendingLaunch !== null;
+    // "Relaunch" label for live or unresponsive; "Launching…" while a launch waits
+    // for the old watch to stop; "Launch" otherwise.
+    const label = queued ? "Launching…" : (s === "live" || s === "unresponsive") ? "Relaunch" : "Launch";
     if (this.relaunchBtn.textContent !== label) {
       this.relaunchUi.setState("rest", label);
       this.relaunchTipDispose?.();
       this.relaunchTipDispose = attachTooltip(
         this.relaunchBtn,
-        label === "Relaunch" ? "Stop and boot the watch again" : "Boot the watch",
+        label === "Relaunch" ? "Stop and boot the watch again"
+          : queued ? "Boots as soon as the old watch has stopped" : "Boot the watch",
       );
     }
     // Caption status: a flat dot plus a word.
@@ -1108,10 +1122,13 @@ export class EmulatorView {
             : "stopped",
     );
     this.syncBootOverlay();
+    // Launch can also be clicked while a stop is in flight: it is queued (see launch()).
+    const canQueue = this.stopsInFlight > 0 && !queued && !!this.launchTarget();
     this.relaunchBtn.disabled = this.sdkChangeDepth > 0
-      || !((s === "stopped" && this.currentPlatform) || s === "live" || s === "unresponsive");
-    // Force-close enabled while booting, live, or unresponsive (something to kill).
-    this.forceCloseBtn.disabled = !(s === "booting" || s === "live" || s === "unresponsive");
+      || !((s === "stopped" && this.currentPlatform) || s === "live" || s === "unresponsive" || canQueue);
+    // Force-close enabled while booting, live, or unresponsive (something to kill),
+    // and while a launch is queued (Stop cancels it).
+    this.forceCloseBtn.disabled = !(s === "booting" || s === "live" || s === "unresponsive" || queued);
 
     // Attention ring on Relaunch when the watch stopped responding or the last launch failed.
     if (s === "unresponsive" || (s === "stopped" && this.launchFailed)) {
@@ -1651,6 +1668,7 @@ export class EmulatorView {
     const info = getPlatform(platformId);
     const gen = ++this.bootGen;
 
+    this.pendingLaunch = null; // this boot supersedes any queued launch
     this.state = "booting";
     this.bootAborted = false;
     this.emuLogLines.length = 0;
@@ -1670,18 +1688,27 @@ export class EmulatorView {
     this.status.classList.remove("emu-status--dead");
     this.updateLifecycleButtons();
 
-    // How many apps the last step will install (label only; a failed read keeps "Install apps").
-    let appCount = 0;
+    // How many apps the last step will install (label only; a failed read keeps
+    // "Install apps"). Listed alongside start(), not in front of it.
+    let appCountP: Promise<number>;
     try {
-      const list = await window.studio.libList();
-      if (Array.isArray(list)) appCount = list.length;
-    } catch { /* keep the generic label */ }
+      appCountP = Promise.resolve(window.studio.libList())
+        .then((list) => (Array.isArray(list) ? list.length : 0), () => 0);
+    } catch { appCountP = Promise.resolve(0); /* keep the generic label */ }
+    let startP: Promise<Awaited<ReturnType<typeof window.studio.start>>>;
+    try {
+      startP = Promise.resolve(window.studio.start(platformId));
+    } catch (err) {
+      startP = Promise.reject(err);
+    }
+    startP.catch(() => { /* handled below; keeps a superseded boot's rejection from going unhandled */ });
+    const appCount = await appCountP;
     if (gen !== this.bootGen) return;
     this.setInstallCount(appCount);
 
     let ep;
     try {
-      ep = await window.studio.start(platformId);
+      ep = await startP;
     } catch (err) {
       // start() failed or was aborted. Only react if we're still the current
       // boot; otherwise a force-close/newer boot owns the state now.
@@ -1864,8 +1891,9 @@ export class EmulatorView {
       // Started during the change (main waited out the swap): it boots the new SDK.
       if (this.bootGen > this.sdkChangeBootGen) return;
       // A stale boot still settling: stop it first, as forceClose does, so two
-      // boots never race for the ports.
-      await this.forceClose();
+      // boots never race for the ports. (stopEmulator, not forceClose: the boot
+      // below is this path's own, so a queued launch must not boot as well.)
+      await this.stopEmulator();
     } else if (!(this.state === "stopped" && this.bootAborted)) {
       return;
     }
@@ -1886,12 +1914,42 @@ export class EmulatorView {
   }
 
   /**
-   * Launch: boot the currently-selected platform. Only valid from `stopped` with
-   * a platform selected; ignored otherwise (spam/re-entrancy guard).
+   * Launch: boot the currently-selected platform. Valid from `stopped` with a
+   * platform selected. While a stop is in flight (Stop, or a manual model switch
+   * tearing the old watch down) it is queued instead — the button reads
+   * "Launching…" and the watch boots once the newest stop finishes. Ignored
+   * otherwise (spam/re-entrancy guard).
    */
   async launch(): Promise<void> {
-    if (this.state !== "stopped" || !this.currentPlatform || this.sdkChangeDepth > 0) return;
+    if (this.sdkChangeDepth > 0) return;
+    if (this.stopsInFlight > 0) {
+      const platform = this.launchTarget();
+      if (!platform) return;
+      this.pendingLaunch = { platform };
+      this.updateLifecycleButtons();
+      return;
+    }
+    if (this.state !== "stopped" || !this.currentPlatform) return;
     await this.boot(this.currentPlatform);
+  }
+
+  /** The watch a Launch would boot: the one a model switch is heading to, else the current one. */
+  private launchTarget(): PlatformId | null {
+    return this.switching?.platform ?? this.currentPlatform;
+  }
+
+  /**
+   * Boot the queued launch, if any (called when the newest stop has finished and
+   * the view is stopped). Dropped while an SDK change blocks Launch.
+   */
+  private async bootPendingLaunch(): Promise<void> {
+    const queued = this.pendingLaunch;
+    this.pendingLaunch = null;
+    if (queued && this.state === "stopped" && this.sdkChangeDepth === 0) {
+      await this.boot(queued.platform);
+      return;
+    }
+    this.updateLifecycleButtons();
   }
 
   /**
@@ -1960,10 +2018,33 @@ export class EmulatorView {
    * already stopped). Increments bootGen so any in-flight boot bails when its
    * start() finally settles, then aborts + stops the backend (ignoring errors)
    * and returns to a stopped idle state. Works even mid-boot/mid-relaunch — it
-   * is the interrupt that reaps hung processes.
+   * is the interrupt that reaps hung processes. Also cancels a queued launch; a
+   * Launch clicked while THIS stop is in flight boots once it finishes (unless a
+   * newer stop has started since).
    */
   async forceClose(): Promise<void> {
     if (this.state === "stopped") return;
+    this.pendingLaunch = null; // Stop cancels a queued launch
+    if (await this.stopEmulator()) await this.bootPendingLaunch();
+  }
+
+  /**
+   * The force-close teardown itself (no queued-launch handling). Resolves true
+   * when no newer stop started while this one was in flight, i.e. it is the stop
+   * a queued launch was waiting on.
+   */
+  private async stopEmulator(): Promise<boolean> {
+    const stopGen = ++this.stopGen;
+    this.stopsInFlight++;
+    try {
+      await this.teardownEmulator();
+    } finally {
+      this.stopsInFlight--;
+    }
+    return stopGen === this.stopGen;
+  }
+
+  private async teardownEmulator(): Promise<void> {
     this.resetTimelinePeek();
     // A deliberate force-close ends any crash-recovery cycle — reset the budget.
     this.autoRelaunchCount = 0;
@@ -2102,14 +2183,31 @@ export class EmulatorView {
       // Force-close (state goes "stopped"), so the user loses all control of it.
       // Fully stop it first. forceClose() no-ops when already stopped and swallows
       // errors if the backend is already down, so it can't wedge the switch.
-      if (this.state !== "stopped") await this.forceClose();
+      // A Launch clicked during that stop is queued for THIS watch (launchTarget),
+      // and a launch already queued moves to it: the latest pick wins.
+      if (this.state !== "stopped") {
+        const switching = { platform: platformId };
+        this.switching = switching;
+        if (this.pendingLaunch) { this.pendingLaunch = { platform: platformId }; this.updateLifecycleButtons(); }
+        const newest = await this.stopEmulator();
+        if (this.switching !== switching) return; // a newer pick owns the switch now
+        this.switching = null;
+        this.loadChrome(platformId);
+        if (newest) await this.bootPendingLaunch();
+        return;
+      }
       this.loadChrome(platformId);
       return;
     }
-    // Auto: tear down any current emulator (force-close also invalidates any
-    // in-flight boot via bootGen) before booting the new chrome.
+    // Auto: tear down any current emulator (the stop also invalidates any
+    // in-flight boot via bootGen) before booting the new chrome. The boot below
+    // supersedes any queued launch.
     if (this.state !== "stopped") {
-      await this.forceClose();
+      const switching = { platform: platformId };
+      this.switching = switching;
+      await this.stopEmulator();
+      if (this.switching !== switching) return; // a newer pick owns the switch now
+      this.switching = null;
     }
     await this.boot(platformId);
   }
