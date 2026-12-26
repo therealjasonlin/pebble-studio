@@ -10,7 +10,11 @@ export const NO_APP = "Install the Pebble app on your phone first";
 export const NEEDS_NATIVE = "Connecting a real phone needs the native Windows backend.";
 export const NEEDS_BOARD = "Start the emulator first.";
 export const NO_ANSWER = "The Pebble app didn't connect. Open it on your phone and try again.";
-const RELAY_FAILED = "The phone relay didn't start.";
+export const RELAY_FAILED = "The phone relay didn't start.";
+export const USB_LINK_FAILED = "Couldn't set up the USB link to your phone.";
+
+/** A failure whose `message` is user-facing copy (raw details were already logged). */
+class LinkError extends Error {}
 
 const POLL_MS = 3000;
 const ANSWER_TIMEOUT_MS = 20000;
@@ -27,6 +31,7 @@ export interface PhoneLinkDeps {
   onConnected(): void;                            // pause features (ipc wiring, Task 5)
   onDisconnected(): void;                         // resume features + apps-changed
   emit(s: PhoneLinkStatus): void;
+  log?: (m: string) => void;                      // default console.error
   setInterval?: typeof setInterval; clearInterval?: typeof clearInterval;
   setTimeout?: typeof setTimeout; clearTimeout?: typeof clearTimeout;
 }
@@ -54,11 +59,15 @@ export class PhoneLink {
   private connecting = false;
   /** Bumped by every teardown, so an in-flight connect can tell it was cancelled (board stop, disconnect). */
   private epoch = 0;
+  /** The in-flight teardown; a second teardown request shares it. */
+  private tearing: Promise<void> | null = null;
 
   constructor(private readonly deps: PhoneLinkDeps) {}
 
   status(): PhoneLinkStatus { return copy(this.st); }
   isConnected(): boolean { return this.st.state === "connected"; }
+
+  private log(m: string): void { (this.deps.log ?? ((x: string) => console.error(x)))(`[phone] ${m}`); }
 
   private set(s: PhoneLinkStatus): PhoneLinkStatus {
     this.st = s;
@@ -76,6 +85,11 @@ export class PhoneLink {
   private clearT(h: ReturnType<typeof setTimeout>): void { (this.deps.clearTimeout ?? clearTimeout)(h); }
 
   async connectUsb(serial?: string): Promise<PhoneLinkStatus> {
+    // A connect during a teardown waits for it, so the teardown's final status can't overwrite this one.
+    if (this.tearing && !this.connecting) {
+      this.connecting = true;
+      try { await this.tearing; } finally { this.connecting = false; }
+    }
     if (this.connecting || this.st.state === "waiting" || this.st.state === "connected") return this.status();
     if (this.deps.backendKind() !== "windows-native") return this.fail(NEEDS_NATIVE);
     const pyPort = this.deps.pypkjsPort();
@@ -89,8 +103,10 @@ export class PhoneLink {
       return await this.connectSteps(run, pyPort, () => this.epoch !== ep, serial);
     } catch (err) {
       if (this.epoch !== ep) return this.status();
-      await this.teardown();
-      return this.fail(err instanceof Error ? err.message : String(err));
+      const message = err instanceof LinkError ? err.message : RELAY_FAILED;
+      if (!(err instanceof LinkError)) this.log(err instanceof Error ? err.message : String(err));
+      await this.teardown({ state: "error", message });
+      return this.status();
     } finally {
       this.connecting = false;
     }
@@ -99,7 +115,10 @@ export class PhoneLink {
   private async connectSteps(run: AdbRun, pyPort: number, stale: () => boolean, serial?: string): Promise<PhoneLinkStatus> {
     const list = await run(["devices"]);
     if (stale()) return this.status();
-    if (list.code !== 0) return this.fail(NO_DEVICE);
+    if (list.code !== 0) {
+      this.log(`adb devices exited ${list.code}: ${list.stderr.trim()}`);
+      return this.fail(NO_DEVICE);
+    }
     const devices = parseDevices(list.stdout).filter((d) => DEVICE_STATES.has(d.state));
     if (devices.length === 0) return this.fail(NO_DEVICE);
     if (devices.every((d) => d.state === "unauthorized")) return this.fail(UNAUTHORIZED);
@@ -127,9 +146,9 @@ export class PhoneLink {
     }
 
     const app = await run(["-s", dev.serial, "shell", "pm", "path", PHONE_APP_PACKAGE]);
+    if (stale()) return this.status();
     if (app.code !== 0 || !app.stdout.trim()) return this.fail(NO_APP);
 
-    if (stale()) return this.status();
     const label = (await this.model(run, dev.serial)) ?? dev.model ?? dev.serial;
     if (stale()) return this.status();
     const sess: Session = {
@@ -144,17 +163,23 @@ export class PhoneLink {
 
     const rev = await run(reverseArgs(sess.serial, tcpPort));
     if (this.session !== sess) return this.status();
-    if (rev.code !== 0) throw new Error(rev.stderr.trim() || "adb reverse failed");
+    if (rev.code !== 0) {
+      this.log(`adb reverse exited ${rev.code}: ${rev.stderr.trim()}`);
+      throw new LinkError(USB_LINK_FAILED);
+    }
     const bc = await run(broadcastArgs(sess.serial, tcpPort));
     if (this.session !== sess) return this.status();
-    if (bc.code !== 0) throw new Error(bc.stderr.trim() || "adb broadcast failed");
+    if (bc.code !== 0) {
+      this.log(`adb broadcast exited ${bc.code}: ${bc.stderr.trim()}`);
+      throw new LinkError(USB_LINK_FAILED);
+    }
 
     // The relay may already have reported CONNECTED (fast phone) while we awaited the broadcast.
     if (sess.connected) return this.status();
     sess.answerTimer = this.setT(() => {
       sess.answerTimer = null;
       if (this.session !== sess || sess.connected) return;
-      void this.teardown().then(() => this.fail(NO_ANSWER));
+      void this.teardown({ state: "error", message: NO_ANSWER });
     }, ANSWER_TIMEOUT_MS);
     return this.set({ state: "waiting", label });
   }
@@ -192,11 +217,11 @@ export class PhoneLink {
           if (lm && !listening) { listening = true; done(() => resolve(Number(lm[1]))); return; }
           if (line === "CONNECTED") { this.onRelayConnected(sess); return; }
           if (line.startsWith("DISCONNECTED")) { this.onRelayDisconnected(sess); return; }
-          if (line.startsWith("ERR ")) { lastErr = line.slice(4); console.error(`[phone] ${line}`); }
+          if (line.startsWith("ERR ")) { lastErr = line.slice(4); this.log(line); }
         },
         (code) => {
           if (!listening) {
-            done(() => reject(new Error(lastErr || `${RELAY_FAILED} (exit ${code ?? "?"})`)));
+            done(() => reject(new Error(`relay exited ${code ?? "?"} before LISTENING${lastErr ? `: ${lastErr}` : ""}`)));
             return;
           }
           if (this.session !== sess) return; // a torn-down relay's exit is not news
@@ -205,7 +230,7 @@ export class PhoneLink {
         },
       );
       if (!settled) {
-        timer = this.setT(() => done(() => reject(new Error(lastErr || RELAY_FAILED))), LISTEN_TIMEOUT_MS);
+        timer = this.setT(() => done(() => reject(new Error(`no LISTENING from the relay${lastErr ? `: ${lastErr}` : ""}`))), LISTEN_TIMEOUT_MS);
       }
     });
   }
@@ -241,25 +266,34 @@ export class PhoneLink {
     if (!alive && this.session === sess) await this.teardown();
   }
 
-  /** Kill the relay, remove the reverse, resume features if connected, go idle. Safe to call repeatedly. */
-  private async teardown(): Promise<void> {
-    this.epoch++;
+  /**
+   * Kill the relay, remove the reverse, resume features if connected, then emit `final` (default idle) once.
+   * A teardown already in flight is shared: awaiting it means onDisconnected has run.
+   */
+  private teardown(final: PhoneLinkStatus = { state: "idle" }): Promise<void> {
+    if (this.tearing) return this.tearing;
+    const ep = ++this.epoch;
     const sess = this.session;
     this.session = null;
     if (!sess) {
-      if (this.st.state !== "idle") this.set({ state: "idle" });
-      return;
+      if (this.st.state !== final.state || final.state === "error") this.set(final);
+      return Promise.resolve();
     }
     if (sess.answerTimer) this.clearT(sess.answerTimer);
     if (sess.pollTimer) (this.deps.clearInterval ?? clearInterval)(sess.pollTimer);
     const relay = sess.relay;
     sess.relay = null;
     if (relay) { try { relay.kill(); } catch { /* already gone */ } }
-    if (sess.tcpPort != null) {
-      try { await sess.run(reverseRemoveArgs(sess.serial, sess.tcpPort)); } catch { /* ignored */ }
-    }
-    if (sess.connected) { sess.connected = false; this.deps.onDisconnected(); }
-    this.set({ state: "idle" });
+    const p = (async (): Promise<void> => {
+      if (sess.tcpPort != null) {
+        try { await sess.run(reverseRemoveArgs(sess.serial, sess.tcpPort)); } catch { /* ignored */ }
+      }
+      if (sess.connected) { sess.connected = false; this.deps.onDisconnected(); }
+      // Only the newest teardown speaks; a later connect waits on `tearing`, so it runs after this.
+      if (this.epoch === ep) this.set(final);
+    })().finally(() => { if (this.tearing === p) this.tearing = null; });
+    this.tearing = p;
+    return p;
   }
 
   async disconnect(): Promise<PhoneLinkStatus> {
@@ -269,6 +303,7 @@ export class PhoneLink {
 
   /** Teardown / board switch: the relay's pypkjs is gone, so the link must not stay up. */
   async onBoardStopped(): Promise<void> {
+    if (this.tearing) return this.tearing;
     if (!this.session && !this.connecting && this.st.state !== "waiting" && this.st.state !== "connected") return;
     await this.teardown();
   }

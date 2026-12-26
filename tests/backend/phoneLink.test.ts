@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   PhoneLink, ADB_MISSING, ADB_LINK, NO_DEVICE, UNAUTHORIZED, NO_APP, NEEDS_NATIVE, NEEDS_BOARD, NO_ANSWER, PHONE_PAUSED,
+  RELAY_FAILED, USB_LINK_FAILED,
 } from "../../src/main/backend/phoneLink.js";
 import type { PhoneLinkStatus } from "../../src/shared/phone.js";
 
@@ -12,9 +13,9 @@ const DEVICES_ONE = "List of devices attached\nABC123\tdevice\n\n";
 
 function mk(opts: {
   adb?: string | null; port?: number | null; kind?: "windows-native" | "other";
-  script?: Record<string, R | (() => R)>;
+  script?: Record<string, R | (() => R | Promise<R>)>;
 } = {}) {
-  const script: Record<string, R | (() => R)> = {
+  const script: Record<string, R | (() => R | Promise<R>)> = {
     "devices": ok(DEVICES_ONE),
     "-s ABC123 shell getprop ro.product.model": ok("Pixel 8\n"),
     "-s ABC123 shell pm path coredevices.coreapp": ok("package:/data/app/base.apk\n"),
@@ -38,6 +39,7 @@ function mk(opts: {
   const events: PhoneLinkStatus[] = [];
   const onConnected = vi.fn();
   const onDisconnected = vi.fn();
+  const log = vi.fn();
   const link = new PhoneLink({
     findAdb: () => (opts.adb === undefined ? "C:\\pt\\adb.exe" : opts.adb),
     adb: () => run,
@@ -45,8 +47,15 @@ function mk(opts: {
     backendKind: () => opts.kind ?? "windows-native",
     spawnRelay, onConnected, onDisconnected,
     emit: (s) => events.push(s),
+    log,
   });
-  return { link, run, adbCalls, relays, spawnRelay, events, onConnected, onDisconnected, script };
+  return { link, run, adbCalls, relays, spawnRelay, events, onConnected, onDisconnected, script, log };
+}
+
+function deferred(): { promise: Promise<R>; resolve: (r: R) => void } {
+  let resolve!: (r: R) => void;
+  const promise = new Promise<R>((res) => { resolve = res; });
+  return { promise, resolve };
 }
 
 /** Let pending promise chains (scripted adb calls) settle. */
@@ -303,14 +312,92 @@ describe("phoneLink", () => {
     expect(t.spawnRelay).not.toHaveBeenCalled();
   });
 
-  it("relay exit before LISTENING errors with its ERR text", async () => {
+  it("relay exit before LISTENING errors RELAY_FAILED and logs its ERR text", async () => {
     const t = mk();
     const p = t.link.connectUsb();
     await flush();
     t.relays[0].line("ERR cannot reach pypkjs");
     t.relays[0].exit(2);
-    expect(await p).toEqual({ state: "error", message: "cannot reach pypkjs" });
+    expect(await p).toEqual({ state: "error", message: RELAY_FAILED });
+    expect(RELAY_FAILED).toBe("The phone relay didn't start.");
+    expect(t.log.mock.calls.flat().join("\n")).toContain("cannot reach pypkjs");
     expect(t.adbCalls.some((c) => c.includes("reverse"))).toBe(false);
+  });
+
+  it("reverse failure errors USB_LINK_FAILED, logs adb stderr, and cleans up", async () => {
+    const t = mk({ script: { "-s ABC123 reverse tcp:40001 tcp:40001": fail("error: closed") } });
+    expect(USB_LINK_FAILED).toBe("Couldn't set up the USB link to your phone.");
+    expect(await toWaiting(t)).toEqual({ state: "error", message: USB_LINK_FAILED });
+    expect(t.log.mock.calls.flat().join("\n")).toContain("error: closed");
+    expect(t.relays[0].kill).toHaveBeenCalled();
+    expect(t.adbCalls.some((c) => c.includes("broadcast"))).toBe(false);
+  });
+
+  it("broadcast failure errors USB_LINK_FAILED", async () => {
+    const t = mk({ script: { "-s ABC123 shell am broadcast -a coredevices.coreapp.ADD_QEMU_WATCH -n coredevices.coreapp/coredevices.coreapp.debug.QemuSetupReceiver --es host 127.0.0.1 --ei port 40001 --ez connect true": fail("Security exception") } });
+    expect(await toWaiting(t)).toEqual({ state: "error", message: USB_LINK_FAILED });
+    expect(t.log.mock.calls.flat().join("\n")).toContain("Security exception");
+    expect(t.adbCalls).toContain("-s ABC123 reverse --remove tcp:40001");
+  });
+
+  it("adb devices exiting non-zero logs a line and maps to NO_DEVICE", async () => {
+    const t = mk({ script: { devices: fail("cannot connect to daemon") } });
+    expect(await t.link.connectUsb()).toEqual({ state: "error", message: NO_DEVICE });
+    expect(t.log).toHaveBeenCalledTimes(1);
+    expect(String(t.log.mock.calls[0][0])).toContain("cannot connect to daemon");
+  });
+
+  it("board stop during pm path leaves idle, not NO_APP", async () => {
+    const d = deferred();
+    const t = mk({ script: { "-s ABC123 shell pm path coredevices.coreapp": () => d.promise } });
+    const p = t.link.connectUsb();
+    await flush();
+    await t.link.onBoardStopped();
+    d.resolve(fail(""));
+    expect(await p).toEqual({ state: "idle" });
+    expect(t.events.some((e) => e.message === NO_APP)).toBe(false);
+  });
+
+  it("board stop during a poll-triggered teardown shares it: onDisconnected has run, idle emitted once", async () => {
+    const d = deferred();
+    const t = mk({ script: { "-s ABC123 reverse --remove tcp:40001": () => d.promise } });
+    await toWaiting(t);
+    t.relays[0].line("CONNECTED");
+    t.script["-s ABC123 get-state"] = fail("gone");
+    await vi.advanceTimersByTimeAsync(3000); // poll teardown starts, blocks on reverse --remove
+    let stopped = false;
+    const s = t.link.onBoardStopped().then(() => { stopped = true; });
+    await flush();
+    expect(stopped).toBe(false);
+    d.resolve(ok());
+    await s;
+    expect(t.onDisconnected).toHaveBeenCalledTimes(1);
+    expect(t.events.filter((e) => e.state === "idle")).toHaveLength(1);
+    expect(t.adbCalls.filter((c) => c.includes("--remove"))).toHaveLength(1);
+  });
+
+  it("NO_ANSWER emits the error without a transient idle", async () => {
+    const t = mk();
+    await toWaiting(t);
+    const n = t.events.length;
+    await vi.advanceTimersByTimeAsync(20000);
+    await flush();
+    expect(t.events.slice(n)).toEqual([{ state: "error", message: NO_ANSWER }]);
+  });
+
+  it("a connect started during the NO_ANSWER teardown is not overwritten", async () => {
+    const d = deferred();
+    const t = mk({ script: { "-s ABC123 reverse --remove tcp:40001": () => d.promise } });
+    await toWaiting(t);
+    await vi.advanceTimersByTimeAsync(20000); // teardown blocks on reverse --remove
+    const p = t.link.connectUsb();
+    d.resolve(ok());
+    await flush();
+    expect(t.relays).toHaveLength(2);
+    t.relays[1].line("LISTENING 40002");
+    expect(await p).toEqual({ state: "waiting", label: "Pixel 8" });
+    await flush();
+    expect(t.link.status()).toEqual({ state: "waiting", label: "Pixel 8" });
   });
 
   it("connect while connected is a no-op", async () => {
