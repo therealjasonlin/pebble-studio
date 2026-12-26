@@ -596,6 +596,23 @@ describe("AppLibrary drop zone", () => {
     expect(document.querySelector(".toast__msg")!.textContent).toBe("b installed");
   });
 
+  it("accepts an upper-case .PBW extension", async () => {
+    const lib = mount();
+    await lib.refresh();
+    const UP = "C:\\x\\Face.PBW";
+    dropFiles(lib.el.querySelector(".lib-drop-zone")!, [UP]);
+    await settle();
+    expect(studio.install).toHaveBeenCalledWith(UP);
+  });
+
+  it("File → Install PBW shows a failed picker instead of rejecting", async () => {
+    const lib = mount();
+    await lib.refresh();
+    (studio as unknown as { pickPbw: () => Promise<string[]> }).pickPbw = vi.fn().mockRejectedValue(new Error("Error invoking remote method 'lib:pick': Error: dialog busy"));
+    await expect(lib.pickAndInstall()).resolves.toBeUndefined();
+    expect(errorText(lib)).toContain("dialog busy");
+  });
+
   it("falls back to the file name when the refreshed entry has no info", async () => {
     live = false;
     studio.libList.mockResolvedValue([EA, EC]);

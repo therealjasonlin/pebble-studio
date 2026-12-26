@@ -91,6 +91,15 @@ describe("PluginController", () => {
     await expect(c.remove("app1")).rejects.toThrow("Remove the app in Apps to remove its plugin");
     expect(runPebble).toHaveBeenCalledTimes(1); // list only, no remove
   });
+  it("remove never hands pebble a uuid that isn't an installed row (no option injection)", async () => {
+    const runPebble = vi.fn(async () => ({ code: 0, stderr: "", stdout: JSON.stringify([{ uuid: "u-plug", name: "Plug", kind: "plugin", sources: [], actions: [] }]) }));
+    const { c } = mk({ runPebble });
+    await c.remove("--help");
+    expect(runPebble).toHaveBeenCalledTimes(1); // list only
+    await c.remove("u-plug");
+    expect(runPebble).toHaveBeenCalledTimes(3);
+    expect((runPebble.mock.calls[2] as unknown as [string[]])[0]).toContain("u-plug");
+  });
   it("list marks bundledWith, forces inLibrary false for apps, true for library plugins", async () => {
     const { c, lib } = mk({
       appNames: () => new Map([["app1", "Cool Watchapp"]]),

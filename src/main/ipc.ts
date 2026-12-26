@@ -1003,7 +1003,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   ipcMain.handle("fixtures:saveForm", async (e, form: FormId, draft: FormDrafts[FormId] | null, baseRev: number, force?: boolean): Promise<FixturesSaveResult> => {
     assertMainSender(e);
     { const paused = phonePaused(phoneLink); if (paused) return { ok: false, error: paused }; }
-    if (typeof form !== "string" || !(form in FORM_KEYS)) return { ok: false, error: `Unknown form "${String(form)}".` };
+    if (typeof form !== "string" || !Object.hasOwn(FORM_KEYS, form)) return { ok: false, error: `Unknown form "${String(form)}".` };
     await syncSim();
     const r = fixtures.saveForm(form, draft as never, Number(baseRev) || 0, !!force);
     if (r.ok) broadcastFixtures();

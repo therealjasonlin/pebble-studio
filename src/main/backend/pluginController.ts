@@ -160,8 +160,13 @@ export class PluginController {
   async remove(uuid: string): Promise<void> {
     const row = (await this.listRaw()).find((r) => r.uuid === uuid);
     if (row?.kind === "app") throw new Error(APP_PLUGIN_HINT);
-    const r = await this.deps.runPebble(pluginsRemoveCmd(uuid).args);
-    if (r.code !== 0) throw new Error((r.stderr || r.stdout || "pebble plugins remove failed").split("\n")[0].trim());
+    // Only a uuid pebble itself listed reaches its argv: a renderer value like
+    // "--help" would otherwise be parsed as a pebble-tool option. Not installed →
+    // nothing to remove from the emulator; still drop it from the library below.
+    if (row) {
+      const r = await this.deps.runPebble(pluginsRemoveCmd(row.uuid).args);
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout || "pebble plugins remove failed").split("\n")[0].trim());
+    }
     // Drop it from the library too, so it isn't reinstalled next boot.
     for (const p of this.deps.library.list()) {
       try {

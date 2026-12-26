@@ -309,7 +309,15 @@ export class AppLibrary {
   /** Open the native file picker and install whatever the user selects. */
   private async handlePick(): Promise<void> {
     this.errorMsg.textContent = "";
-    const paths = await window.studio.pickPbw();
+    let paths: string[];
+    try {
+      paths = await window.studio.pickPbw();
+    } catch (err) {
+      // Menu callers fire-and-forget this; never let a picker failure go unhandled.
+      this.errorMsg.classList.remove("lib-error--info");
+      this.errorMsg.textContent = `Couldn't open the file picker: ${ipcMessage(err)}`;
+      return;
+    }
     if (paths.length === 0) return; // cancelled — no-op, no error shown
     await this.addPaths(paths);
   }
@@ -327,7 +335,7 @@ export class AppLibrary {
     // Reset the benign "info" styling up front so a rejection (or install error)
     // never renders in the leftover info color from a prior "Added X…" message.
     this.errorMsg.classList.remove("lib-error--info");
-    if (!filePath.endsWith(".pbw")) {
+    if (!filePath.toLowerCase().endsWith(".pbw")) {
       this.errorMsg.textContent = `Not a .pbw file: ${name}`;
       return "failed";
     }
