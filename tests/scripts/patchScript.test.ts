@@ -265,10 +265,8 @@ describe("apply-pebble-tool-patches.py", () => {
         const once = readFileSync(file, "utf-8");
         expect(once.split("def do_studio_passthrough(").length - 1).toBe(1);
         expect(once.split("0x10: self.do_studio_passthrough").length - 1).toBe(1);
-        if (existsSync(bundled)) {
-          const c = spawnSync(python, ["-I", "-c", "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[1]+'.pyc', doraise=True)", file], { encoding: "utf-8" });
-          expect(c.status, c.stderr).toBe(0);
-        }
+        const c = spawnSync(python, ["-I", "-c", "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[1]+'.pyc', doraise=True)", file], { encoding: "utf-8" });
+        expect(c.status, c.stderr).toBe(0);
         const second = spawnSync(python, ["-I", script, "--patch-websocket", file], { encoding: "utf-8" });
         expect(second.status, second.stderr).toBe(0);
         expect(second.stdout).not.toContain("[apply]");
@@ -300,6 +298,8 @@ describe("apply-pebble-tool-patches.py", () => {
       try {
         cpSync(vendorPkg, join(dir, "pypkjs"), { recursive: true });
         const target = join(dir, "pypkjs", "runner", "websocket.py");
+        // Start from the pristine fixture, whatever state vendor's copy is in.
+        writeFileSync(target, readFileSync(fixture));
         const ap = spawnSync(python, ["-I", script, "--patch-websocket", target], { encoding: "utf-8" });
         expect(ap.status, ap.stderr).toBe(0);
         const driver = join(dir, "..", `pb-patch20-driver-${process.pid}-${Date.now()}.py`);
@@ -394,6 +394,64 @@ describe("apply-pebble-tool-patches.py", () => {
         "msg(owner, b'\\x10\\x01')",
         "msg(other, b'\\x10\\x00')",
         "assert r.studio_passthrough_ws is owner",
+        "assert exercise() == PASS, rec",
+      ].join("\n"));
+      expect(r.out).toContain("ok");
+      expect(r.status).toBe(0);
+    });
+
+    it.skipIf(!hasVendor)("second socket cannot take passthrough", () => {
+      const r = runProbe([
+        "owner = sock(); other = sock()",
+        "msg(owner, b'\\x10\\x01')",
+        "msg(owner, b'\\x10\\x01')",  // same owner again: no-op
+        "msg(other, b'\\x10\\x01')",
+        "assert r.studio_passthrough_ws is owner",
+        "W.WebsocketRunner.on_close(r, other)",
+        "assert r.studio_passthrough_ws is owner",
+        "msg(owner, b'\\x10\\x00')",
+        "assert r.studio_passthrough_ws is None",
+        // Once the owner lets go, another socket may take it.
+        "msg(other, b'\\x10\\x01')",
+        "assert r.studio_passthrough_ws is other",
+      ].join("\n"));
+      expect(r.out).toContain("ok");
+      expect(r.out).toContain("Pebble Studio patch 20: passthrough already held by another client");
+      expect(r.out.split("Pebble Studio patch 20: real phone passthrough on").length - 1).toBe(2);
+      expect(r.status).toBe(0);
+    });
+
+    it.skipIf(!hasVendor)("owner unknown sub-opcode is ignored", () => {
+      const r = runProbe([
+        "owner = sock()",
+        "msg(owner, b'\\x10\\x01')",
+        "msg(owner, b'\\x10')",
+        "assert r.studio_passthrough_ws is owner",
+        "msg(owner, b'\\x10\\x02')",
+        "assert r.studio_passthrough_ws is owner",
+        "msg(owner, b'\\x10\\xff\\x00')",
+        "assert r.studio_passthrough_ws is owner",
+        "assert exercise() == PASS, rec",
+        "msg(owner, b'\\x10\\x00')",
+        "assert r.studio_passthrough_ws is None",
+      ].join("\n"));
+      expect(r.out).toContain("ok");
+      expect(r.status).toBe(0);
+    });
+
+    it.skipIf(!hasVendor)("wrapped flag is set only after both wrappers install", () => {
+      const r = runProbe([
+        "owner = sock()",
+        "r.pebble = types.SimpleNamespace(pebble=types.SimpleNamespace(event_handler=Handler()))",
+        "try:",
+        "    msg(owner, b'\\x10\\x01')",
+        "except AttributeError:",
+        "    pass",
+        "assert not r._studio_passthrough_wrapped",
+        "assert r.studio_passthrough_ws is None",
+        "r.pebble = types.SimpleNamespace(pebble=conn)",
+        "msg(owner, b'\\x10\\x01')",
+        "assert r._studio_passthrough_wrapped",
         "assert exercise() == PASS, rec",
       ].join("\n"));
       expect(r.out).toContain("ok");

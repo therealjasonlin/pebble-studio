@@ -55,7 +55,8 @@ Covers (validated Phase 1b, 2026-06-13/14):
                      fake store and append {"by":"watch","action","args"} instead,
                      so Pebble Studio can drive the PC's real media session.
   20   websocket.py - per-socket real-phone passthrough. Opcode 0x10: 0x10 0x01 from
-                     a socket (the real-phone relay) makes it the owner; while owned,
+                     a socket (the real-phone relay) makes it the owner (refused, and
+                     logged, while another live socket holds it); while owned,
                      watch-packet events ((_EventType.Watch, ...)) are not delivered
                      to pypkjs and pypkjs's send_packet is dropped, so pypkjs stops
                      acting as the phone. send_raw and the raw_inbound/raw_outbound
@@ -255,11 +256,18 @@ WEBSOCKET_PATCHES = [
      "\n"
      "    @must_auth\n"
      "    def do_studio_passthrough(self, ws, message):\n"
-     "        if len(message) > 0 and message[0] == 0x01:\n"
+     "        sub = message[0] if len(message) > 0 else None\n"
+     "        if sub == 0x01:\n"
+     "            if self.studio_passthrough_ws is ws:\n"
+     "                return\n"
+     "            if self.studio_passthrough_ws is not None:\n"
+     "                # Held by a live socket (it is cleared on close/drop): refuse.\n"
+     "                self.logger.warning(\"Pebble Studio patch 20: passthrough already held by another client\")\n"
+     "                return\n"
      "            self._studio_passthrough_wrap()\n"
      "            self.studio_passthrough_ws = ws\n"
      "            self.logger.info(\"Pebble Studio patch 20: real phone passthrough on\")\n"
-     "        elif ws is self.studio_passthrough_ws:\n"
+     "        elif sub == 0x00 and ws is self.studio_passthrough_ws:\n"
      "            self._studio_passthrough_off()\n"
      "\n"
      "    def _studio_passthrough_off(self):\n"
@@ -271,7 +279,6 @@ WEBSOCKET_PATCHES = [
      "        # Installed once; each call checks the flag.\n"
      "        if self._studio_passthrough_wrapped:\n"
      "            return\n"
-     "        self._studio_passthrough_wrapped = True\n"
      "        from libpebble2.communication import _EventType\n"
      "        conn = self.pebble.pebble\n"
      "        handler = conn.event_handler\n"
@@ -292,6 +299,7 @@ WEBSOCKET_PATCHES = [
      "\n"
      "        handler.broadcast_event = studio_broadcast_event\n"
      "        conn.send_packet = studio_send_packet\n"
+     "        self._studio_passthrough_wrapped = True\n"
      "\n"
      "    def on_close(self, ws):\n"
      "        if ws is self.studio_passthrough_ws:  # Pebble Studio patch 20 (close)\n"
