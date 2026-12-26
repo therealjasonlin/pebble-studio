@@ -1655,10 +1655,13 @@ export class EmulatorView {
               return;
             }
           }
-          this.sunlightPrev = raw.slice();
-          this.sunlightPrevW = w;
+          // Snapshot before the LUT (it rewrites img.data in place); record it only
+          // once the draw succeeded, so a throw here retries the next static frame.
+          const snap = raw.slice();
           applySunlightLut(img.data as unknown as Uint8Array);
           octx.putImageData(img, 0, 0);
+          this.sunlightPrev = snap;
+          this.sunlightPrevW = w;
           // Show the corrected overlay instead of the raw frame, but keep the
           // source canvas hit-testable so noVNC still receives touch/click input
           // (the overlay is pointer-events:none and events fall through to it).

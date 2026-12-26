@@ -22,6 +22,7 @@ const EP = { host: "localhost", port: 6080, wsPath: "/" };
 let pixel = 0;
 let dot = 0; // value of ONE native-res pixel; invisible to the 32x32 downscale
 let puts = 0;
+let failPuts = 0; // how many upcoming putImageData calls throw
 let rafQueue: FrameRequestCallback[] = [];
 const realGetContext = HTMLCanvasElement.prototype.getContext;
 const realRaf = globalThis.requestAnimationFrame;
@@ -34,6 +35,7 @@ beforeEach(() => {
   pixel = 0;
   dot = 0;
   puts = 0;
+  failPuts = 0;
   rafQueue = [];
   const known: Record<string, unknown> = {
     start: () => Promise.resolve(EP),
@@ -63,7 +65,10 @@ beforeEach(() => {
       if (w > 32) data[1000 * 4] = dot; // the "seconds digit" pixel
       return { data };
     },
-    putImageData() { puts++; },
+    putImageData() {
+      puts++;
+      if (failPuts > 0) { failPuts--; throw new Error("transient"); }
+    },
   })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
   globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { rafQueue.push(cb); return rafQueue.length; }) as typeof requestAnimationFrame;
   globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
@@ -122,6 +127,17 @@ describe("sunlight overlay skips unchanged frames", () => {
     frames(5);
     expect(puts).toBe(1);
     window.dispatchEvent(new Event(LIVE_SUNLIGHT_EVENT));
+    frames(5);
+    expect(puts).toBe(2);
+  });
+
+  it("a draw that throws is retried on the next static frame", async () => {
+    await liveView();
+    failPuts = 1;
+    frames(1);
+    expect(puts).toBe(1); // the first draw threw
+    frames(1);
+    expect(puts).toBe(2); // same pixels, but nothing was drawn: draw again
     frames(5);
     expect(puts).toBe(2);
   });
