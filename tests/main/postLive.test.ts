@@ -28,4 +28,13 @@ describe("kickBatteryThenTime (runPostLive's battery + time re-assert)", () => {
     expect(String(log.mock.calls[0][0])).toContain("bridge down");
     expect(applyTime).toHaveBeenCalledTimes(1);
   });
+
+  it("logs (never leaks) a throw from the time push", async () => {
+    const battery = { reassert: vi.fn(() => Promise.resolve()) };
+    const log = vi.fn();
+    kickBatteryThenTime(battery, () => { throw new Error("time boom"); }, log);
+    await flush();
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(String(log.mock.calls[0][0])).toContain("time boom");
+  });
 });

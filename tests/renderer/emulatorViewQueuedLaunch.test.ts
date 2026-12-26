@@ -57,6 +57,8 @@ function makeView(): EmulatorView {
 }
 const flush = async (): Promise<void> => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 const launchBtn = (view: EmulatorView): HTMLButtonElement => view.el.querySelector<HTMLButtonElement>("#emu-relaunch")!;
+/** The button's label text node (exact copy, without the icon). */
+const launchLabel = (view: EmulatorView): string => launchBtn(view).lastElementChild?.textContent ?? "";
 const releaseStops = async (): Promise<void> => {
   while (heldStops.length) { heldStops.shift()!(); await flush(); }
 };
@@ -77,7 +79,7 @@ describe("Launch while the old watch is stopping", () => {
     await liveThenStopping(view, () => { void view.forceClose(); });
     expect(launchBtn(view).disabled).toBe(false); // clickable while stopping
     await view.launch();
-    expect(launchBtn(view).textContent).toContain("Launching…");
+    expect(launchLabel(view)).toBe("Launching…");
     expect(start).not.toHaveBeenCalled();
     holdStops = false;
     await releaseStops();
@@ -92,7 +94,7 @@ describe("Launch while the old watch is stopping", () => {
     // Manual-mode model switch: the old emery is stopping on the way to basalt.
     await liveThenStopping(view, () => { void view.show("basalt", { boot: false }); });
     await view.launch(); // queued
-    expect(launchBtn(view).textContent).toContain("Launching…");
+    expect(launchLabel(view)).toBe("Launching…");
     void view.show("chalk", { boot: false }); // a newer pick before the stop finishes
     await flush();
     expect(start).not.toHaveBeenCalled();
@@ -124,6 +126,71 @@ describe("Launch while the old watch is stopping", () => {
     await releaseStops();
     expect(start).not.toHaveBeenCalled();
     expect(view.isLive()).toBe(false);
+  });
+});
+
+describe("Stop while stops overlap (fix round 1)", () => {
+  it("stop clears a queued launch after an older overlapping stop settled", async () => {
+    const view = makeView();
+    await liveThenStopping(view, () => { void view.show("basalt", { boot: false }); });
+    void view.show("chalk", { boot: false }); // second stop overlaps the first
+    await flush();
+    await view.launch(); // queued for chalk
+    expect(launchLabel(view)).toBe("Launching…");
+    heldStops.shift()!(); // the older stop settles first
+    await flush();
+    void view.forceClose(); // Stop: must cancel the queue whatever `state` reads
+    await flush();
+    expect(launchLabel(view)).not.toBe("Launching…");
+    holdStops = false;
+    await releaseStops();
+    expect(start).not.toHaveBeenCalled();
+    expect(view.isLive()).toBe(false);
+  });
+
+  it("stop clears a queued launch even when the view already reads stopped", async () => {
+    const view = makeView();
+    await liveThenStopping(view, () => { void view.forceClose(); }); // stop #1 held
+    void view.show("basalt", { boot: false }); // manual switch: stop #2 held
+    await flush();
+    heldStops.splice(1, 1)[0](); // stop #2 settles first -> basalt chrome, state "stopped"
+    await flush();
+    await view.launch(); // stop #1 still in flight -> queued
+    expect(launchLabel(view)).toBe("Launching…");
+    await view.forceClose(); // state reads "stopped": must still clear the queue
+    expect(launchLabel(view)).toBe("Launch");
+    holdStops = false;
+    await releaseStops();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("stop during an auto-mode switch cancels the switch's boot", async () => {
+    const view = makeView();
+    await liveThenStopping(view, () => { void view.show("basalt", { boot: true }); });
+    await view.launch(); // queued behind the switch's stop
+    const stopBtn = view.el.querySelector<HTMLButtonElement>("#emu-force-close")!;
+    expect(stopBtn.disabled).toBe(false);
+    void view.forceClose();
+    await flush();
+    holdStops = false;
+    await releaseStops();
+    expect(start).not.toHaveBeenCalled();
+    expect(view.isLive()).toBe(false);
+  });
+
+  it("a stale teardown finishing late does not clobber a newer boot", async () => {
+    const view = makeView();
+    await liveThenStopping(view, () => { void view.forceClose(); }); // stop #1 held
+    void view.show("basalt", { boot: true }); // auto switch: stop #2 held
+    await flush();
+    holdStops = false;
+    heldStops.splice(1, 1)[0](); // stop #2 settles first -> basalt boots
+    await flush();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledWith("basalt");
+    expect(view.isLive()).toBe(true);
+    await releaseStops(); // stop #1 settles late
+    expect(view.isLive()).toBe(true);
   });
 });
 

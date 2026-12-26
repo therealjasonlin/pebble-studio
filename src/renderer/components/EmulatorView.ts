@@ -296,8 +296,9 @@ export class EmulatorView {
    * (forceClose) and by any boot that starts first.
    */
   private pendingLaunch: { platform: PlatformId } | null = null;
-  /** The model switch whose stop is in flight (the newest pick), null otherwise. */
-  private switching: { platform: PlatformId } | null = null;
+  /** The model switch whose stop is in flight (the newest pick), null otherwise.
+   *  `cancelled` = Stop was clicked meanwhile: the switch only loads the chrome, never boots. */
+  private switching: { platform: PlatformId; cancelled: boolean } | null = null;
   /** stopEmulator() calls still awaiting the backend, and a counter naming the newest. */
   private stopsInFlight = 0;
   private stopGen = 0;
@@ -2023,8 +2024,11 @@ export class EmulatorView {
    * newer stop has started since).
    */
   async forceClose(): Promise<void> {
+    // Stop always cancels a queued launch and a switch's pending boot, whatever
+    // `state` reads (overlapping stops can leave it "stopped" mid-teardown).
+    if (this.pendingLaunch) { this.pendingLaunch = null; this.updateLifecycleButtons(); }
+    if (this.switching) this.switching.cancelled = true;
     if (this.state === "stopped") return;
-    this.pendingLaunch = null; // Stop cancels a queued launch
     if (await this.stopEmulator()) await this.bootPendingLaunch();
   }
 
@@ -2049,7 +2053,7 @@ export class EmulatorView {
     // A deliberate force-close ends any crash-recovery cycle — reset the budget.
     this.autoRelaunchCount = 0;
     this.clearAutoRelaunchResetTimer();
-    this.bootGen++; // invalidate any in-flight boot
+    const gen = ++this.bootGen; // invalidate any in-flight boot
     this.state = "stopping";
     this.status.textContent = "Stopping…";
     this.status.classList.remove("emu-status--live");
@@ -2065,12 +2069,17 @@ export class EmulatorView {
     } catch (err) {
       console.warn("[emu] stop() during force-close failed (ignored):", err);
     }
-    this.disconnectVnc();
-    this.state = "stopped";
-    this.status.textContent = "";
-    this.status.classList.remove("emu-status--live");
-    this.status.classList.remove("emu-status--dead");
-    this.updateLifecycleButtons();
+    // Only the newest owner of the view settles it: a newer stop, boot or chrome
+    // load since this teardown began owns `state` now, so a stale teardown that
+    // finishes late must not knock a newer boot (or stop) back to "stopped".
+    if (gen === this.bootGen) {
+      this.disconnectVnc();
+      this.state = "stopped";
+      this.status.textContent = "";
+      this.status.classList.remove("emu-status--live");
+      this.status.classList.remove("emu-status--dead");
+      this.updateLifecycleButtons();
+    }
     // The backend cleared its "loaded" set in teardown — refresh the App Library
     // so the "● loaded" pills disappear now that nothing is running.
     window.dispatchEvent(new Event("pebble-studio:apps-changed"));
@@ -2186,14 +2195,11 @@ export class EmulatorView {
       // A Launch clicked during that stop is queued for THIS watch (launchTarget),
       // and a launch already queued moves to it: the latest pick wins.
       if (this.state !== "stopped") {
-        const switching = { platform: platformId };
-        this.switching = switching;
         if (this.pendingLaunch) { this.pendingLaunch = { platform: platformId }; this.updateLifecycleButtons(); }
-        const newest = await this.stopEmulator();
-        if (this.switching !== switching) return; // a newer pick owns the switch now
-        this.switching = null;
+        const r = await this.stopForSwitch(platformId);
+        if (r === "superseded") return;
         this.loadChrome(platformId);
-        if (newest) await this.bootPendingLaunch();
+        if (r === "newest") await this.bootPendingLaunch();
         return;
       }
       this.loadChrome(platformId);
@@ -2203,13 +2209,29 @@ export class EmulatorView {
     // in-flight boot via bootGen) before booting the new chrome. The boot below
     // supersedes any queued launch.
     if (this.state !== "stopped") {
-      const switching = { platform: platformId };
-      this.switching = switching;
-      await this.stopEmulator();
-      if (this.switching !== switching) return; // a newer pick owns the switch now
-      this.switching = null;
+      const r = await this.stopForSwitch(platformId);
+      if (r === "superseded") return;
+      if (r === "cancelled") { this.loadChrome(platformId); return; } // Stop was clicked: no boot
     }
     await this.boot(platformId);
+  }
+
+  /**
+   * Stop the old watch on the way to `platformId` (a model switch). Resolves:
+   *  - "superseded": a newer pick owns the switch, or a boot already started
+   *    (a queued launch) — the caller does nothing more;
+   *  - "cancelled": Stop was clicked meanwhile — load the chrome, never boot;
+   *  - "newest" / "older": no newer stop started meanwhile (or one did).
+   */
+  private async stopForSwitch(platformId: PlatformId): Promise<"superseded" | "cancelled" | "newest" | "older"> {
+    const switching = { platform: platformId, cancelled: false };
+    this.switching = switching;
+    const newest = await this.stopEmulator();
+    if (this.switching !== switching) return "superseded";
+    this.switching = null;
+    if (this.state === "booting" || this.state === "live") return "superseded";
+    if (switching.cancelled) return "cancelled";
+    return newest ? "newest" : "older";
   }
 
   /**
