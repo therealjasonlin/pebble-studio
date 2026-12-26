@@ -577,4 +577,186 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
       expect(r.status).toBe(0);
     });
   });
+
+  describe("patch 21: pebble-tool emulator.py drops emu-control's fixed sleeps", () => {
+    // The fixture is vendor's emulator.py with every earlier Studio patch applied
+    // (1+2, 9, 10, 17b) and patch 21 absent.
+    const fixture = join(repo, "tests", "scripts", "fixtures", "pebble-tool-5.5.1-emulator.py");
+    const vendorPkg = join(repo, "vendor", "pebble-py", "Lib", "site-packages", "pebble_tool");
+    const noPkg = noVendor || skipNote(!existsSync(vendorPkg), `${vendorPkg} is missing: patch 21 probes skipped`);
+
+    function patchTimingCopy(dir: string) {
+      const file = join(dir, "emulator.py");
+      writeFileSync(file, readFileSync(fixture));
+      const r = spawnSync(python, ["-I", script, "--patch-emulator-timing", file], { encoding: "utf-8" });
+      return { file, r };
+    }
+    function withPatched(fn: (text: string) => void) {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch21-"));
+      try {
+        const { file, r } = patchTimingCopy(dir);
+        expect(r.status, r.stderr).toBe(0);
+        fn(readFileSync(file, "utf-8").replace(/\r\n/g, "\n"));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    const pristine = () => readFileSync(fixture, "utf-8").replace(/\r\n/g, "\n");
+    /** The body of `def name(` inside `cls` (up to the next method). */
+    function method(text: string, cls: string, name: string): string {
+      const start = text.indexOf(`\nclass ${cls}(`);
+      expect(start, cls).toBeGreaterThanOrEqual(0);
+      const next = text.indexOf("\nclass ", start + 1);
+      const body = text.slice(start, next < 0 ? undefined : next);
+      const m = body.indexOf(`    def ${name}(`);
+      expect(m, `${cls}.${name}`).toBeGreaterThanOrEqual(0);
+      const end = body.indexOf("\n    def ", m + 1);
+      return body.slice(m, end < 0 ? undefined : end);
+    }
+    const CODESPACES = /self\._spawn_websockify\(\)\n(?:[ \t]*#[^\n]*\n)*[ \t]*time\.sleep\(1\)/;
+
+    it.skipIf(noVendor)("patch 21 removes the codespaces sleep", () => {
+      expect(pristine()).toMatch(CODESPACES);
+      withPatched((text) => {
+        expect(text).not.toMatch(CODESPACES);
+        expect(method(text, "ManagedEmulatorTransport", "_spawn_processes")).not.toContain("time.sleep(");
+      });
+    });
+
+    it.skipIf(noVendor)("patch 21 shortens crash-check sleeps", () => {
+      withPatched((text) => {
+        for (const name of ["_spawn_qemu", "_spawn_websockify", "_spawn_pypkjs"]) {
+          const body = method(text, "ManagedEmulatorTransport", name);
+          expect(body, name).toMatch(/\n[ \t]*time\.sleep\(0\.05\)\n[ \t]*if process\.poll\(\) is not None:/);
+          expect(body.match(/time\.sleep\(/g), name).toHaveLength(1);
+        }
+        // Out of scope: the external-qemu transport's own pypkjs spawn is unchanged.
+        expect(method(text, "ExternalQemuTransport", "_spawn_pypkjs")).toMatch(/time\.sleep\(0\.5\)\n[ \t]*if process\.poll\(\) is not None:/);
+      });
+    });
+
+    it.skipIf(noVendor)("patch 21 connects first, sleeps between retries", () => {
+      withPatched((text) => {
+        const body = method(text, "ManagedEmulatorTransport", "connect");
+        expect(body).toContain("time.sleep(0.5 if i else 0)");
+        // The retry window stays 10 x 0.5 s: one extra (immediate) attempt.
+        expect(body).toContain("for i in range(11):");
+        expect(body).not.toContain("time.sleep(0.5)\n");
+        expect(method(text, "ExternalQemuTransport", "connect")).toContain("time.sleep(0.5)\n");
+      });
+    });
+
+    it.skipIf(noVendor)("patch 21 is idempotent", () => {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch21i-"));
+      try {
+        const { file, r: first } = patchTimingCopy(dir);
+        expect(first.status, first.stderr).toBe(0);
+        expect(first.stdout).not.toContain("[skip]");
+        const applied = first.stdout.split("\n").filter((l) => l.includes("[apply]"));
+        expect(applied.length).toBeGreaterThanOrEqual(6);
+        const once = readFileSync(file);
+        expect(once.toString("utf-8").split("Pebble Studio patch 21").length - 1).toBeGreaterThanOrEqual(6);
+        const c = spawnSync(python, ["-I", "-c", "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[1]+'.pyc', doraise=True)", file], { encoding: "utf-8" });
+        expect(c.status, c.stderr).toBe(0);
+        const second = spawnSync(python, ["-I", script, "--patch-emulator-timing", file], { encoding: "utf-8" });
+        expect(second.status, second.stderr).toBe(0);
+        const lines = second.stdout.split("\n").filter((l) => l.trim());
+        expect(lines.length).toBe(applied.length);
+        for (const l of lines) expect(l).toContain("[skip]");
+        expect(readFileSync(file).equals(once)).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    // Copies the vendor pebble_tool package to a temp dir, puts the fixture (patched
+    // or not) in as sdk/emulator.py, then drives it from a driver script.
+    function runProbe(patched: boolean, scenario: string): { out: string; status: number | null } {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch21s-"));
+      try {
+        cpSync(vendorPkg, join(dir, "pebble_tool"), { recursive: true });
+        rmSync(join(dir, "pebble_tool", "sdk", "__pycache__"), { recursive: true, force: true });
+        const target = join(dir, "pebble_tool", "sdk", "emulator.py");
+        writeFileSync(target, readFileSync(fixture));
+        if (patched) {
+          const ap = spawnSync(python, ["-I", script, "--patch-emulator-timing", target], { encoding: "utf-8" });
+          expect(ap.status, ap.stderr).toBe(0);
+        }
+        const driver = join(dir, "..", `pb-patch21-driver-${process.pid}-${Date.now()}.py`);
+        writeFileSync(driver, [
+          "import os, sys, subprocess, types, time",
+          "sys.path.insert(0, sys.argv[1])",
+          "import pebble_tool.sdk.emulator as E",
+          "assert E.__file__.startswith(sys.argv[1]), E.__file__",
+          "def boom(*a, **k): raise AssertionError('subprocess called: %r' % (a,))",
+          scenario,
+          "print('ok')",
+        ].join("\n"));
+        try {
+          const r = spawnSync(python, ["-I", driver, dir], { encoding: "utf-8" });
+          return { out: r.stdout + r.stderr, status: r.status };
+        } finally {
+          rmSync(driver, { force: true });
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    it.skipIf(noPkg)("pid check uses OpenProcess", () => {
+      const r = runProbe(true, [
+        "p = subprocess.Popen([sys.executable, '-I', '-c', 'pass']); p.wait()",
+        "gone = p.pid",
+        "E.subprocess = types.SimpleNamespace(run=boom, Popen=boom, check_output=boom, call=boom, check_call=boom)",
+        "for cls in (E.ManagedEmulatorTransport, E.ExternalQemuTransport):",
+        "    assert cls._is_pid_running(os.getpid()) is True, cls",
+        "    assert cls._is_pid_running(gone) is False, (cls, gone)",
+        "t0 = time.perf_counter()",
+        "for _ in range(50): E.ManagedEmulatorTransport._is_pid_running(os.getpid())",
+        "print('per-call ms %.3f' % ((time.perf_counter() - t0) * 1000 / 50))",
+      ].join("\n"));
+      expect(r.out).toContain("ok");
+      expect(r.status).toBe(0);
+    });
+
+    // A child that dies at once must still be reported as a launch failure, with the
+    // child's own output, exactly like the unpatched code reports it.
+    const CRASH = [
+      "class Dead(object):",
+      "    pid = 4242",
+      "    def poll(self): return 1",
+      "def check_output(cmd, **k): raise subprocess.CalledProcessError(1, cmd, output='boom: ' + cmd[2])",
+      "E.subprocess = types.SimpleNamespace(Popen=lambda *a, **k: Dead(), check_output=check_output,",
+      "    STDOUT=subprocess.STDOUT, CalledProcessError=subprocess.CalledProcessError, list2cmdline=subprocess.list2cmdline)",
+      "E.sdk_manager = types.SimpleNamespace(path_for_sdk=lambda v: sys.argv[1])",
+      "E.get_sdk_persist_dir = lambda p, v: sys.argv[1]",
+      "E.get_default_account = lambda: types.SimpleNamespace(is_logged_in=False)",
+      "E.pypkjs_env = lambda account: {}",
+      "for name in ('_spawn_websockify', '_spawn_pypkjs'):",
+      "    t = E.ManagedEmulatorTransport.__new__(E.ManagedEmulatorTransport)",
+      "    t.platform, t.version, t.qemu_port, t.qemu_serial_port, t.pypkjs_port = 'basalt', '4.9', 1, 2, 3",
+      "    t.websockify_pid = t.pypkjs_pid = None",
+      "    t0 = time.perf_counter()",
+      "    try:",
+      "        getattr(t, name)()",
+      "    except E.MissingEmulatorError as e:",
+      "        print('%s raised %r' % (name, str(e)))",
+      "    else:",
+      "        raise AssertionError(name + ' did not report the crash')",
+      "    assert t.websockify_pid is None and t.pypkjs_pid is None, name",
+      "    print('%s took %.2f s' % (name, time.perf_counter() - t0))",
+    ].join("\n");
+
+    it.skipIf(noPkg)("crash right after spawn is still caught", () => {
+      const before = runProbe(false, CRASH);
+      const after = runProbe(true, CRASH);
+      expect(before.status, before.out).toBe(0);
+      expect(after.status, after.out).toBe(0);
+      const raised = (o: string) => o.split("\n").filter((l) => l.includes(" raised "));
+      expect(raised(after.out)).toHaveLength(2);
+      expect(raised(after.out)).toEqual(raised(before.out));
+      expect(after.out).toContain("_spawn_websockify raised \"Couldn't launch websockify:\\nboom: websockify\"");
+      expect(after.out).toContain("_spawn_pypkjs raised \"Couldn't launch pypkjs:\\nboom: pypkjs\"");
+    });
+  });
 });
