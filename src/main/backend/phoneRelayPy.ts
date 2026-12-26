@@ -125,7 +125,7 @@ def _is_timeout(e):
 
 def run_session(sock, ws_connect, out):
     """Serve one phone connection. Returns the reason it ended."""
-    state = {'reason': None, 'ws': None, 'open': False}
+    state = {'reason': None, 'ws': None, 'open': False, 'tx_seq': 0}
     done = threading.Event()
     lock = threading.Lock()
     phone_lock = threading.Lock()
@@ -147,7 +147,6 @@ def run_session(sock, ws_connect, out):
             sock.sendall(data)
 
     def sender():
-        seq = 0
         try:
             while True:
                 with lock:
@@ -156,7 +155,8 @@ def run_session(sock, ws_connect, out):
                     if done.is_set():
                         return
                     chunk = outq.pop(0)
-                seq = next_seq(seq)
+                    state['tx_seq'] = next_seq(state['tx_seq'])
+                    seq = state['tx_seq']
                 data = frame('P', seq, b'\x01' + chunk)
                 acked.clear()
                 pending['seq'] = seq
@@ -172,6 +172,8 @@ def run_session(sock, ws_connect, out):
                         end('send-timeout')
                         return
                 pending['seq'] = None
+        except socket.timeout:
+            end('send-timeout')
         except OSError:
             end('closed')
         except Exception as e:
@@ -206,15 +208,18 @@ def run_session(sock, ws_connect, out):
     accepted = time.monotonic()
     threads = []
     try:
-        sock.settimeout(0.25)
+        # Sends block (up to SEND_TIMEOUT_S, so a phone that stops reading during a long install
+        # doesn't end the session or cut a frame in half); the read wait is select()'s 0.25 s.
+        sock.settimeout(SEND_TIMEOUT_S)
         while not done.is_set():
             if not state['open'] and time.monotonic() - accepted > OPEN_TIMEOUT_S:
                 end('closed')
                 break
             try:
+                ready, _, _ = select.select([sock], [], [], 0.25)
+                if not ready:
+                    continue
                 data = sock.recv(4096)
-            except socket.timeout:
-                continue
             except OSError:
                 end('closed')
                 break
@@ -264,6 +269,11 @@ def run_session(sock, ws_connect, out):
                     continue
                 kind = payload[0]
                 if kind == 2:
+                    # a repeat open restarts the link: fresh sequence and reassembly state
+                    last_seq = None
+                    reasm = PpReassembler()
+                    with lock:
+                        state['tx_seq'] = 0
                     to_phone(frame('P', 0, b'\x02'))
                 elif kind == 3:
                     end('phone-closed')
@@ -275,6 +285,8 @@ def run_session(sock, ws_connect, out):
                         except Exception:
                             end('emulator-closed')
                             break
+    except socket.timeout:
+        end('send-timeout')
     except OSError:
         end('closed')
     except Exception as e:
@@ -332,7 +344,7 @@ def main():
 
     def ws_connect():
         import websocket
-        return websocket.create_connection('ws://127.0.0.1:%d/' % args.port)
+        return websocket.create_connection('ws://127.0.0.1:%d/' % args.port, timeout=5)
 
     threading.Thread(target=_watch_stdin, daemon=True).start()
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

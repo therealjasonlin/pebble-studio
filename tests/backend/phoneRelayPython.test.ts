@@ -17,10 +17,13 @@ m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
 class Phone:
-    def __init__(self, s):
+    def __init__(self, s, paused=False):
         self.s = s; self.p = m.FrameParser(); self.q = queue.Queue(); self.seen = []
+        self.go = threading.Event()
+        if not paused: self.go.set()
         threading.Thread(target=self._rd, daemon=True).start()
     def _rd(self):
+        self.go.wait()
         while True:
             try:
                 d = self.s.recv(4096)
@@ -70,14 +73,18 @@ def wait(pred, timeout=5):
         assert time.time() < end, 'timed out waiting'
         time.sleep(0.02)
 
-def start_session(serve=()):
+def start_session(serve=(), paused=False, small_buffers=False, connect_error=None):
     a, b = socket.socketpair()
+    if small_buffers:
+        a.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024)
+        b.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
     wss = []; lines = []; res = {}
     def connect():
+        if connect_error: raise ConnectionRefusedError(connect_error)
         w = FakeWs(serve); wss.append(w); return w
     t = threading.Thread(target=lambda: res.setdefault('r', m.run_session(a, connect, lines.append)), daemon=True)
     t.start()
-    return Phone(b), wss, lines, res, t
+    return Phone(b, paused), wss, lines, res, t
 `;
 
 function runProbe(body: string) {
@@ -108,6 +115,9 @@ describe("PHONE_RELAY_PY source", () => {
     expect(PHONE_RELAY_PY).toContain('if __name__ == "__main__":');
     expect(PHONE_RELAY_PY).toContain("127.0.0.1");
     expect(PHONE_RELAY_PY).not.toContain("0.0.0.0");
+  });
+  it("bounds the pypkjs connect with a timeout", () => {
+    expect(PHONE_RELAY_PY).toContain("create_connection('ws://127.0.0.1:%d/' % args.port, timeout=5)");
   });
   it("has no test-only hooks", () => {
     expect(PHONE_RELAY_PY).not.toContain("FAKE");
@@ -279,6 +289,70 @@ assert res.get('r') == 'emulator-closed', res
 assert lines == ['CONNECTED', 'DISCONNECTED emulator-closed'], lines
 ph.pump(2)
 assert ph.seen[-1] is None, ph.seen
+`));
+  }, T);
+
+  it("a phone that stops reading for a while does not end the session", () => {
+    expectOk(runProbe(String.raw`
+m.RESEND_S = 0.0005
+body = bytes(range(256)) * 8
+WATCH = (2040).to_bytes(2, 'big') + b'\x00\x10' + body[:2040]
+slices = [WATCH[i:i + 511] for i in range(0, len(WATCH), 511)]
+ph, wss, lines, res, t = start_session([b'\x00' + WATCH], paused=True, small_buffers=True)
+ph.send('P', 0, b'\x02')
+wait(lambda: lines == ['CONNECTED'])
+time.sleep(2.0)
+assert t.is_alive() and 'r' not in res, (res, lines)
+ph.go.set()
+for i, sl in enumerate(slices):
+    ph.until(('P', i + 1, b'\x01' + sl), timeout=10)
+    ph.send('A', 0, bytes([i + 1]))
+assert t.is_alive() and 'r' not in res, (res, lines)
+assert lines == ['CONNECTED'], lines
+ph.send('P', 0, b'\x03')
+t.join(10)
+assert res.get('r') == 'phone-closed', res
+`));
+  }, T);
+
+  it("a pypkjs connect failure prints ERR and closes the phone socket", () => {
+    expectOk(runProbe(String.raw`
+ph, wss, lines, res, t = start_session(connect_error='boom')
+ph.send('P', 0, b'\x02')
+t.join(5)
+assert res.get('r') == 'error', res
+assert len(lines) == 1 and lines[0].startswith('ERR ') and 'boom' in lines[0], lines
+ph.pump(2)
+assert ph.seen == [None], ph.seen
+`));
+  }, T);
+
+  it("a repeat open while open starts the sequence state fresh", () => {
+    expectOk(runProbe(String.raw`
+PKT = b'\x00\x01\x00\x10\x00'
+W1 = b'\x00\x01\x00\x20\x01'
+W2 = b'\x00\x01\x00\x20\x02'
+ph, wss, lines, res, t = start_session()
+ph.send('P', 0, b'\x02')
+ph.until(('P', 0, b'\x02'))
+ws = wss[0]
+ws.q.put(b'\x00' + W1)
+ph.until(('P', 1, b'\x01' + W1))
+ph.send('A', 0, b'\x01')
+ph.send('P', 1, b'\x01' + PKT)
+ph.until(('A', 0, b'\x01'))
+ph.send('P', 2, b'\x01' + PKT[:3])
+ph.until(('A', 0, b'\x02'))
+ph.send('P', 0, b'\x02')
+ph.until(('P', 0, b'\x02'), count=2)
+ph.send('P', 1, b'\x01' + PKT)
+ph.until(('A', 0, b'\x01'), count=2)
+wait(lambda: ws.sent.count(b'\x01' + PKT) == 2)
+assert ws.sent == [b'\x10\x01', b'\x01' + PKT, b'\x01' + PKT], ws.sent
+ws.q.put(b'\x00' + W2)
+ph.until(('P', 1, b'\x01' + W2))
+assert lines == ['CONNECTED'], lines
+assert len(wss) == 1
 `));
   }, T);
 
