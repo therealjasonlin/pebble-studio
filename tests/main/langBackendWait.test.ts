@@ -25,7 +25,7 @@ describe("makeGatedLangGetter (startup race)", () => {
     expect(await get()).toBeNull();
     expect(build).not.toHaveBeenCalled();
   });
-  it("returns null (no hang) when init fails and the gate is released", async () => {
+  it("init succeeded with no kind returns null", async () => {
     const gate = makeReadyGate();
     const get = makeGatedLangGetter({ gate, getKind: () => null, build: async () => ({}), timeoutMs: 15000 });
     const p = get();

@@ -1,3 +1,6 @@
+/** Answer for a request that gave up waiting on backend:init (shared by the gated handlers). */
+export const STILL_STARTING = "Still starting — try again in a moment";
+
 /**
  * A one-shot "backend ready" gate. Renderer-triggered handlers that depend on the
  * backend kind (set by `backend:init`) await `wait()` so a request that arrives

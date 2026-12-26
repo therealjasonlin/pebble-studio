@@ -182,6 +182,18 @@ describe("music:setEnabled handler", () => {
     expect(await p).toMatchObject({ enabled: true, running: true });
     expect(spawnHelper).toHaveBeenCalledTimes(1);
   });
+  it("music:setEnabled timeout keeps the pref", async () => {
+    vi.useFakeTimers();
+    const gate = makeReadyGate();
+    const { b, prefs } = mk({ kind: "other", pcMusic: true });
+    const setEnabled = vi.spyOn(b, "setEnabled");
+    const handler = makeMusicSetEnabled({ music: b, gate, paused: () => null, timeoutMs: 15000 });
+    const p = handler(true);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(await p).toMatchObject({ error: "Still starting — try again in a moment" });
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(prefs.pcMusic()).toBe(true);
+  });
   it("a paused phone refuses turning it on without waiting", async () => {
     const gate = makeReadyGate();
     const { b, spawnHelper } = mk();

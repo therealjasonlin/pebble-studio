@@ -1,6 +1,6 @@
 import type { MusicStatus, MusicTrack } from "../../shared/phone.js";
 import { musicTrack, type PluginFixturesStore } from "./pluginFixtures.js";
-import type { ReadyGate } from "../readyGate.js";
+import { STILL_STARTING, type ReadyGate } from "../readyGate.js";
 
 export const MUSIC_STOPPED = "Music from this PC stopped. Turn it off and on to retry.";
 export const MUSIC_NEEDS_NATIVE = "Music from this PC needs the native Windows backend.";
@@ -131,7 +131,8 @@ export class MusicBridge {
 /**
  * The `music:setEnabled` handler body. Turning it on is refused while a real phone is
  * connected (`paused`), then waits (bounded) for backend:init so backendKind() is
- * known; a failed init answers with its real error.
+ * known. Turning it on after a timeout answers STILL_STARTING, and after a failed
+ * init answers with that init's real error; neither touches the pref.
  */
 export function makeMusicSetEnabled(deps: {
   music: Pick<MusicBridge, "setEnabled" | "status">;
@@ -141,9 +142,14 @@ export function makeMusicSetEnabled(deps: {
 }): (on: unknown) => Promise<MusicStatus> {
   return async (on) => {
     if (on === true) { const p = deps.paused(); if (p) return { ...deps.music.status(), error: p }; } // turning it off is still allowed
-    await deps.gate.wait(deps.timeoutMs);
-    const failed = deps.gate.error();
-    if (failed && on === true) return { ...deps.music.status(), error: failed };
-    return deps.music.setEnabled(on === true);
+    const ready = await deps.gate.wait(deps.timeoutMs);
+    if (on === true) {
+      // backendKind() is unknown until init finishes: never let a slow init read as
+      // "not native" (that would clear the user's saved pref).
+      if (!ready) return { ...deps.music.status(), error: STILL_STARTING };
+      const failed = deps.gate.error();
+      if (failed) return { ...deps.music.status(), error: failed };
+    }
+    return deps.music.setEnabled(on === true); // turning it off needs no backend kind
   };
 }

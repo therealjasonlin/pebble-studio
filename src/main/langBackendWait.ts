@@ -1,11 +1,11 @@
 import type { DriverKind } from "./backend/driverFactory.js";
-import type { ReadyGate } from "./readyGate.js";
+import { STILL_STARTING, type ReadyGate } from "./readyGate.js";
 
 /** How long a renderer request waits for backend:init before answering anyway. */
 export const BACKEND_READY_TIMEOUT_MS = 15_000;
 
 /** Shown when backend:init hasn't finished within the wait (not the not-supported copy). */
-export const LANG_STILL_STARTING = "Still starting — try again in a moment";
+export const LANG_STILL_STARTING = STILL_STARTING;
 
 /**
  * Builds the language-controller getter: waits (bounded) for backend:init, then
