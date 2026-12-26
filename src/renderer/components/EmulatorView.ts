@@ -391,8 +391,11 @@ export class EmulatorView {
   private liveSunlight = localStorage.getItem(LIVE_SUNLIGHT_KEY) === "true";
   private sunlightRaf: number | null = null;
   private sunlightScratch: HTMLCanvasElement | null = null;
+  /** Frame signature (+ size) of the last drawn overlay; null forces the next redraw. */
+  private sunlightLastSig: string | null = null;
   private readonly onLiveSunlightChanged = (): void => {
     this.liveSunlight = localStorage.getItem(LIVE_SUNLIGHT_KEY) === "true";
+    this.sunlightLastSig = null; // settings changed: redraw even if the frame is static
     this.syncSunlightOverlay();
   };
 
@@ -1601,6 +1604,7 @@ export class EmulatorView {
   private teardownSunlightOverlay(): void {
     const overlay = this.screenHost.querySelector<HTMLCanvasElement>("#emu-sunlight");
     if (overlay) overlay.remove();
+    this.sunlightLastSig = null;
     const vncCanvas = this.findVncCanvas();
     if (vncCanvas) restoreCanvasFromSunlightOverlay(vncCanvas);
   }
@@ -1621,9 +1625,19 @@ export class EmulatorView {
       overlay.id = "emu-sunlight";
       overlay.className = "emu-sunlight";
       this.screenHost.appendChild(overlay);
+      this.sunlightLastSig = null;
     }
     if (src && src.width > 0 && src.height > 0) {
       const w = src.width, h = src.height;
+      // Skip the full-frame read/LUT/write when nothing changed (same cheap
+      // signature the FPS sampler uses; size is part of the key so a resize
+      // redraws). A null signature (unreadable) always redraws.
+      const sig = this.sampleCanvasSignature();
+      const key = sig === null ? null : `${w}x${h}:${sig}`;
+      if (key !== null && key === this.sunlightLastSig) {
+        this.sunlightRaf = requestAnimationFrame(this.drawSunlightFrame);
+        return;
+      }
       if (overlay.width !== w) overlay.width = w;
       if (overlay.height !== h) overlay.height = h;
       if (!this.sunlightScratch) this.sunlightScratch = document.createElement("canvas");
@@ -1642,6 +1656,7 @@ export class EmulatorView {
           // source canvas hit-testable so noVNC still receives touch/click input
           // (the overlay is pointer-events:none and events fall through to it).
           hideCanvasForSunlightOverlay(src);
+          this.sunlightLastSig = key;
         } catch { /* tainted/transient — skip this frame */ }
       }
     }
