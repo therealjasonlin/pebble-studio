@@ -1411,7 +1411,7 @@ export class EmulatorView {
 
   /** Filter the emulator log to lines containing any of the given terms (case-insensitive),
    * or clear it with null. A filter opens the panel so the result is visible. */
-  setLogFilter(text: string | string[] | null): void {
+  setLogFilter(text: string | string[] | null): boolean {
     const terms = (text === null ? [] : Array.isArray(text) ? text : [text])
       .map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0);
     this.emuLogFilter = terms.length > 0 ? terms : null;
@@ -1419,6 +1419,8 @@ export class EmulatorView {
     if (this.emuLogFilter && this.emuLogsEnabled) this.setEmuLogsExpanded(true);
     else if (this.emuLogsExpanded) this.renderEmuLog();
     this.renderEmuLogSummary();
+    // False when a filter was asked for but the log panel is switched off in Settings.
+    return this.emuLogFilter === null || this.emuLogsEnabled;
   }
 
   private visibleEmuLogLines(): string[] {

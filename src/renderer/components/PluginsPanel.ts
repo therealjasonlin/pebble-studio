@@ -100,7 +100,9 @@ export function createPluginsPanel(
   };
 
   pick.addEventListener("click", () => {
-    void api.pickPbw().then((paths) => (paths.length > 0 ? install(paths) : undefined));
+    api.pickPbw()
+      .then((paths) => (paths.length > 0 ? install(paths) : undefined))
+      .catch((err: unknown) => { showToast({ message: ipcMessage(err) || "Couldn't open the file picker." }); });
   });
 
   // Files dragged anywhere over the inspector light the zone; dropping installs.
@@ -186,6 +188,7 @@ export function createPluginsPanel(
       return;
     }
     const sections: HTMLElement[] = [];
+    if (res.rows.length === 0) sections.push(el("p", "plug-empty", "No plugins yet. Drop a .pbw with a plugin to add one."));
     for (const g of GROUPS) {
       const rows = res.rows.filter((r) => r.kind === g.kind);
       if (rows.length === 0) continue;
@@ -205,6 +208,7 @@ export function createPluginsPanel(
   async function refresh(): Promise<void> {
     try {
       paint(await api.pluginsList());
+      if (phoneView) void phoneView.refresh();
     } catch (err) {
       groupsEl.replaceChildren(el("p", "plug-error", err instanceof Error ? err.message : "Couldn't load plugins"));
     }

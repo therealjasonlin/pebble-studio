@@ -9,6 +9,9 @@ export interface SwitchControl {
 export function switchControl(opts: {
   label: string;
   checked: boolean;
+  /** Words shown beside the track (default "On" / "Off"). */
+  onWord?: string;
+  offWord?: string;
   onChange(on: boolean): void;
 }): SwitchControl {
   const el = document.createElement("div");
@@ -45,7 +48,7 @@ export function switchControl(opts: {
   const paint = (): void => {
     btn.setAttribute("aria-checked", String(checked));
     el.classList.toggle("is-on", checked);
-    word.textContent = checked ? "On" : "Off";
+    word.textContent = checked ? (opts.onWord ?? "On") : (opts.offWord ?? "Off");
   };
 
   btn.addEventListener("click", () => {

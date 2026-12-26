@@ -162,8 +162,14 @@ describe("PhoneDataView", () => {
     expect(call[1][0]).toMatchObject({ name: "Standup", allDay: false });
     btn(form("calendar"), "Add event").click();
     expect(form("calendar").querySelectorAll('[data-field="name"]').length).toBe(1);
+    btn(form("calendar"), "Add event").click();
+    expect(form("calendar").querySelectorAll('[aria-label="Delete event"]').length).toBe(2);
+    type(form("calendar").querySelectorAll<HTMLInputElement>('[data-field="name"]')[1], "Second");
     form("calendar").querySelector<HTMLElement>('[aria-label="Delete event"]')!.click();
-    expect(form("calendar").querySelector('[data-field="name"]')).toBeNull();
+    const left = form("calendar").querySelectorAll<HTMLInputElement>('[data-field="name"]');
+    expect(left.length).toBe(1);
+    expect(left[0].value).toBe("Second");
+    expect(form("calendar").querySelectorAll('[aria-label="Delete event"]').length).toBe(1);
   });
 
   it("untrusted text goes through textContent", async () => {
@@ -227,5 +233,102 @@ describe("PhoneDataView: base rev after watch changes", () => {
     await settle();
     expect(api.fixturesSaveAll).toHaveBeenLastCalledWith(expect.any(String), 3, true);
     expect(json.querySelector(".pd-error")!.textContent).toBe("Disk full");
+  });
+});
+
+describe("PhoneDataView: polish", () => {
+  it("JSON save repaints only clean forms", async () => {
+    await mount(state({ rev: 3 }));
+    type(field("phone", "cell"), "LTE-typed");
+    const ta = document.querySelector<HTMLTextAreaElement>(".pd-json textarea")!;
+    ta.value = "{}";
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    btn(document.querySelector<HTMLElement>(".pd-json")!, "Save").click();
+    await settle();
+    expect(api.fixturesSaveAll).toHaveBeenCalled();
+    expect(field("phone", "cell").value).toBe("LTE-typed");
+    // a clean form still repaints
+    expect(field("weather", "name").value).toBe("Palo Alto");
+  });
+
+  it("turning PC music on with dirty Music fields keeps them until confirmed", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await mount();
+    type(field("music", "title"), "Typed title");
+    const sw = form("music").querySelector<HTMLElement>(".ui-switch__btn")!;
+    sw.click();
+    await settle();
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(api.musicSetEnabled).not.toHaveBeenCalled();
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    expect(field("music", "title").value).toBe("Typed title");
+    expect(field("music", "title").disabled).toBe(false);
+    // confirming goes ahead
+    confirmSpy.mockReturnValue(true);
+    sw.click();
+    await settle();
+    expect(api.musicSetEnabled).toHaveBeenCalledWith(true);
+    confirmSpy.mockRestore();
+  });
+
+  it("PC music on a clean Music form needs no confirm", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await mount();
+    form("music").querySelector<HTMLElement>(".ui-switch__btn")!.click();
+    await settle();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(api.musicSetEnabled).toHaveBeenCalledWith(true);
+    confirmSpy.mockRestore();
+  });
+
+  it("the PC-music switch shows the WSL refusal and stays off", async () => {
+    await mount();
+    api.musicSetEnabled.mockResolvedValueOnce({ enabled: false, running: false, track: null, error: "Music from this PC needs the native Windows backend." });
+    const sw = form("music").querySelector<HTMLElement>(".ui-switch__btn")!;
+    sw.click();
+    await settle();
+    expect(form("music").textContent).toContain("Music from this PC needs the native Windows backend.");
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    expect(field("music", "title").disabled).toBe(false);
+  });
+
+  it("sim toggle refreshes the Weather form", async () => {
+    const view = await mount();
+    expect(field("weather", "name")).not.toBeNull();
+    api.simGet.mockResolvedValue({ enabled: true });
+    await view.refresh();
+    expect(form("weather").textContent).toContain("Follows Simulated location and weather in Emulator");
+    expect(field("weather", "name")).toBeNull();
+    api.simGet.mockResolvedValue({ enabled: false });
+    await view.refresh();
+    expect(field("weather", "name")).not.toBeNull();
+  });
+
+  it("refresh keeps a dirty form's typed value", async () => {
+    const view = await mount();
+    type(field("phone", "cell"), "Typed");
+    await view.refresh();
+    expect(field("phone", "cell").value).toBe("Typed");
+  });
+
+  it("fixtures state.error shows inline and clears when it goes away", async () => {
+    await mount();
+    fixturesCb(state({ rev: 2, error: "fixtures.json line 3: bad" }));
+    await settle();
+    const le = document.querySelector<HTMLElement>(".pd-load-error")!;
+    expect(le.hidden).toBe(false);
+    expect(le.textContent).toBe("fixtures.json line 3: bad");
+    fixturesCb(state({ rev: 3 }));
+    await settle();
+    expect(le.hidden).toBe(true);
+  });
+
+  it("a save the main process rejects for its shape shows the error inline", async () => {
+    await mount();
+    type(field("phone", "cell"), "x");
+    api.fixturesSaveForm.mockResolvedValueOnce({ ok: false, error: "Phone data has the wrong shape." });
+    btn(form("phone"), "Save").click();
+    await settle();
+    expect(form("phone").querySelector(".pd-error:not([hidden])")!.textContent).toBe("Phone data has the wrong shape.");
   });
 });

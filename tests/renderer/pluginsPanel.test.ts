@@ -119,4 +119,29 @@ describe("plugins tab", () => {
     expect(panel.phoneDataEl.hidden).toBe(false);
     expect(panel.el.querySelector<HTMLElement>(".plug-installed")!.hidden).toBe(true);
   });
+
+  it("plugins empty state", async () => {
+    const { panel } = mount({ rows: [], running: true });
+    await panel.refresh();
+    expect(panel.el.textContent).toContain("No plugins yet. Drop a .pbw with a plugin to add one.");
+  });
+
+  it("pickPbw rejection shows an error", async () => {
+    const { panel } = mount();
+    await panel.refresh();
+    studio.pickPbw.mockRejectedValue(new Error("Error invoking remote method 'plugins:pick': Error: Couldn't open the file picker."));
+    panel.el.querySelector<HTMLElement>(".plug-pick")!.click();
+    await settle();
+    expect(document.querySelector(".toast__msg")!.textContent).toBe("Couldn't open the file picker.");
+  });
+
+  it("refresh also refreshes the Phone data view once it exists", async () => {
+    const { panel } = mount();
+    panel.showPhoneData();
+    await settle();
+    const before = studio.fixturesGet.mock.calls.length;
+    await panel.refresh();
+    await settle();
+    expect(studio.fixturesGet.mock.calls.length).toBeGreaterThan(before);
+  });
 });
