@@ -260,7 +260,8 @@ describe("trackConfigWindow", () => {
     const mk = () => {
       const w = Object.assign(new EventEmitter(), { destroyed: false, closes: 0,
         isDestroyed() { return this.destroyed; },
-        close() { this.closes++; this.destroyed = true; this.emit("closed"); } });
+        close() { this.closes++; this.destroyed = true; this.emit("closed"); },
+        destroy() { this.close(); } });
       return w;
     };
     const a = mk(); const b = mk();
@@ -269,5 +270,19 @@ describe("trackConfigWindow", () => {
     closeConfigPageWindows();
     expect(a.closes).toBe(1);
     expect(b.closes).toBe(1);
+  });
+});
+
+describe("closeConfigPageWindows can't be vetoed", () => {
+  it("destroys a window whose page blocks close() with beforeunload", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { trackConfigWindow, closeConfigPageWindows } = await import("../../src/main/clayWindow.js");
+    const w = Object.assign(new EventEmitter(), { destroyed: false,
+      isDestroyed() { return this.destroyed; },
+      close() { /* page's beforeunload vetoes the close */ },
+      destroy() { this.destroyed = true; this.emit("closed"); } });
+    trackConfigWindow(w as never);
+    closeConfigPageWindows();
+    expect(w.destroyed).toBe(true);
   });
 });

@@ -327,15 +327,18 @@ export function configUuidFromUrl(url: string): string | null {
 }
 
 /** Register a window that closeConfigPageWindows() must close; forgotten once closed. */
-export function trackConfigWindow(win: Pick<BrowserWindow, "on" | "isDestroyed" | "close">): void {
+export function trackConfigWindow(win: Pick<BrowserWindow, "on" | "isDestroyed" | "destroy">): void {
   openConfigWindows.add(win as BrowserWindow);
   win.on("closed", () => { openConfigWindows.delete(win as BrowserWindow); });
 }
 
 /** Close every open config page or Clay window (emulator teardown). */
 export function closeConfigPageWindows(): void {
+  // destroy(), not close(): an untrusted page can veto close() with beforeunload and
+  // outlive its pypkjs. destroy() still emits "closed", so each window's cancel /
+  // resolve handler fires and removes it from the set.
   for (const w of [...openConfigWindows]) {
-    try { if (!w.isDestroyed()) w.close(); } catch { /* already gone */ }
+    try { if (!w.isDestroyed()) w.destroy(); } catch { /* already gone */ }
   }
   openConfigWindows.clear();
 }
