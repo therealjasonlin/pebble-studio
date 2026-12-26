@@ -552,7 +552,7 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
 
     const p = cachePath(hw, fwVersion);
     const cached = await readCache(p);
-    if (cached && now() - cached.fetchedAt < CACHE_TTL_MS) {
+    if (cached && cached.entries.length > 0 && now() - cached.fetchedAt < CACHE_TTL_MS) {
       return { entries: cached.entries }; // fresh cache — no network
     }
 
@@ -561,8 +561,11 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
       const res = await withTimeout((signal) => doFetch(url, { signal }), HTTP_TIMEOUT_MS);
       if (!res.ok) { await discardBody(res); throw new Error(`catalog HTTP ${res.status}`); }
       const entries = reduceCatalog(JSON.parse(await res.text()));
-      await fs.mkdirp(catalogDir).catch(() => {});
-      await atomicWrite(p, JSON.stringify({ fetchedAt: now(), entries })).catch(() => {});
+      // An empty result is never cached: it is more likely a bad parse or outage than the truth.
+      if (entries.length > 0) {
+        await fs.mkdirp(catalogDir).catch(() => {});
+        await atomicWrite(p, JSON.stringify({ fetchedAt: now(), entries })).catch(() => {});
+      }
       return { entries };
     } catch (e) {
       // Network/parse failure: serve any cache regardless of age; else unavailable.

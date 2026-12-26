@@ -850,3 +850,26 @@ describe("rebble wrapped catalog", () => {
     });
   }
 });
+
+describe("empty rebble catalog is never trusted", () => {
+  const cacheFile = winPath.join(USER, "lang-packs", "catalog", "snowy_dvt-4.4.2.json");
+  const live = { languages: [{ ISOLocal: "es_ES", file: "https://binaries.rebble.io/lp/a.pbl", name: "Spanish", localName: "Español", version: 3 }] };
+
+  it("fresh empty rebble cache is refetched", async () => {
+    const m = memFs();
+    m.files.set(cacheFile, Buffer.from(JSON.stringify({ fetchedAt: 1_000_000, entries: [] })));
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(live));
+    const { ctl } = make({ fs: m.fs, fetchFn });
+    const res = await ctl.fetchCatalog("basalt", "4.4.2");
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(res.entries.map((e) => e.isoLocal)).toEqual(["es_ES"]);
+  });
+
+  it("empty rebble catalog is not cached", async () => {
+    const m = memFs();
+    const { ctl } = make({ fs: m.fs, fetchFn: async () => jsonResponse({ languages: [] }) });
+    const res = await ctl.fetchCatalog("basalt", "4.4.2");
+    expect(res.entries).toEqual([]);
+    expect(await m.fs.exists(cacheFile)).toBe(false);
+  });
+});
