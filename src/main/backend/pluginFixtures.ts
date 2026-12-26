@@ -405,11 +405,11 @@ export class PluginFixturesStore {
     }
     // While PC music is on, music/track holds the PC's track, never the user's form value: don't adopt it as the draft.
     if (seen.some((k) => k === "music/track" || k.startsWith("watch/")) && !this.fs.existsSync(this.file + ".pcmusic")) this.musicDraftFromFile();
-    // Everything up to the end of the file is consumed: truncate so it can't grow forever. A reader sees the size shrink.
-    // The PC-music helper tails this same file with its own offset: while its marker exists, don't truncate, or presses
-    // it hasn't read yet are lost.
-    // Lost-line window: a line appended between our read and the truncate is dropped with the rest. That is accepted:
-    // rotation happens once per EVENTS_ROTATE_BYTES, the window is a few microseconds, and that key's next change is seen.
+    // Everything up to the end of the file is consumed, so rotate it to keep it from growing forever. A reader sees the size shrink.
+    // Without PC music the file is truncated. While the PC-music marker exists its helper tails this file with its own
+    // offset, so we keep the last 64 KiB (line-aligned) and write the `.events.rot` sidecar first; see rotateKeepingTail.
+    // Lost-line window: a line appended between our read and the rewrite/truncate is dropped. That is accepted: rotation
+    // happens once per EVENTS_ROTATE_BYTES, the window is a few microseconds, and that key's next change is seen.
     if (r.size >= EVENTS_ROTATE_BYTES && this.eventsOffset >= r.size) {
       try {
         if (!this.fs.existsSync(this.file + ".pcmusic")) { this.fs.truncateSync(events); this.eventsOffset = 0; }
@@ -418,17 +418,27 @@ export class PluginFixturesStore {
     }
     return seen;
   }
-  /** PC music is on: keep the last EVENTS_KEEP_TAIL_BYTES starting at a line boundary, so no partial line stays. The marker file is untouched. */
+  /**
+   * PC music is on: keep the last EVENTS_KEEP_TAIL_BYTES starting at a line boundary, so no partial line stays. The marker
+   * file is untouched. The PC-music helper has its own read offset, so BEFORE the rewrite we write `<events>.rot`
+   * ({"dropped": n}: the bytes removed from the front of the old file); the helper maps its offset with it and keeps
+   * reading unread lines. Lines appended between our read and the rewrite are lost (a short window, once per
+   * EVENTS_ROTATE_BYTES); the helper's mapping tolerates that by waiting for the file to reach the mapped offset.
+   */
   private rotateKeepingTail(events: string, size: number): void {
-    // One extra byte in front tells whether the window already starts at a line start.
-    const { data } = this.fs.readRange(events, size - EVENTS_KEEP_TAIL_BYTES - 1);
+    const readStart = size - EVENTS_KEEP_TAIL_BYTES - 1; // one extra byte in front: is the window already at a line start?
+    const { data } = this.fs.readRange(events, readStart);
     let tail = data.subarray(1);
+    let skipped = 1;
     if (data[0] !== 0x0a) {
       const nl = tail.indexOf(0x0a);
+      skipped = nl < 0 ? data.length : 1 + nl + 1;
       tail = nl < 0 ? Buffer.alloc(0) : tail.subarray(nl + 1);
     }
+    this.fs.writeFileSync(events + ".rot", JSON.stringify({ dropped: readStart + skipped }));
     this.fs.writeFileSync(events, tail.toString("utf-8"));
-    this.eventsOffset = tail.length; // consumed: don't re-report them
+    // Only the bytes up to the old size were consumed; anything appended after is still unread.
+    this.eventsOffset = Math.max(0, tail.length - Math.max(0, data.length - (size - readStart)));
   }
   private musicDraftFromFile(): void {
     try {

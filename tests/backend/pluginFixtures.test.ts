@@ -412,6 +412,31 @@ describe("PluginFixturesStore v3.4.1 hardening", () => {
     expect(store.pollWatchEvents()).toEqual(["phone/phone_state"]);
   });
 
+  it("rotation writes the dropped-bytes sidecar", () => {
+    const order: string[] = [];
+    const base = spyFs().fs;
+    const fs: FsLike = {
+      ...base,
+      writeFileSync: (p, d) => { order.push(p.endsWith(".events.rot") ? "rot" : p.endsWith(".events") ? "events" : "other"); base.writeFileSync(p, d); },
+    };
+    const { store, file } = mk({ fs });
+    const lines: string[] = [];
+    let total = 0;
+    for (let i = 0; total < EVENTS_ROTATE_BYTES + 1000; i++) {
+      const l = JSON.stringify({ t: i, by: "watch", keys: ["music/track"] }) + "\n";
+      lines.push(l); total += l.length;
+    }
+    appendFileSync(file + ".events", lines.join(""));
+    const oldSize = nodeFs.statSync(file + ".events").size;
+    store.setPcMusicMarker(true);
+    order.length = 0;
+    store.pollWatchEvents();
+    const kept = nodeFs.statSync(file + ".events").size;
+    const rot = JSON.parse(nodeFs.readFileSync(file + ".events.rot", "utf-8"));
+    expect(rot).toEqual({ dropped: oldSize - kept });
+    expect(order.filter((o) => o !== "other")).toEqual(["rot", "events"]);
+  });
+
   it("writeKeyRaw first write applies the single Studio weather location", () => {
     const { store, file } = mk();
     store.noteSim(SIM_OFF);

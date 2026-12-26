@@ -777,12 +777,23 @@ class PushState:
         self.retry_at = self.now() + self.delay
 
 def tail_events(path, offset):
-    # -> (action events, new offset). A file shorter than offset was rotated: Studio keeps the already-read tail,
-    # so skip to its end and replay nothing (replaying would re-fire old play/pause/next presses).
+    # -> (action events, new offset). A file shorter than offset was rotated: Studio wrote <path>.rot ({"dropped": n},
+    # the bytes it removed from the front) before rewriting, so resume at offset - n and read what is still unread.
+    # If the rewrite is still in progress (offset - n is past the end) wait and retry next tick. With no usable
+    # sidecar, skip to the end (never restart at 0: that would replay old presses).
     try:
         size = os.path.getsize(path)
         if size < offset:
-            return [], size
+            try:
+                with open(path + '.rot', 'rb') as rf:
+                    mapped = offset - int(json.loads(rf.read().decode('utf-8'))['dropped'])
+            except (OSError, ValueError, KeyError, TypeError):
+                return [], size
+            if mapped < 0:
+                return [], size
+            if mapped > size:
+                return [], offset
+            offset = mapped
         with open(path, 'rb') as f:
             f.seek(offset)
             data = f.read()

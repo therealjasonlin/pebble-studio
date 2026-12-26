@@ -269,6 +269,62 @@ describe("pb-music-bridge.py", () => {
     expect(r.stderr).toBe("");
     expect(r.stdout).toContain("OK");
   });
+  it.skipIf(noPy)("music helper resumes unread events across rotation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-ev-"));
+    const ev = join(dir, "x.events").split(String.fromCharCode(92)).join("/");
+    const r = runPy([
+      `p = '${ev}'`,
+      "NL = chr(10).encode()",
+      "pad = b'{\"pad\":\"' + b'x' * 200 + b'\"}' + NL",
+      "L1 = b'{\"action\":\"next_track\"}' + NL",
+      "L2 = b'{\"action\":\"previous_track\"}' + NL",
+      "L3 = b'{\"action\":\"set_playing\",\"args\":{\"on\":true}}' + NL",
+      "open(p, 'wb').write(pad + L1 + L2)",
+      "acts, off = tail_events(p, 0)",
+      "assert [a['action'] for a in acts] == ['next_track', 'previous_track'], acts",
+      "open(p, 'ab').write(L3)",
+      "import json as _j",
+      "open(p + '.rot', 'w').write(_j.dumps({'dropped': len(pad)}))",
+      "open(p, 'wb').write(L1 + L2 + L3)",
+      "assert os.path.getsize(p) < off",
+      "acts, off2 = tail_events(p, off)",
+      "assert [a['action'] for a in acts] == ['set_playing'], acts",
+      "assert off2 == os.path.getsize(p)",
+      "acts, off3 = tail_events(p, off2)",
+      "assert acts == [] and off3 == off2",
+      "print('OK')",
+    ], ["tail_events"]);
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("OK");
+  });
+  it.skipIf(noPy)("music helper waits while rotation rewrite is partial", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-ev-"));
+    const ev = join(dir, "x.events").split(String.fromCharCode(92)).join("/");
+    const r = runPy([
+      `p = '${ev}'`,
+      "NL = chr(10).encode()",
+      "pad = b'{\"pad\":\"' + b'x' * 200 + b'\"}' + NL",
+      "L1 = b'{\"action\":\"next_track\"}' + NL",
+      "L2 = b'{\"action\":\"previous_track\"}' + NL",
+      "L3 = b'{\"action\":\"set_playing\",\"args\":{\"on\":true}}' + NL",
+      "open(p, 'wb').write(pad + L1 + L2)",
+      "acts, off = tail_events(p, 0)",
+      "assert [a['action'] for a in acts] == ['next_track', 'previous_track'], acts",
+      "open(p, 'ab').write(L3)",
+      "import json as _j",
+      "open(p + '.rot', 'w').write(_j.dumps({'dropped': len(pad)}))",
+      "open(p, 'wb').write(b'')",
+      "acts, off2 = tail_events(p, off)",
+      "assert acts == [] and off2 == off, (acts, off2, off)",
+      "open(p, 'wb').write(L1 + L2 + L3)",
+      "acts, off3 = tail_events(p, off2)",
+      "assert [a['action'] for a in acts] == ['set_playing'], acts",
+      "assert off3 == os.path.getsize(p)",
+      "print('OK')",
+    ], ["tail_events"]);
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("OK");
+  });
   it.skipIf(noPy)("music helper retries a failed push", () => {
     const r = runPy([
       "calls = []",
