@@ -7,6 +7,7 @@ import {
   validatePbpackHeader,
   makeLanguageController,
   NACK_HINT,
+  CORE_CHECKSUM_ERROR,
   parseCoreManifest,
   coverageLabel,
   CORE_MANIFEST_URL,
@@ -316,6 +317,31 @@ describe("installPack", () => {
     expect(r.language).toBe("de_DE");
     expect(fetchFn).toHaveBeenCalledOnce(); // invalid cache → re-download
     expect(files.get(dePath)).toEqual(good); // replaced with the valid bytes
+  });
+
+  // Security round B7: the Rebble catalog carries a sha256 per pack; it must be checked.
+  const goodPack = Buffer.from([0x13, 0, 0, 0, 5, 5, 5, 5]);
+  const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+  const shaEntry = { ...deEntry, entry: { ...deEntry.entry, sha256: sha(goodPack) } };
+
+  it("refuses a Rebble download whose sha256 doesn't match the catalog, caching nothing", async () => {
+    const tampered = Buffer.from([0x13, 0, 0, 0, 6, 6, 6, 6]); // valid header, wrong bytes
+    const fetchFn = vi.fn<FetchFn>(async () => bytesResponse(tampered));
+    const spawn = vi.fn();
+    const { ctl, fs } = make({ fetchFn, spawn: spawn as unknown as LanguageControllerDeps["spawn"] });
+    await expect(ctl.installPack("basalt", shaEntry)).rejects.toThrow(CORE_CHECKSUM_ERROR);
+    expect(await fs.exists(dePath)).toBe(false);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("re-downloads a cached Rebble pack that no longer matches the catalog sha256", async () => {
+    const { fs, files } = memFs({ [dePath]: Buffer.from([0x13, 0, 0, 0, 1, 1, 1, 1]) });
+    const fetchFn = vi.fn<FetchFn>(async () => bytesResponse(goodPack));
+    const spawn = helperSpawn([{ code: 0, stdout: okLine("de_DE"), stderr: "" }]);
+    const { ctl } = make({ fs, fetchFn, spawn: spawn as unknown as LanguageControllerDeps["spawn"] });
+    await ctl.installPack("basalt", shaEntry);
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(files.get(dePath)).toEqual(goodPack);
   });
 });
 

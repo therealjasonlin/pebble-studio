@@ -666,7 +666,7 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
       // Trust the cached download only if it still looks like a pbpack; a bad
       // earlier write (or manual tampering) falls through to a re-download.
       const cached = await fs.readFile(dst).catch(() => null);
-      if (cached && validatePbpackHeader(cached)) return dst;
+      if (cached && validatePbpackHeader(cached) && shaMatches(cached, entry.sha256)) return dst;
     }
     // Catalog entries download ONLY from the Rebble catalog host over HTTPS.
     // `entry.file` also crosses the IPC boundary, so pin the resolved URL rather
@@ -685,6 +685,8 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
     const res = await getBoundedBytes(url.href, CORE_PACK_MAX_BYTES, rebbleHopOk, deps.httpTimeoutMs ?? REBBLE_DOWNLOAD_TIMEOUT_MS);
     if (!res.ok) throw new Error(`Couldn't download the language pack (HTTP ${res.status}).`);
     const bytes = res.bytes;
+    // The catalog's sha256 (when the entry carries one) is checked before any write.
+    if (!shaMatches(bytes, entry.sha256)) throw new Error(CORE_CHECKSUM_ERROR);
     if (!validatePbpackHeader(bytes)) {
       // Do NOT write the bad body — leave nothing on disk so the next attempt
       // re-downloads. Distinct message from NACK_HINT: the watch never saw this.
@@ -701,6 +703,11 @@ export function makeLanguageController(deps: LanguageControllerDeps): LanguageCo
    * byte is written: size (when given), sha256, then the pbpack header. A pack
    * without a sha256 (a re-assert of a persisted selection) is only accepted from
    * Studio's own previously verified download. */
+  /** No sha256 on the entry (a persisted selection's re-assert) → header check only. */
+  function shaMatches(bytes: Uint8Array, sha256: string | undefined): boolean {
+    return !sha256 || createHash("sha256").update(bytes).digest("hex") === sha256.toLowerCase();
+  }
+
   async function resolveCorePack(board: string, boardDir: string, entry: CatalogEntry): Promise<string> {
     const rawUrl = entry.url ?? entry.file;
     if (!isCoreUrl(rawUrl)) throw new Error(CORE_NOT_ALLOWED);
