@@ -158,6 +158,8 @@ export class WindowsNativeDriver implements BackendDriver {
 
   /** The board start() brought up, until stop()/stopFast(). Null when no emulator runs. */
   private running: PlatformId | null = null;
+  /** Bumped by every start(): a cancelled boot only cleans up if it is still the newest. */
+  private startSeq = 0;
   /** One-shot clock-sync helper in flight: a sync while one runs is skipped (not
    * queued), so a hung bridge can't pile up helpers under the 5 s keepalive. */
   private clockSyncInFlight = false;
@@ -196,6 +198,7 @@ export class WindowsNativeDriver implements BackendDriver {
 
   async start(id: PlatformId, token?: BootToken, onStep?: OnStep): Promise<VncEndpoint> {
     this.running = null; // until this boot is live
+    const seq = ++this.startSeq;
     const ts = this.deps.timeShim;
     if (ts) {
       // Reset the fake-clock control file to real time BEFORE qemu spawns/realizes.
@@ -216,8 +219,14 @@ export class WindowsNativeDriver implements BackendDriver {
     // WslDriver, where WSL2 also forwards to the Windows loopback).
     const endpoint = await this.inner.start(id, token, onStep);
     // A Stop that landed while the boot was resolving already ran stop(): don't
-    // re-mark the board running (that would re-enable --emulator commands).
-    if (token?.cancelled) return { ...endpoint, host: "localhost" };
+    // re-mark the board running (that would re-enable --emulator commands). Its
+    // sweep ran before this stack finished spawning, so take the stack down here,
+    // or it runs on with no owner. Not when a newer start() began since: the
+    // stack on the ports is then that boot's.
+    if (token?.cancelled) {
+      if (seq === this.startSeq) await this.inner.stop().catch(() => {});
+      return { ...endpoint, host: "localhost" };
+    }
     // Pre-warm the persistent input helper now that the emulator is live and the
     // state file holds the pypkjs port. Without this, the helper is spawned lazily
     // on the FIRST button press and the ~300–700ms python-start + connect window

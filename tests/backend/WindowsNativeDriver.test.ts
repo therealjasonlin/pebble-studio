@@ -639,6 +639,33 @@ describe("no emulator running", () => {
     await d2.start("basalt", token as never);
     expect(d2.runningBoard()).toBeNull();
   });
+  // Review minor 7: that boot spawned its stack after the canceller's sweep, so it
+  // must take it down itself, or it runs on with no owner.
+  it("a boot cancelled as it resolves stops the stack it brought up", async () => {
+    const token = { cancelled: false };
+    const stop = vi.fn(async () => {});
+    const d2 = new WindowsNativeDriver({ run: vi.fn(async () => ({ code: 0, stdout: "", stderr: "" })), boot: async () => { token.cancelled = true; return ep; }, stop });
+    await d2.start("basalt", token as never);
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+  it("...but never when a newer boot has started since (that stack is the newer boot's)", async () => {
+    const first = { cancelled: false };
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let calls = 0;
+    const stop = vi.fn(async () => {});
+    const d2 = new WindowsNativeDriver({
+      run: vi.fn(async () => ({ code: 0, stdout: "", stderr: "" })),
+      boot: async () => { calls++; if (calls === 1) { await gate; first.cancelled = true; } return ep; },
+      stop,
+    });
+    const older = d2.start("basalt", first as never);
+    await d2.start("basalt", { cancelled: false } as never);
+    release();
+    await older;
+    expect(stop).not.toHaveBeenCalled();
+    expect(d2.runningBoard()).toBe("basalt");
+  });
   it("streamLogs has no pebble-logs fallback while stopped", () => {
     const { d, logSpawn } = mkd();
     expect(d.streamLogs("basalt", () => {})).toBeNull();
