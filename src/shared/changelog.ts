@@ -14,6 +14,13 @@ export const CHANGELOG: ChangelogEntry[] = [
   // The 2.x line is the native-Windows track (no WSL); the 1.x line is the
   // WSL-connected track. 2.0.1 is the first native release. 3.0.0 is the first
   // public open-source release. (3.0.6 was never released.)
+  { version: "3.5.0", date: "2026-12-26", changes: [
+    "Connect your Android phone over USB: the emulator shows up as a watch in the Pebble app, so you can install watchfaces from your phone.",
+    "While your phone is connected, Studio's built-in phone pauses (installs from Studio, Phone data, PC music and the mic), and comes back when you disconnect.",
+    "Plugin and music helpers recover more gracefully and log clearer errors.",
+    "Language packs: tighter download checks and a clearer message while Studio is still starting.",
+    "Many small fixes and tidy-ups.",
+  ] },
   { version: "3.4.1", date: "2026-12-26", changes: [
     "Music from this PC notices a dropped watch link, retries an update that failed, and doesn't miss button presses from the watch.",
     "Rebble language packs now show up and install on Pebble, Pebble Time, Time Round and Pebble 2.",
