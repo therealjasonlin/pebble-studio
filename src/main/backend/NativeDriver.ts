@@ -148,8 +148,8 @@ export class NativeDriver implements BackendDriver {
   }
 
   /** Raw `pebble <args>` (callers pass a pebbleCli builder's args); --vnc is injected like exec. Never throws on a nonzero exit. */
-  async runPebble(args: string[]): Promise<RunResult> {
-    return this.deps.run("pebble", withVnc(args));
+  async runPebble(args: string[], opts?: { timeoutMs?: number }): Promise<RunResult> {
+    return this.deps.run("pebble", withVnc(args), undefined, opts?.timeoutMs);
   }
 
   streamLogs(id: PlatformId, onLine: (line: string) => void): { kill(): void } | null {

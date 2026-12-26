@@ -8,7 +8,7 @@ import type { MusicStatus, MusicTrack } from "../../src/shared/phone.js";
 
 const T: MusicTrack = { title: "a", artist: "b", album: "c", playing: true };
 
-function mk(opts: { port?: number | null; pcMusic?: boolean; draft?: MusicTrack } = {}) {
+function mk(opts: { port?: number | null; pcMusic?: boolean; draft?: MusicTrack; kind?: "windows-native" | "other" } = {}) {
   const calls: { args: string[]; onLine: (l: string) => void; onExit: (c: number | null) => void; kill: ReturnType<typeof vi.fn> }[] = [];
   const spawnHelper = vi.fn((args: string[], onLine: (l: string) => void, onExit: (c: number | null) => void) => {
     const kill = vi.fn();
@@ -25,7 +25,7 @@ function mk(opts: { port?: number | null; pcMusic?: boolean; draft?: MusicTrack 
   };
   const events: MusicStatus[] = [];
   let port: number | null = opts.port === undefined ? 9000 : opts.port;
-  const b = new MusicBridge({ spawnHelper, port: () => port, fixtures, prefs, emit: (s) => events.push(s) });
+  const b = new MusicBridge({ spawnHelper, port: () => port, fixtures, prefs, emit: (s) => events.push(s), backendKind: () => opts.kind ?? "windows-native" });
   return { b, calls, spawnHelper, fixtures, prefs, events, setPort: (p: number | null) => { port = p; } };
 }
 
@@ -108,5 +108,47 @@ describe("musicBridge", () => {
   });
   it("status reflects the saved pref at construction", () => {
     expect(mk({ pcMusic: true }).b.status()).toMatchObject({ enabled: true, running: false });
+  });
+  it("logs non-TRACK lines as [music] <line>, consecutive duplicates once", () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { b, calls } = mk();
+      b.setEnabled(true);
+      calls[0].onLine("ERR x");
+      calls[0].onLine("ERR x");
+      calls[0].onLine("ERR y");
+      calls[0].onLine("ERR x");
+      calls[0].onLine('TRACK null');
+      expect(err.mock.calls.map((c) => c[0])).toEqual(["[music] ERR x", "[music] ERR y", "[music] ERR x"]);
+    } finally { err.mockRestore(); }
+  });
+  it("on WSL refuses with copy and writes no marker", () => {
+    const { b, fixtures, spawnHelper, prefs } = mk({ kind: "other" });
+    const s = b.setEnabled(true);
+    expect(s.error).toBe("Music from this PC needs the native Windows backend.");
+    expect(s).toMatchObject({ enabled: false, running: false });
+    expect(fixtures.setPcMusicMarker).not.toHaveBeenCalled();
+    expect(spawnHelper).not.toHaveBeenCalled();
+    expect(prefs.pcMusic()).toBe(false);
+  });
+  it("re-enable while running replaces the child", () => {
+    const { b, calls } = mk();
+    b.setEnabled(true);
+    b.setEnabled(true);
+    expect(calls).toHaveLength(2);
+    expect(calls[0].kill).toHaveBeenCalled();
+    expect(calls[1].kill).not.toHaveBeenCalled();
+    calls[0].onExit(1); // stale
+    expect(b.status().running).toBe(true);
+  });
+  it("stop when idle does not emit", () => {
+    const { b, events } = mk();
+    b.stop();
+    expect(events).toHaveLength(0);
+  });
+  it("spawn throws gives an error status", () => {
+    const { b, spawnHelper } = mk();
+    spawnHelper.mockImplementationOnce(() => { throw new Error("no python"); });
+    expect(b.setEnabled(true)).toMatchObject({ running: false, error: "no python" });
   });
 });

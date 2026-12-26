@@ -394,7 +394,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       read: (u) => phonePrefs.micPermission(u), // fresh, inside the queued op
       cancelled: () => !!token?.cancelled,
     }).then((err) => {
-      if (err) { console.error(`[mic] permission re-apply: ${err}`); mic.noteError(err); }
+      if (err) { console.error(`[mic] permission re-apply: ${err}`); mic.noteError(err); } else mic.clearNote();
     }).catch(() => { /* non-fatal */ });
   };
   const music = new MusicBridge({
@@ -408,6 +408,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     fixtures,
     prefs: phonePrefs,
     emit: (s) => { getMainWindow()?.webContents.send("music:status", s); },
+    backendKind: () => (driverKind === "windows-native" ? "windows-native" : "other"),
   });
   const teardownEmulator = async (opts?: { quit?: boolean }): Promise<void> => {
     if (opts?.quit) quitting = true;
@@ -1071,6 +1072,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       if (emuLive && boardHasMic(currentPlatform)) {
         const err = await applyMicPermission(driver?.runPebble?.bind(driver), currentPlatform, u, perm);
         if (err) throw new Error(err);
+        mic.clearNote();
       }
       phonePrefs.setMicPermission(u, perm);
     });

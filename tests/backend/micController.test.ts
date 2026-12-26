@@ -64,4 +64,26 @@ describe("micController", () => {
     expect(spawn).not.toHaveBeenCalled();
     expect(mic.start({ kind: "file", path: "C:\\a.WAV", loop: false }).running).toBe(true);
   });
+  it("nonzero exit shows the last stderr line", () => {
+    const { mic, children } = setup();
+    mic.start({ kind: "live" });
+    children[0].line("Traceback (most recent call last):");
+    children[0].line("ToolError: bad wav");
+    children[0].exit(1);
+    expect(mic.status()).toMatchObject({ running: false, error: "ToolError: bad wav" });
+  });
+  it("noteError clears on the next successful permission apply", () => {
+    const { mic } = setup();
+    mic.noteError("emu-permission failed");
+    expect(mic.status().error).toBe("emu-permission failed");
+    mic.clearNote();
+    expect(mic.status().error).toBeUndefined();
+  });
+  it("clearNote leaves a real mic error alone", () => {
+    const { mic, children } = setup();
+    mic.start({ kind: "live" });
+    children[0].line("PortAudio error");
+    mic.clearNote();
+    expect(mic.status().error).toBe("PortAudio error");
+  });
 });

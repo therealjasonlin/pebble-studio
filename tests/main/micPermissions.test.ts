@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { applyMicPermission, reapplyMicPermissions, normalizeUuid, createSerialQueue } from "../../src/main/micPermissions.js";
+import { applyMicPermission, reapplyMicPermissions, normalizeUuid, createSerialQueue, PERMISSION_TIMEOUT_MS } from "../../src/main/micPermissions.js";
 
 const U = "0123abcd-0123-4abc-8def-0123456789ab";
 const ok = { code: 0, stdout: "", stderr: "" };
@@ -10,22 +10,21 @@ describe("applyMicPermission", () => {
   it("targets the board so the driver adds --vnc", async () => {
     const run = vi.fn(async (_a: string[]) => ok);
     expect(await applyMicPermission(run, "emery", U, "grant")).toBeNull();
-    expect(run).toHaveBeenCalledWith(["emu-permission", "WatchMicrophone", "--grant", "--uuid", U, "--emulator", "emery"]);
+    expect(run).toHaveBeenCalledWith(["emu-permission", "WatchMicrophone", "--grant", "--uuid", U, "--emulator", "emery"], { timeoutMs: PERMISSION_TIMEOUT_MS });
   });
   it("reports non-zero exit and throws", async () => {
     expect(await applyMicPermission(async () => ({ code: 1, stdout: "", stderr: "boom" }), "emery", U, "deny")).toContain("boom");
     expect(await applyMicPermission(async () => { throw new Error("x"); }, "emery", U, "deny")).toBe("x");
   });
-  it("a hung runPebble yields a timeout error and the next queued op still runs", async () => {
-    vi.useFakeTimers();
+  it("passes timeoutMs to runPebble and returns an error on timeout; the queue continues", async () => {
     const queue = createSerialQueue();
-    const hung = vi.fn(() => new Promise<typeof ok>(() => {}));
-    const first = queue.run(() => applyMicPermission(hung, "emery", U, "grant"));
+    const seen: unknown[] = [];
+    const timesOut = vi.fn(async (_a: string[], opts?: { timeoutMs?: number }) => { seen.push(opts); return { code: -1, stdout: "", stderr: "timed out after 20000ms" }; });
+    const first = await queue.run(() => applyMicPermission(timesOut, "emery", U, "grant"));
+    expect(seen).toEqual([{ timeoutMs: PERMISSION_TIMEOUT_MS }]);
+    expect(first).toContain("timed out");
     const run = vi.fn(async (_a: string[]) => ok);
-    const second = queue.run(() => applyMicPermission(run, "emery", U, "deny"));
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(await first).toBe("emu-permission timed out after 20 s.");
-    expect(await second).toBeNull();
+    expect(await queue.run(() => applyMicPermission(run, "emery", U, "deny"))).toBeNull();
     expect(run).toHaveBeenCalledTimes(1);
   });
   it("refuses off mic boards", async () => {

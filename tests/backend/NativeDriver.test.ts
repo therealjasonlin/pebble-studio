@@ -179,4 +179,10 @@ describe("NativeDriver", () => {
       await expect(d.ensureTimeShim()).resolves.toBeDefined();
     });
   });
+  it("runPebble forwards timeoutMs to the runner", async () => {
+    const run = vi.fn(async (_c: string, _a: string[], _e?: Record<string, string>, _t?: number) => ({ code: 0, stdout: "", stderr: "" }));
+    const d = new NativeDriver({ run });
+    await d.runPebble(["emu-permission"], { timeoutMs: 1234 });
+    expect(run.mock.calls[0][3]).toBe(1234);
+  });
 });

@@ -2,6 +2,7 @@ import type { MusicStatus, MusicTrack } from "../../shared/phone.js";
 import { musicTrack, type PluginFixturesStore } from "./pluginFixtures.js";
 
 export const MUSIC_STOPPED = "Music from this PC stopped. Turn it off and on to retry.";
+export const MUSIC_NEEDS_NATIVE = "Music from this PC needs the native Windows backend.";
 const KEY = "music/track";
 
 /** The helper's only stdout contract: `TRACK <json MusicTrack|null>`. Anything else is ignored. */
@@ -24,12 +25,14 @@ export interface MusicBridgeDeps {
   fixtures: Pick<PluginFixturesStore, "path" | "setPcMusicMarker" | "writeKeyRaw" | "musicDraft">;
   prefs: { pcMusic(): boolean; setPcMusic(on: boolean): void };
   emit: (s: MusicStatus) => void;
+  backendKind: () => "windows-native" | "other";
 }
 
 /** Owns at most one pb-music-bridge.py child; `running` mirrors the real child state. No auto-respawn. */
 export class MusicBridge {
   private child: { kill(): void } | null = null;
   private st: MusicStatus;
+  private lastLogged = "";
 
   constructor(private readonly deps: MusicBridgeDeps) {
     this.st = { enabled: deps.prefs.pcMusic(), running: false, track: null };
@@ -57,13 +60,19 @@ export class MusicBridge {
     // The exit callback may fire synchronously from a fake spawn, before `handle` is assigned.
     const mine = { kill: (): void => handle?.kill() };
     this.child = mine;
+    this.lastLogged = "";
     try {
       handle = this.deps.spawnHelper(
         ["--port", String(port), "--fixtures", this.deps.fixtures.path],
         (line) => {
           if (this.child !== mine) return;
           const p = parseBridgeLine(line);
-          if (!p) return;
+          if (!p) {
+            const t = line.trim();
+            // A stuck failure repeats its ERR line every poll: log consecutive duplicates once.
+            if (t && t !== this.lastLogged) { this.lastLogged = t; console.error(`[music] ${t}`); }
+            return;
+          }
           this.deps.fixtures.writeKeyRaw(KEY, p.track ? [musicTrack(p.track)] : []);
           this.set({ ...this.st, track: p.track });
         },
@@ -82,6 +91,9 @@ export class MusicBridge {
   }
 
   setEnabled(on: boolean): MusicStatus {
+    if (on && this.deps.backendKind() !== "windows-native") {
+      return this.set({ enabled: false, running: false, track: null, error: MUSIC_NEEDS_NATIVE });
+    }
     this.deps.prefs.setPcMusic(on);
     if (on) {
       this.deps.fixtures.setPcMusicMarker(true);

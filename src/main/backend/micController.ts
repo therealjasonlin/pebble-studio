@@ -21,12 +21,15 @@ const clamp = (n: number, lo: number, hi: number): number =>
 export class MicController {
   private child: { kill(): void } | null = null;
   private st: MicStatus = { running: false, source: null };
+  /** The current status.error came from noteError (not from the mic child). */
+  private noted = false;
 
   constructor(private readonly deps: MicControllerDeps) {}
 
   status(): MicStatus { return { ...this.st }; }
 
   private set(s: MicStatus): MicStatus {
+    this.noted = false;
     this.st = s;
     this.deps.emit({ ...s });
     return { ...s };
@@ -59,6 +62,7 @@ export class MicController {
       }
       default: return this.fail("Unknown microphone source.");
     }
+    let lastLine = "";
     let handle: { kill(): void };
     // The exit callback may fire synchronously from a fake spawn, before `handle` is assigned.
     const mine = { kill: (): void => handle?.kill() };
@@ -67,12 +71,13 @@ export class MicController {
         micArgs(clean),
         (line) => {
           if (this.child !== mine) return;
+          if (line.trim()) lastLine = line.trim();
           if (/PortAudio|sounddevice/i.test(line)) this.set({ ...this.st, error: line.trim() });
         },
         (code) => {
           if (this.child !== mine) return; // a replaced/stopped child's exit is not news
           this.child = null;
-          this.set({ running: false, source: null, ...(code ? { error: this.st.error ?? `emu-mic exited (code ${code})` } : this.st.error ? { error: this.st.error } : {}) });
+          this.set({ running: false, source: null, ...(code ? { error: this.st.error ?? (lastLine || `emu-mic exited (code ${code})`) } : this.st.error ? { error: this.st.error } : {}) });
         },
       );
     } catch (err) {
@@ -83,7 +88,14 @@ export class MicController {
   }
 
   /** Surface a non-fatal problem (e.g. a failed permission re-apply) through status.error. */
-  noteError(error: string): void { this.set({ ...this.st, error }); }
+  noteError(error: string): void { this.set({ ...this.st, error }); this.noted = true; }
+
+  /** A later permission apply succeeded: drop a noteError message (never a real mic error). */
+  clearNote(): void {
+    if (!this.noted) return;
+    const { error: _e, ...rest } = this.st;
+    this.set(rest);
+  }
 
   stop(): MicStatus {
     const was = this.child !== null || this.st.running;
