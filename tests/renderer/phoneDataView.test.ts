@@ -59,7 +59,7 @@ describe("PhoneDataView", () => {
     type(field("music", "title"), "My song");
     fixturesCb(state({ rev: 2, watchChanged: ["music/track"] }));
     await settle();
-    expect(form("music").querySelector(".pd-banner")!.textContent).toContain("Changed on the watch");
+    expect(form("music").querySelector(".pd-banner")!.textContent).toContain("Changed since you opened this.");
     expect(field("music", "title").value).toBe("My song");
   });
 
@@ -86,7 +86,7 @@ describe("PhoneDataView", () => {
     btn(form("phone"), "Save").click();
     await settle();
     expect(api.fixturesSaveForm).toHaveBeenCalledWith("phone", { battery: 55, wifi: true, cell: "5G", mobileData: false }, 3, undefined);
-    expect(form("phone").querySelector(".pd-banner")!.textContent).toContain("Changed on the watch");
+    expect(form("phone").querySelector(".pd-banner")!.textContent).toContain("Changed since you opened this.");
     btn(form("phone"), "Save anyway").click();
     await settle();
     expect(api.fixturesSaveForm).toHaveBeenLastCalledWith("phone", expect.objectContaining({ battery: 55 }), 3, true);
@@ -215,7 +215,7 @@ describe("PhoneDataView: base rev after watch changes", () => {
     ta.dispatchEvent(new Event("input", { bubbles: true }));
     fixturesCb(state({ rev: 9, watchChanged: ["music/track"] }));
     await settle();
-    expect(document.querySelector(".pd-json .pd-banner")!.textContent).toContain("Changed on the watch");
+    expect(document.querySelector(".pd-json .pd-banner")!.textContent).toContain("Changed since you opened this.");
     expect(ta.value).toBe('{"a":[]}');
     btn(document.querySelector<HTMLElement>(".pd-json")!, "Save").click();
     await settle();

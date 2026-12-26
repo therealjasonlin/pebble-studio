@@ -361,6 +361,34 @@ describe("PluginFixturesStore v3.4.1 hardening", () => {
     expect(s2.read().drafts.calendar).toBeDefined();
   });
 
+  it("saveForm calendar after renderCalendar saves without force", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pfx-"));
+    let now = NOW;
+    const store = new PluginFixturesStore({ dir, clock: () => ({ nowUnix: now, tzOffsetMin: 0 }) });
+    store.noteSim(SIM_ON);
+    expect(store.saveForm("calendar", CAL, 0).ok).toBe(true);
+    const baseRev = store.read().rev;
+    now += 600;
+    store.renderCalendar(); // Studio's own re-render must not look like a watch change to a form
+    const r = store.saveForm("calendar", CAL, baseRev);
+    expect(r.conflict).toBeUndefined();
+    expect(r.ok).toBe(true);
+  });
+
+  it("pollWatchEvents: does not truncate while the PC-music helper is tailing (.pcmusic marker)", () => {
+    const { store, file } = mk();
+    const line = ev("music/track");
+    appendFileSync(file + ".events", line.repeat(Math.ceil(EVENTS_ROTATE_BYTES / line.length) + 1));
+    store.setPcMusicMarker(true);
+    const size = nodeFs.statSync(file + ".events").size;
+    expect(store.pollWatchEvents()).toEqual(["music/track"]);
+    expect(nodeFs.statSync(file + ".events").size).toBe(size);
+    store.setPcMusicMarker(false);
+    appendFileSync(file + ".events", ev("phone/phone_state"));
+    store.pollWatchEvents();
+    expect(nodeFs.statSync(file + ".events").size).toBe(0);
+  });
+
   it("writeKeyRaw first write applies the single Studio weather location", () => {
     const { store, file } = mk();
     store.noteSim(SIM_OFF);

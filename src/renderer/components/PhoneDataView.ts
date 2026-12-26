@@ -208,7 +208,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
   const showBanner = (rt: FormRuntime, withForce: boolean): void => {
     const b = h("div", "pd-banner");
     b.setAttribute("role", "status");
-    b.append(h("span", "pd-banner__text", "Changed on the watch"));
+    b.append(h("span", "pd-banner__text", "Changed since you opened this."));
     const reload = h("button", "pd-link", "Reload");
     reload.type = "button";
     reload.addEventListener("click", () => { void reloadForm(rt); });
@@ -497,7 +497,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
   const jsonShowBanner = (withForce: boolean): void => {
     const b = h("div", "pd-banner");
     b.setAttribute("role", "status");
-    b.append(h("span", "pd-banner__text", "Changed on the watch"));
+    b.append(h("span", "pd-banner__text", "Changed since you opened this."));
     const reload = h("button", "pd-link", "Reload"); reload.type = "button";
     reload.addEventListener("click", () => {
       api.fixturesGet().then((s) => {

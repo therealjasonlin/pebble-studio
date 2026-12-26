@@ -405,7 +405,9 @@ export class PluginFixturesStore {
     // While PC music is on, music/track holds the PC's track, never the user's form value: don't adopt it as the draft.
     if (seen.some((k) => k === "music/track" || k.startsWith("watch/")) && !this.fs.existsSync(this.file + ".pcmusic")) this.musicDraftFromFile();
     // Everything up to the end of the file is consumed: truncate so it can't grow forever. A reader sees the size shrink.
-    if (r.size >= EVENTS_ROTATE_BYTES && this.eventsOffset >= r.size) {
+    // The PC-music helper tails this same file with its own offset: while its marker exists, don't truncate, or presses
+    // it hasn't read yet are lost. Remaining window: a press appended between our read and a truncate once the marker is gone.
+    if (r.size >= EVENTS_ROTATE_BYTES && this.eventsOffset >= r.size && !this.fs.existsSync(this.file + ".pcmusic")) {
       try { this.fs.truncateSync(events); this.eventsOffset = 0; } catch { /* best-effort: try again next poll */ }
     }
     return seen;
@@ -440,8 +442,9 @@ export class PluginFixturesStore {
   }
 
   // ---- writes
-  private conflicts(keys: string[], baseRev: number): string[] {
-    return keys.filter((k) => Math.max(this.watchRev.get(k) ?? 0, this.studioRev.get(k) ?? 0) > baseRev);
+  /** Keys changed since the editor loaded. Studio's own renders only count for the JSON editor (includeStudio), never for a form. */
+  private conflicts(keys: string[], baseRev: number, opts: { includeStudio?: boolean } = {}): string[] {
+    return keys.filter((k) => Math.max(this.watchRev.get(k) ?? 0, opts.includeStudio ? (this.studioRev.get(k) ?? 0) : 0) > baseRev);
   }
   /** Studio changed these keys itself (calendar render, music restore): an editor loaded earlier is now stale for them. */
   private bumpStudio(keys: string[]): void {
@@ -540,7 +543,7 @@ export class PluginFixturesStore {
     const touched = [...new Set([...Object.keys(old), ...Object.keys(v.value)])]
       .filter((k) => JSON.stringify(old[k]) !== JSON.stringify(v.value[k]));
     if (!force) {
-      const c = this.conflicts(touched, baseRev);
+      const c = this.conflicts(touched, baseRev, { includeStudio: true });
       if (c.length) return { ok: false, conflict: c };
     }
     try { this.commit(v.value); } catch (e) {
