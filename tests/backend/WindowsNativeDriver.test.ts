@@ -573,6 +573,12 @@ describe("spawnHelper", () => {
     new WindowsNativeDriver({ run, logSpawn, helperPython: "C:\\py\\PebbleStudioEmu.exe" }).spawnHelper("h.py", ["--port", "1"], () => {}, () => {});
     expect(calls[0]).toEqual({ cmd: "C:\\py\\PebbleStudioEmu.exe", args: ["-I", "h.py", "--port", "1"] });
   });
+  it("keeps the helper's stdin open (the phone relay exits on stdin EOF)", () => {
+    const logSpawn = vi.fn((..._a: unknown[]) => ({ kill: () => {} }));
+    const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+    new WindowsNativeDriver({ run, logSpawn: logSpawn as never, helperPython: "C:\\py\\PebbleStudioEmu.exe" }).spawnHelper("h.py", [], () => {}, () => {});
+    expect(logSpawn.mock.calls[0][5]).toEqual({ keepStdinOpen: true });
+  });
   it("runPebble forwards timeoutMs through the bundled-pebble wrapper", async () => {
     const run = vi.fn(async (_c: string, _a: string[], _e?: Record<string, string>, _t?: number) => ({ code: 0, stdout: "", stderr: "" }));
     const pebble = (args: string[]) => ({ cmd: "C:\\py\\PebbleStudioEmu.exe", args, env: {} });

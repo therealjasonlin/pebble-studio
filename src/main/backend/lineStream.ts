@@ -32,8 +32,14 @@ export function spawnLineStream(
   env: Record<string, string> | undefined,
   onLine: (line: string) => void,
   onExit?: (code: number | null) => void,
+  opts?: { keepStdinOpen?: boolean },
 ): LineStreamHandle {
-  const child = spawn(cmd, args, { windowsHide: true, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  // keepStdinOpen: hand the child a stdin pipe we never write to or close until
+  // kill(). Helpers like the phone relay exit on stdin EOF (so they die with
+  // Studio); "ignore" is NUL on Windows, which reads as EOF immediately.
+  const stdin = opts?.keepStdinOpen ? "pipe" : "ignore";
+  const child = spawn(cmd, args, { windowsHide: true, env: { ...process.env, ...env }, stdio: [stdin, "pipe", "pipe"] });
+  child.stdin?.on("error", () => { /* child gone: EPIPE on our idle pipe */ });
   let buf = "";
   const feed = (chunk: Buffer): void => {
     const { lines, rest } = splitLines(buf, chunk.toString());

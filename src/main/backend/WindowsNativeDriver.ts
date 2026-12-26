@@ -265,7 +265,8 @@ export class WindowsNativeDriver implements BackendDriver {
     const py = this.deps.helperPython;
     if (!py) throw new Error("The bundled Python isn't available.");
     const spawnFn = this.deps.logSpawn ?? spawnLineStream;
-    return spawnFn(py, ["-I", scriptPath, ...args], undefined, onLine, onExit);
+    // Helpers exit on stdin EOF (orphan guard), so their stdin must stay open.
+    return spawnFn(py, ["-I", scriptPath, ...args], undefined, onLine, onExit, { keepStdinOpen: true });
   }
 
   async button(id: ButtonId, action: ButtonAction): Promise<void> {
