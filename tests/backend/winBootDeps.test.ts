@@ -175,18 +175,28 @@ describe("makeWinBootDeps killAll — process-leak fix", () => {
     expect(queried).toEqual(expect.arrayContaining(["qemu-pebble.exe", "PebbleStudioEmu.exe"]));
   });
 
-  it("re-sweeps while a port stays held, instead of silently giving up", async () => {
-    // Ports report busy for the first settle poll, then free — so killAll must
-    // run the kill sweep MORE THAN ONCE (the old code killed once and returned).
-    let poll = 0;
-    const d = deps({
-      readFile: vi.fn(async () => stateJson),
-      rm: vi.fn(async () => {}),
-      portOpen: vi.fn(async () => { poll++; return poll <= 2; }),
-    });
-    await makeWinBootDeps(d).killAll();
-    const killed1001 = d.killPid.mock.calls.filter(([p]: [number]) => p === 1001).length;
-    expect(killed1001).toBeGreaterThan(1);
+  it("re-sweeps while a port stays held past the post-kill grace, instead of silently giving up", async () => {
+    // Ports stay busy through the whole 1000 ms post-kill grace window, then free —
+    // so killAll must run the kill sweep MORE THAN ONCE (the old code killed once
+    // and returned).
+    vi.useFakeTimers();
+    try {
+      let held = true;
+      const d = deps({
+        readFile: vi.fn(async () => stateJson),
+        rm: vi.fn(async () => {}),
+        portOpen: vi.fn(async () => held),
+      });
+      const done = makeWinBootDeps(d).killAll();
+      await vi.advanceTimersByTimeAsync(1100);
+      held = false;
+      await vi.advanceTimersByTimeAsync(500);
+      await done;
+      const killed1001 = d.killPid.mock.calls.filter(([p]: [number]) => p === 1001).length;
+      expect(killed1001).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does NOT kill a stale state-file pid whose image is NOT ours (post-reboot pid reuse)", async () => {
@@ -514,5 +524,80 @@ describe("verifiedClean skips only when ports are free", () => {
     d.pidsByImage.mockClear();
     await b.killAll();
     expect(d.pidsByImage).toHaveBeenCalled();
+  });
+});
+
+describe("stop settles on its own kill instead of re-sweeping", () => {
+  // EMU_IMAGES = supervisor + qemu → one sweep enumerates exactly two images.
+  const ENUMS_PER_SWEEP = 2;
+  const killing = (over = {}) => deps({
+    readFile: vi.fn(async () => ""),
+    pidsByImage: vi.fn(async (img: string) => (img === "qemu-pebble.exe" ? [72480] : img === "PebbleStudioEmu.exe" ? [14952] : [])),
+    rm: vi.fn(async () => {}),
+    ...over,
+  });
+
+  it("reap settles without a second sweep when ports free shortly after the kill", async () => {
+    vi.useFakeTimers();
+    try {
+      // Two port probes per portsFree poll: the first 2 polls report held, then free.
+      let probes = 0;
+      const d = killing({ portOpen: vi.fn(async () => { probes++; return probes <= 4; }) });
+      const b = makeWinBootDeps(d);
+      const done = b.reap();
+      await vi.advanceTimersByTimeAsync(1000);
+      await done;
+      expect(d.killPid).toHaveBeenCalledWith(72480);
+      expect(d.killPid).toHaveBeenCalledWith(14952);
+      expect(d.pidsByImage).toHaveBeenCalledTimes(ENUMS_PER_SWEEP); // exactly ONE sweep
+      // Settled on our own kill ⇒ verifiedClean: the next killAll only probes ports.
+      d.pidsByImage.mockClear(); d.killPid.mockClear();
+      await b.killAll();
+      expect(d.pidsByImage).not.toHaveBeenCalled();
+      expect(d.killPid).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reap falls back to re-sweep when a port stays held past the grace window", async () => {
+    vi.useFakeTimers();
+    try {
+      const d = killing({ portOpen: vi.fn(async () => true) });
+      const b = makeWinBootDeps(d);
+      let settled = false;
+      const done = b.reap().then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(900);
+      // Inside the grace window: still polling, no re-sweep yet.
+      expect(d.pidsByImage).toHaveBeenCalledTimes(ENUMS_PER_SWEEP);
+      await vi.advanceTimersByTimeAsync(200);
+      // Grace expired with the port held → the existing re-sweep loop runs.
+      expect(d.pidsByImage.mock.calls.length).toBeGreaterThan(ENUMS_PER_SWEEP);
+      // Still bounded by the settle budget (the grace sits inside it).
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(settled).toBe(true);
+      await done;
+      d.pidsByImage.mockClear();
+      d.portOpen.mockImplementation(async () => false);
+      await b.killAll(); // never settled ⇒ not clean ⇒ full sweep even with ports free
+      expect(d.pidsByImage).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reap with nothing killed keeps the foreign-owner bail-out", async () => {
+    vi.useFakeTimers();
+    try {
+      const d = killing({ pidsByImage: vi.fn(async () => [] as number[]), portOpen: vi.fn(async () => true) });
+      let settled = false;
+      const done = makeWinBootDeps(d).reap().then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(0); // no grace-window wait at all
+      expect(settled).toBe(true);
+      await done;
+      expect(d.killPid).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

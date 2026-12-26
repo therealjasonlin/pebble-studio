@@ -88,6 +88,15 @@ export async function tasklistImage(pid: number, deps: TasklistDeps = {}): Promi
 }
 /** Max time the kill settle/retry loop polls for the ports to free. */
 const KILL_SETTLE_TIMEOUT_MS = 5000;
+/**
+ * After a sweep that killed something, poll the ports at this cadence for up to
+ * the grace window before any re-sweep: TerminateProcess returns before Windows
+ * releases the dead process's sockets, so the ports read held for a few ms and an
+ * immediate re-sweep (~200 ms of tasklist that finds nothing) is wasted — and its
+ * "killed 0 but held" verdict wrongly read our own dying stack as a foreign owner.
+ */
+const POST_KILL_POLL_MS = 25;
+const POST_KILL_GRACE_MS = 1000;
 
 /** Argv runner (shell:false). Injected so tests don't spawn real processes. */
 export type WinRunner = (cmd: string, args: string[], env?: Record<string, string>) => Promise<{ code: number; stdout: string; stderr: string }>;
@@ -360,9 +369,23 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
    * port means a kill hasn't landed yet (or the supervisor respawned qemu), so we
    * kill again rather than returning on a silent failure. Bounded so it can never
    * hang the app.
+   *
+   * `killed` is the preceding sweep's count. When it killed something, first give
+   * those kills the post-kill grace to release their sockets (no re-sweep while
+   * polling); only a port still held after the grace falls through to the
+   * re-sweep loop. The grace sits INSIDE the settle budget, so stopFast stays
+   * bounded by KILL_SETTLE_TIMEOUT_MS. A sweep that killed nothing skips it.
    */
-  const settleKilled = async (): Promise<boolean> => {
+  const settleKilled = async (killed: number): Promise<boolean> => {
     const deadline = Date.now() + KILL_SETTLE_TIMEOUT_MS;
+    if (killed > 0) {
+      const graceEnd = Math.min(Date.now() + POST_KILL_GRACE_MS, deadline);
+      for (;;) {
+        if (await portsFree()) return true;
+        if (Date.now() >= graceEnd) break;
+        await new Promise((r) => setTimeout(r, POST_KILL_POLL_MS));
+      }
+    }
     for (;;) {
       if (await portsFree()) return true;
       if (Date.now() >= deadline) return false; // give up gracefully; never hang the app
@@ -385,11 +408,11 @@ export function makeWinBootDeps(impl: WinBootDepsImpl): SpawnDeps & { reap: () =
     verifiedClean = false; // a throw or an unclean pass below leaves it clear
     const gen = spawnGen;
     enumUnknown = false;
-    const { indeterminate } = await killSweep();
+    const { killed, indeterminate } = await killSweep();
     // Keep the state file when the sweep couldn't verify its pids (wedged
     // tasklist): they may be live orphans and the file is their only record.
     if (!indeterminate) await rm(paths.emuInfo);
-    const free = await settleKilled();
+    const free = await settleKilled(killed);
     verifiedClean = free && !indeterminate && !enumUnknown && gen === spawnGen;
   };
 
