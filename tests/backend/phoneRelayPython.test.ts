@@ -1,12 +1,15 @@
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { PHONE_RELAY_PY } from "../../src/main/backend/phoneRelayPy.js";
+import { findPython, pythonHas, skipNote } from "../helpers/python.js";
 
-const PY = resolve(__dirname, "../../vendor/pebble-py/PebbleStudioEmu.exe");
-const hasPy = process.platform === "win32" && existsSync(PY);
+const PY = findPython() ?? "";
+const noPy = skipNote(!PY, "no Python found (vendor exe, py -3, python): phone relay probes skipped");
+// The helper's main() imports websocket-client (the bundled python has it; a fallback may not).
+const noWs = noPy || skipNote(!pythonHas(PY, "websocket"), `${PY} can't import websocket (websocket-client): second-client subprocess test skipped`);
 const T = 30_000;
 
 /** Loads the helper as `m` and gives every probe a scripted phone end and a fake pypkjs ws. */
@@ -125,7 +128,7 @@ describe("PHONE_RELAY_PY source", () => {
   });
 });
 
-describe.skipIf(!hasPy)("bundled python: phone relay framing", () => {
+describe.skipIf(noPy)("bundled python: phone relay framing", () => {
   it("crc vector", () => {
     expectOk(runProbe("assert m.crc32(b'123456789') == 0xCBF43926"));
   }, T);
@@ -174,7 +177,7 @@ assert r.feed(p2[5:]) == [p2]
   }, T);
 });
 
-describe.skipIf(!hasPy)("bundled python: phone relay session", () => {
+describe.skipIf(noPy)("bundled python: phone relay session", () => {
   it("frames before open are ignored", () => {
     expectOk(runProbe(String.raw`
 ph, wss, lines, res, t = start_session()
@@ -356,7 +359,7 @@ assert len(wss) == 1
 `));
   }, T);
 
-  it("second client after first disconnects gets a fresh session", () => {
+  it.skipIf(noWs)("second client after first disconnects gets a fresh session", () => {
     // A tiny stdlib RFC6455 server stands in for pypkjs, so the helper runs its real ws_connect.
     expectOk(runProbe(String.raw`
 import subprocess, base64, hashlib

@@ -245,7 +245,7 @@ function draftShapeError(form: FormId, d: unknown): string | null {
     }
     case "slots": {
       if (!Array.isArray(d)) return bad("a value that isn't a list");
-      return d.every((x) => isObj(x) && isStr(x.category) && isStr(x.item) && isNum(x.index) && isStr(x.prop)) ? null : bad("a slot with a value of the wrong type");
+      return d.every((x) => isObj(x) && isStr(x.category) && isStr(x.item) && isNum(x.index) && x.index >= 0 && isStr(x.prop)) ? null : bad("a slot with a value of the wrong type");
     }
   }
 }
@@ -406,7 +406,9 @@ export class PluginFixturesStore {
     if (seen.some((k) => k === "music/track" || k.startsWith("watch/")) && !this.fs.existsSync(this.file + ".pcmusic")) this.musicDraftFromFile();
     // Everything up to the end of the file is consumed: truncate so it can't grow forever. A reader sees the size shrink.
     // The PC-music helper tails this same file with its own offset: while its marker exists, don't truncate, or presses
-    // it hasn't read yet are lost. Remaining window: a press appended between our read and a truncate once the marker is gone.
+    // it hasn't read yet are lost.
+    // Lost-line window: a line appended between our read and the truncate is dropped with the rest. That is accepted:
+    // rotation happens once per EVENTS_ROTATE_BYTES, the window is a few microseconds, and that key's next change is seen.
     if (r.size >= EVENTS_ROTATE_BYTES && this.eventsOffset >= r.size && !this.fs.existsSync(this.file + ".pcmusic")) {
       try { this.fs.truncateSync(events); this.eventsOffset = 0; } catch { /* best-effort: try again next poll */ }
     }

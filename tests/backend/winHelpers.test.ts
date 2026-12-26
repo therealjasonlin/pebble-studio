@@ -1,11 +1,16 @@
 import { describe, it, expect } from "vitest";
 import * as realFs from "node:fs";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { INPUT_HELPER_PY, LANG_HELPER_PY, CLOCK_SYNC_HELPER_PY, CLOCK_OFFSET_PY, MUSIC_BRIDGE_PY, deployWinHelpers } from "../../src/main/backend/winHelpers.js";
 import { PHONE_RELAY_PY } from "../../src/main/backend/phoneRelayPy.js";
+import { findPython, pythonHas, skipNote } from "../helpers/python.js";
+
+const PY = findPython() ?? "";
+const noPy = skipNote(!PY, "no Python found (vendor exe, py -3, python): bundled-python helper tests skipped");
+const noPebble = noPy || skipNote(!pythonHas(PY, "libpebble2"), `${PY} has no libpebble2 (vendor pebble-py not staged): libpebble2 serialisation test skipped`);
 
 describe("INPUT_HELPER_PY pin support", () => {
   it("imports the timeline protocol messages", () => {
@@ -169,9 +174,7 @@ describe("pb-music-bridge.py", () => {
     expect(src).toContain("MusicControlUpdatePlayStateInfo");
     expect(src).not.toContain("\\");
   });
-  const PY = resolve(__dirname, "../../vendor/pebble-py/PebbleStudioEmu.exe");
-  const hasPy = process.platform === "win32" && existsSync(PY);
-  it.skipIf(!hasPy)("py_compile of the deployed helper succeeds", () => {
+  it.skipIf(noPy)("py_compile of the deployed helper succeeds", () => {
     const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
     const { musicBridgePath } = deployWinHelpers(dir);
     const r = spawnSync(PY, ["-I", "-c", "import py_compile,sys; py_compile.compile(sys.argv[1], doraise=True)", musicBridgePath], { encoding: "utf8", windowsHide: true });
@@ -184,7 +187,7 @@ describe("pb-music-bridge.py", () => {
     expect(MUSIC_BRIDGE_PY).toContain("WebSocketException");
     expect(MUSIC_BRIDGE_PY).not.toMatch(/except Exception:\n\s+break/);
   });
-  it.skipIf(!hasPy)("a 300-character CJK track serializes without raising once clipped", () => {
+  it.skipIf(noPebble)("a 300-character CJK track serializes without raising once clipped", () => {
     const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
     const { musicBridgePath } = deployWinHelpers(dir);
     const script = join(dir, "check.py");
@@ -215,7 +218,8 @@ describe("pb-music-bridge.py", () => {
   const helperNs = (names: string[]): string => [
     "import sys, re, os, json",
     "src = open(sys.argv[1], encoding='utf-8').read()",
-    "ns = {'os': os, 'json': json}",
+    "import time",
+    "ns = {'os': os, 'json': json, 'time': time}",
     `for n in ${JSON.stringify(names)}:`,
     "    m = re.search(r'^(def|class) ' + n + r'\\b.*?(?=^\\S)', src, re.S | re.M)",
     "    assert m, n",
@@ -230,11 +234,7 @@ describe("pb-music-bridge.py", () => {
     return spawnSync(PY, ["-I", script, musicBridgePath], { encoding: "utf8", windowsHide: true });
   };
 
-  it("music helper exits when the read thread dies", () => {
-    expect(MUSIC_BRIDGE_PY).toContain("reader.is_alive()");
-    expect(MUSIC_BRIDGE_PY).toContain("should_exit(");
-  });
-  it.skipIf(!hasPy)("should_exit is true when either the link or the reader is gone", () => {
+  it.skipIf(noPy)("should_exit is true when either the link or the reader is gone", () => {
     const r = runPy([
       "assert should_exit(True, True) is False",
       "assert should_exit(False, True) is True",
@@ -245,7 +245,7 @@ describe("pb-music-bridge.py", () => {
     expect(r.stderr).toBe("");
     expect(r.stdout).toContain("OK");
   });
-  it.skipIf(!hasPy)("music helper: resets offset on truncation", () => {
+  it.skipIf(noPy)("music helper: resets offset on truncation", () => {
     const dir = mkdtempSync(join(tmpdir(), "pb-ev-"));
     const ev = join(dir, "x.events").split(String.fromCharCode(92)).join("/");
     const r = runPy([
@@ -265,7 +265,7 @@ describe("pb-music-bridge.py", () => {
     expect(r.stderr).toBe("");
     expect(r.stdout).toContain("OK");
   });
-  it.skipIf(!hasPy)("music helper retries a failed push", () => {
+  it.skipIf(noPy)("music helper retries a failed push", () => {
     const r = runPy([
       "calls = []",
       "def boom():",
@@ -289,15 +289,158 @@ describe("pb-music-bridge.py", () => {
     expect(r.stderr).toBe("");
     expect(r.stdout).toContain("OK");
   });
-  it("raw OSError resets end the loop", () => {
-    expect(MUSIC_BRIDGE_PY).toMatch(/except \(PebbleConnectionError, websocket\.WebSocketException, OSError\)/);
-    expect(MUSIC_BRIDGE_PY).toContain("is_alive()");
+  it.skipIf(noPy)("push failure backs off", () => {
+    const r = runPy([
+      "clock = [100.0]",
+      "st = PushState(now=lambda: clock[0])",
+      "tries = []",
+      "def boom():",
+      "    tries.append(clock[0])",
+      "    raise RuntimeError('x')",
+      "def attempt(fn):",
+      "    try:",
+      "        return st.update('k', fn)",
+      "    except RuntimeError:",
+      "        st.failed()",
+      "        return 'err'",
+      // Poll every 0.5 s from t=100 to t=300: tries land 1, 2, 4, 8, 16 s apart, then every 30 s.
+      "while clock[0] < 300.0:",
+      "    attempt(boom)",
+      "    clock[0] += 0.5",
+      "gaps = [b - a for a, b in zip(tries, tries[1:])]",
+      "assert gaps == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0, 30.0, 30.0], gaps",
+      // A success clears the back-off: the next failure waits 1 s again.
+      "clock[0] = tries[-1] + 30.0",
+      "ok = []",
+      "assert attempt(lambda: ok.append(1)) is True and ok == [1]",
+      "del tries[:]",
+      "st.reset()",
+      "start = clock[0]",
+      "assert attempt(boom) == 'err'",
+      "clock[0] = start + 0.9",
+      "assert attempt(boom) is False and len(tries) == 1",
+      "clock[0] = start + 1.0",
+      "assert attempt(boom) == 'err' and len(tries) == 2",
+      "print('OK')",
+    ], ["PushState"]);
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("OK");
   });
+
+  // Runs the whole deployed helper against stub websocket / libpebble2 / winrt modules
+  // (first on sys.path), so its module-level start-up and main loop are exercised for real.
+  // STUB_READER: none (no read thread) | dies (thread ends after 0.3 s) | lives.
+  // STUB_SEND: ok | oserror (every send_packet raises OSError).
+  const MUSIC_STUBS: Record<string, string> = {
+    "websocket.py": "class WebSocketException(Exception):\n    pass\n",
+    "libpebble2/__init__.py": "",
+    "libpebble2/exceptions.py": "class ConnectionError(Exception):\n    pass\n",
+    "libpebble2/communication/__init__.py": [
+      "import os, threading, time",
+      "class PebbleConnection(object):",
+      "    def __init__(self, transport):",
+      "        self.transport = transport",
+      "    def run_async(self):",
+      "        mode = os.environ.get('STUB_READER', 'lives')",
+      "        if mode == 'none':",
+      "            return",
+      "        life = 0.3 if mode == 'dies' else 3600",
+      "        threading.Thread(target=time.sleep, args=(life,), name='PebbleConnection', daemon=True).start()",
+      "    def register_endpoint(self, endpoint, handler):",
+      "        pass",
+      "    def send_packet(self, packet):",
+      "        if os.environ.get('STUB_SEND') == 'oserror':",
+      "            raise OSError('connection reset')",
+      "        print('SENT ' + type(packet.data).__name__, flush=True)",
+      "",
+    ].join("\n"),
+    "libpebble2/communication/transports/__init__.py": "",
+    "libpebble2/communication/transports/websocket.py": [
+      "class WebsocketTransport(object):",
+      "    def __init__(self, url):",
+      "        self.connected = False",
+      "    def connect(self):",
+      "        self.connected = True",
+      "",
+    ].join("\n"),
+    "libpebble2/protocol/__init__.py": "",
+    "libpebble2/protocol/music.py": [
+      "class _P(object):",
+      "    def __init__(self, **kw):",
+      "        self.__dict__.update(kw)",
+      "class MusicControl(_P): pass",
+      "class MusicControlUpdateCurrentTrack(_P): pass",
+      "class MusicControlUpdatePlayStateInfo(_P):",
+      "    class State: Playing = 1; Paused = 2",
+      "    class Shuffle: Unknown = 0",
+      "    class Repeat: Unknown = 0",
+      "class MusicControlPlayPause(_P): pass",
+      "class MusicControlPlay(_P): pass",
+      "class MusicControlPause(_P): pass",
+      "class MusicControlNextTrack(_P): pass",
+      "class MusicControlPreviousTrack(_P): pass",
+      "",
+    ].join("\n"),
+    "winrt/__init__.py": "",
+    "winrt/windows/__init__.py": "",
+    "winrt/windows/media/__init__.py": "",
+    "winrt/windows/media/control.py": [
+      "class GlobalSystemMediaTransportControlsSessionPlaybackStatus:",
+      "    PLAYING = 4",
+      "class GlobalSystemMediaTransportControlsSessionManager(object):",
+      "    @staticmethod",
+      "    async def request_async():",
+      "        return GlobalSystemMediaTransportControlsSessionManager()",
+      "    def get_current_session(self):",
+      "        return None",
+      "",
+    ].join("\n"),
+  };
+  const runBridge = (env: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-music-"));
+    const { musicBridgePath } = deployWinHelpers(join(dir, "helpers"));
+    const stubs = join(dir, "stubs");
+    for (const [rel, text] of Object.entries(MUSIC_STUBS)) {
+      const target = join(stubs, ...rel.split("/"));
+      realFs.mkdirSync(join(target, ".."), { recursive: true });
+      writeFileSync(target, text, "utf8");
+    }
+    const runner = join(dir, "run.py");
+    writeFileSync(runner, [
+      "import sys, runpy",
+      "stubs, helper, fixtures = sys.argv[1:4]",
+      "sys.path.insert(0, stubs)",
+      "sys.argv = [helper, '--port', '1', '--fixtures', fixtures]",
+      "runpy.run_path(helper, run_name='__main__')",
+    ].join("\n"), "utf8");
+    return spawnSync(PY, ["-I", runner, stubs, musicBridgePath, join(dir, "fixtures.json")],
+      { encoding: "utf8", windowsHide: true, timeout: 20_000, env: { ...process.env, ...env } });
+  };
+
+  it.skipIf(noPy)("missing reader prints ERR", () => {
+    const r = runBridge({ STUB_READER: "none" });
+    expect(r.error).toBeUndefined();
+    expect(r.stdout).toContain("ERR no reader thread");
+    expect(r.stdout).not.toContain("SENT");
+    expect(r.status).toBe(0);
+  }, 30_000);
+  it.skipIf(noPy)("music helper exits when the read thread dies", () => {
+    const r = runBridge({ STUB_READER: "dies" });
+    expect(r.error).toBeUndefined(); // not killed by the timeout: the loop noticed the dead reader
+    expect(r.stdout).toContain("TRACK null");
+    expect(r.stdout).not.toContain("ERR");
+    expect(r.status).toBe(0);
+  }, 30_000);
+  it.skipIf(noPy)("raw OSError resets end the loop", () => {
+    const r = runBridge({ STUB_READER: "lives", STUB_SEND: "oserror" });
+    expect(r.error).toBeUndefined(); // the reader is still alive: only the OSError can end it
+    expect(r.stdout).not.toContain("TRACK");
+    expect(r.stdout).not.toContain("ERR");
+    expect(r.status).toBe(0);
+  }, 30_000);
 });
 
 describe("embedded helpers define names before module-level use", () => {
-  const PY = resolve(__dirname, "../../vendor/pebble-py/PebbleStudioEmu.exe");
-  const hasPy = process.platform === "win32" && existsSync(PY);
   // AST walk: a module-level statement (outside def/lambda bodies) must not read a name that is
   // only bound LATER at module level (that is a NameError at start-up).
   const CHECK_PY = [
@@ -341,7 +484,7 @@ describe("embedded helpers define names before module-level use", () => {
     ["inputHelperPath", "input"], ["langHelperPath", "lang"], ["clockSyncHelperPath", "clock"], ["musicBridgePath", "music"], ["phoneRelayPath", "phone relay"],
   ];
   for (const [key, label] of helpers) {
-    it.skipIf(!hasPy)(`${label} helper has no module-level use-before-define`, () => {
+    it.skipIf(noPy)(`${label} helper has no module-level use-before-define`, () => {
       const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
       const deployed = deployWinHelpers(dir) as unknown as Record<string, string>;
       const script = join(dir, "check-order.py");

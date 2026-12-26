@@ -681,6 +681,9 @@ def find_reader():
             return th
     return None
 reader = find_reader()
+if reader is None:
+    emit('ERR no reader thread')
+    os._exit(0)
 
 loop = asyncio.new_event_loop()
 manager = None
@@ -750,17 +753,28 @@ def should_exit(connected, reader_alive):
     return (not connected) or (not reader_alive)
 
 class PushState:
-    # last is only updated after a push succeeds, so a failed push is retried next poll.
-    def __init__(self):
+    # last is only updated after a push succeeds, so a failed push is retried. A failure that
+    # isn't a transport error (failed() is called) backs off 1 s, 2 s, 4 s ... capped at 30 s,
+    # so a persistent one is tried, and its ERR printed, once per step rather than every poll.
+    def __init__(self, now=time.monotonic):
         self.last = object()
+        self.now = now
+        self.delay = 0
+        self.retry_at = 0
     def reset(self):
         self.last = object()
     def update(self, key, push_fn):
         if key == self.last:
             return False
+        if self.delay and self.now() < self.retry_at:
+            return False
         push_fn()
         self.last = key
+        self.delay = 0
         return True
+    def failed(self):
+        self.delay = min(self.delay * 2, 30) if self.delay else 1
+        self.retry_at = self.now() + self.delay
 
 def tail_events(path, offset):
     # -> (action events, new offset); a file shorter than offset was truncated: restart at 0.
@@ -813,6 +827,7 @@ async def main():
         except (PebbleConnectionError, websocket.WebSocketException, OSError):
             break
         except Exception as e:
+            state.failed()
             emit('ERR ' + str(e))
             pushed = False
         if pushed:

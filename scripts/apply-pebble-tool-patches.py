@@ -148,13 +148,16 @@ BUILTIN_PATCHES = [
      "        # Pebble Studio patch 19: a change made from the watch (Music / Watch Settings\n"
      "        # actions) is merged into the fixtures file so the host sees it, and logged\n"
      "        # to <fixtures>.events. _mtime is re-recorded so watch_file doesn't reload it.\n"
+     "        # A host edit is spotted by (st_mtime_ns, st_size), so one in the same mtime\n"
+     "        # tick as the last load is still picked up when its size differs.\n"
      "        if self.path is None:\n"
      "            return\n"
      "        tmp = '%s.tmp-%s' % (self.path, uuid_mod.uuid4().hex[:8])\n"
      "        try:\n"
      "            mine = self._current[key]\n"
      "            try:\n"
-     "                if os.path.getmtime(self.path) != self._mtime:\n"
+     "                st = os.stat(self.path)\n"
+     "                if (st.st_mtime_ns, st.st_size) != getattr(self, '_studio_sig', None):\n"
      "                    # The host edited the file since we last read it: pick its changes up\n"
      "                    # first, then re-apply this watch change on top.\n"
      "                    self.load_file()\n"
@@ -172,15 +175,19 @@ BUILTIN_PATCHES = [
      "            with open(tmp, 'w') as f:\n"
      "                json.dump(data, f)\n"
      "            os.replace(tmp, self.path)\n"
-     "            self._mtime = os.path.getmtime(self.path)\n"
+     "            st = os.stat(self.path)\n"
+     "            self._mtime = st.st_mtime\n"
+     "            self._studio_sig = (st.st_mtime_ns, st.st_size)\n"
      "        except Exception as e:\n"
-     "            self._log_output(\"Plugin fixtures write-back failed: %s\" % e)\n"
+     "            self._log_output(\"Plugin fixtures write-back failed for %s (%s): %s\" % (key, self.path, e))\n"
      "            return\n"
      "        finally:\n"
      "            try:\n"
      "                os.remove(tmp)\n"
-     "            except OSError:\n"
+     "            except FileNotFoundError:\n"
      "                pass\n"
+     "            except OSError as e:\n"
+     "                self._log_output(\"Couldn't remove %s: %s\" % (tmp, e))\n"
      "        self._append_event({'t': time.time(), 'by': 'watch', 'keys': [key]})\n"
      "\n"
      "    def _pc_passthrough(self, action, args):\n"
@@ -192,6 +199,16 @@ BUILTIN_PATCHES = [
      "\n"
      "    def watch_file(self, interval=1):",
      "def _write_back(self, key):"),
+    ("builtin.py FixtureStore.load_file records (mtime_ns, size)",
+     "            self._mtime = os.path.getmtime(self.path)\n"
+     "            with open(self.path) as f:\n"
+     "                fixtures = json.load(f)\n",
+     "            _st = os.stat(self.path)\n"
+     "            self._mtime = _st.st_mtime\n"
+     "            self._studio_sig = (_st.st_mtime_ns, _st.st_size)\n"
+     "            with open(self.path) as f:\n"
+     "                fixtures = json.load(f)\n",
+     "self._studio_sig = (_st.st_mtime_ns, _st.st_size)"),
     ("builtin.py MusicPlugin.do_set_playing",
      "        on = args.get('on') is True\n        tracks = self.store.instances('music/track')\n",
      "        on = args.get('on') is True\n"

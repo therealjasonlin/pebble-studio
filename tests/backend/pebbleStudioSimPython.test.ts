@@ -14,10 +14,12 @@ import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { VENDOR_PY, findPython, skipNote } from "../helpers/python.js";
 
-const PY = resolve(__dirname, "../../vendor/pebble-py/PebbleStudioEmu.exe");
-const hasPy = process.platform === "win32" && existsSync(PY);
+// These check the bundle itself (its sitecustomize, pypkjs and deps): only the bundled exe will do.
+const PY = findPython() ?? "";
+const noVendor = skipNote(PY !== VENDOR_PY, `${PY || "no Python"} is not the bundled PebbleStudioEmu.exe: vendor bundle tests skipped`);
 
 function runPy(code: string, simEnv: object | null): { out: string; status: number | null } {
   const dir = mkdtempSync(join(tmpdir(), "pss-sim-"));
@@ -36,7 +38,7 @@ function runPy(code: string, simEnv: object | null): { out: string; status: numb
   return { out: `${r.stdout ?? ""}${r.stderr ?? ""}`, status: r.status };
 }
 
-describe.skipIf(!hasPy)("bundled python: simulated weather hook", () => {
+describe.skipIf(noVendor)("bundled python: simulated weather hook", () => {
   const ENABLED = {
     enabled: true,
     location: { lat: 10, lon: 20, name: "X" },
@@ -188,7 +190,7 @@ describe.skipIf(!hasPy)("bundled python: simulated weather hook", () => {
   });
 });
 
-describe.skipIf(!hasPy)("bundled python: v3.4.0 deps", () => {
+describe.skipIf(noVendor)("bundled python: v3.4.0 deps", () => {
   it("imports sounddevice", () => {
     const r = runPy("import sounddevice; print(sounddevice.__version__)", null);
     expect(r.status, r.out).toBe(0);

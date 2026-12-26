@@ -11,9 +11,11 @@ import {
 } from "../../src/main/backend/pluginFixtures.js";
 import { readFileSync as rf } from "node:fs";
 import { DEFAULT_SIM_ENV, type SimEnvConfig } from "../../src/shared/simEnv.js";
+import { findPython, pythonHas, skipNote } from "../helpers/python.js";
 
-const PY = resolve(__dirname, "../../vendor/pebble-py/PebbleStudioEmu.exe");
-const hasPy = process.platform === "win32" && existsSync(PY);
+const PY = findPython() ?? "";
+const noPypkjs = skipNote(!PY, "no Python found (vendor exe, py -3, python): pypkjs builder parity skipped")
+  || skipNote(!pythonHas(PY, "pypkjs.plugins.builtin"), `${PY} can't import pypkjs (vendor pebble-py not staged): pypkjs builder parity skipped`);
 
 const SIM_ON: SimEnvConfig = { ...DEFAULT_SIM_ENV, enabled: true };
 const SIM_OFF: SimEnvConfig = { ...DEFAULT_SIM_ENV, enabled: false };
@@ -28,7 +30,7 @@ function mk(opts: { fs?: FsLike } = {}) {
 const PHONE = { battery: 42, wifi: true, cell: "LTE", mobileData: false };
 const TRACK = { title: "Hello", artist: "World", album: "Greeting", playing: true };
 
-describe.skipIf(!hasPy)("builders match pypkjs", () => {
+describe.skipIf(noPypkjs)("builders match pypkjs", () => {
   it("short_long / numeric / music_track / calendar_event deep-equal the python output", () => {
     const dir = mkdtempSync(join(tmpdir(), "pfx-py-"));
     const script = join(dir, "probe.py");
@@ -354,11 +356,10 @@ describe("PluginFixturesStore v3.4.1 hardening", () => {
     now += 600;
     store.renderCalendar(); // clock moved: Studio rewrites calendar/event
     expect(store.read().rev).toBeGreaterThan(baseRev);
-    const s2 = store;
-    const r = s2.saveAll(pre, baseRev);
+    const r = store.saveAll(pre, baseRev);
     expect(r.ok).toBe(false);
     expect(r.conflict).toContain("calendar/event");
-    expect(s2.read().drafts.calendar).toBeDefined();
+    expect(store.read().drafts.calendar).toBeDefined();
   });
 
   it("saveForm calendar after renderCalendar saves without force", () => {
@@ -464,5 +465,20 @@ describe("PluginFixturesStore v3.4.1 hardening", () => {
     expect(r.ok).toBe(false);
     expect(r.error).toEqual(expect.any(String));
     expect(existsSync(file)).toBe(false);
+  });
+
+  it("rejects a weather draft with a non-number tempC", () => {
+    expect(validateDrafts("weather", { name: "Home", tempC: "20", condition: "Sunny" }))
+      .toBe("The weather form has a value of the wrong type. Check the values and try again.");
+  });
+
+  it("rejects a notification draft missing title", () => {
+    expect(validateDrafts("notifications", [{ app: "Mail", body: "Hi", color: "#ff0000" }]))
+      .toBe("The notifications form has a notification with a value of the wrong type. Check the values and try again.");
+  });
+
+  it("rejects a slot draft with a negative index", () => {
+    expect(validateDrafts("slots", [{ category: "phone", item: "battery", index: -1, prop: "level" }]))
+      .toBe("The slots form has a slot with a value of the wrong type. Check the values and try again.");
   });
 });

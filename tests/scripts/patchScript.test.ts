@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { VENDOR_PY, findPython, skipNote } from "../helpers/python.js";
 
 // scripts/apply-pebble-tool-patches.py re-ports the native-Windows patches onto
 // every pebble-tool / pypkjs bump. A patch whose anchor has moved must stop the
@@ -10,8 +11,10 @@ import { join, resolve } from "node:path";
 // through its --self-test-* modes.
 const repo = resolve(__dirname, "..", "..");
 const script = join(repo, "scripts", "apply-pebble-tool-patches.py");
-const bundled = join(repo, "vendor", "pebble-py", "PebbleStudioEmu.exe");
-const python = existsSync(bundled) ? bundled : "python";
+const python = findPython() ?? "";
+const noPy = skipNote(!python, "no Python found (vendor exe, py -3, python): apply-pebble-tool-patches.py tests skipped");
+// Probes that import the vendor pypkjs / libpebble2 run only on the bundled interpreter.
+const noVendor = noPy || skipNote(python !== VENDOR_PY, `${python} is not the bundled PebbleStudioEmu.exe: vendor pypkjs/libpebble2 probes skipped`);
 
 function runSelfTest(mode: string, dir: string) {
   return spawnSync(python, ["-I", script, mode, dir], { encoding: "utf-8" });
@@ -28,7 +31,7 @@ function withTempFile(fn: (dir: string, file: string) => void) {
   }
 }
 
-describe("apply-pebble-tool-patches.py", () => {
+describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
   it("patch_file fails loudly when an anchor is missing", () => {
     withTempFile((dir, file) => {
       const r = runSelfTest("--self-test-missing-anchor", dir);
@@ -94,7 +97,7 @@ describe("apply-pebble-tool-patches.py", () => {
       });
     });
 
-    it.skipIf(!existsSync(bundled))("the patched connect retries an unanswered WatchVersion and succeeds", () => {
+    it.skipIf(noVendor)("the patched connect retries an unanswered WatchVersion and succeeds", () => {
       withManager((dir, file) => {
         expect(spawnSync(python, ["-I", script, "--patch-pebble-manager", file], { encoding: "utf-8" }).status).toBe(0);
         const driver = join(dir, "drive.py");
@@ -139,14 +142,12 @@ describe("apply-pebble-tool-patches.py", () => {
         writeFileSync(file, readFileSync(fixture));
         const first = spawnSync(python, ["-I", script, "--patch-builtin", file], { encoding: "utf-8" });
         expect(first.status, first.stderr).toBe(0);
-        expect(first.stdout.split("[apply]").length - 1).toBe(7);
+        expect(first.stdout.split("[apply]").length - 1).toBe(8);
         expect(first.stdout).not.toContain("[skip]");
         const once = readFileSync(file, "utf-8");
         expect(once.split("Pebble Studio patch 19").length - 1).toBe(1);
-        if (existsSync(bundled)) {
-          const c = spawnSync(python, ["-I", "-c", "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[1]+'.pyc', doraise=True)", file], { encoding: "utf-8" });
-          expect(c.status, c.stderr).toBe(0);
-        }
+        const c = spawnSync(python, ["-I", "-c", "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[1]+'.pyc', doraise=True)", file], { encoding: "utf-8" });
+        expect(c.status, c.stderr).toBe(0);
         const second = spawnSync(python, ["-I", script, "--patch-builtin", file], { encoding: "utf-8" });
         expect(second.status, second.stderr).toBe(0);
         expect(second.stdout).not.toContain("[apply]");
@@ -246,12 +247,94 @@ describe("apply-pebble-tool-patches.py", () => {
         rmSync(r.dir, { recursive: true, force: true });
       }
     });
+    it("write-back log names the key and path", () => {
+      const r = runStore([
+        "json.dump({'watch/x': [{'v': 1}]}, open(path, 'w'))",
+        "s = builtin.FixtureStore(path, logs.append)",
+        "s.load_file()",
+        "s._current['watch/x'] = [{'v': object()}]",
+        "s._write_back('watch/x')",
+        "want = 'Plugin fixtures write-back failed for watch/x (%s): ' % path",
+        "assert any(m.startswith(want) for m in logs), logs",
+        "print('ok')",
+      ].join("\n"));
+      try {
+        expect(r.out).toContain("ok");
+        expect(r.status).toBe(0);
+      } finally {
+        rmSync(r.dir, { recursive: true, force: true });
+      }
+    });
+    it("same-mtime host edit with a new size reloads", () => {
+      const r = runStore([
+        "json.dump({'watch/x': [{'v': 1}]}, open(path, 'w'))",
+        "s = builtin.FixtureStore(path, logs.append)",
+        "s.load_file()",
+        "st = os.stat(path)",
+        "json.dump({'watch/x': [{'v': 1}], 'host/new': [{'h': 2}]}, open(path, 'w'))",
+        // Same mtime tick as the load: only the size tells the edit apart.
+        "os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))",
+        "assert os.stat(path).st_mtime_ns == st.st_mtime_ns and os.stat(path).st_size != st.st_size",
+        "s._current['watch/x'] = [{'v': 99}]",
+        "s._write_back('watch/x')",
+        "data = json.load(open(path))",
+        "assert data.get('host/new') == [{'h': 2}], data",
+        "assert data['watch/x'] == [{'v': 99}], data",
+        "assert s.instances('host/new') == [{'h': 2}], s._current",
+        "print('ok')",
+      ].join("\n"));
+      try {
+        expect(r.out).toContain("ok");
+        expect(r.status).toBe(0);
+      } finally {
+        rmSync(r.dir, { recursive: true, force: true });
+      }
+    });
+    it("patch19: a tmp that can't be removed is logged", () => {
+      const r = runStore([
+        "json.dump({'watch/x': [{'v': 1}]}, open(path, 'w'))",
+        "s = builtin.FixtureStore(path, logs.append)",
+        "s.load_file()",
+        "s._current['watch/x'] = [{'v': 5}]",
+        "def boom(a, b): raise OSError('nope')",
+        "def stuck(p): raise PermissionError('in use')",
+        "builtin.os.replace = boom",
+        "builtin.os.remove = stuck",
+        "s._write_back('watch/x')",
+        "assert any(m.startswith(\"Couldn't remove \" + path + '.tmp-') and m.endswith('in use') for m in logs), logs",
+        "print('ok')",
+      ].join("\n"));
+      try {
+        expect(r.out).toContain("ok");
+        expect(r.status).toBe(0);
+      } finally {
+        rmSync(r.dir, { recursive: true, force: true });
+      }
+    });
+    it("patch19: a successful write-back logs nothing about the tmp", () => {
+      const r = runStore([
+        "json.dump({'watch/x': [{'v': 1}]}, open(path, 'w'))",
+        "s = builtin.FixtureStore(path, logs.append)",
+        "s.load_file()",
+        "s._current['watch/x'] = [{'v': 5}]",
+        "s._write_back('watch/x')",
+        "assert not any('remove' in m or 'failed' in m for m in logs), logs",
+        "assert json.load(open(path))['watch/x'] == [{'v': 5}]",
+        "print('ok')",
+      ].join("\n"));
+      try {
+        expect(r.out).toContain("ok");
+        expect(r.status).toBe(0);
+      } finally {
+        rmSync(r.dir, { recursive: true, force: true });
+      }
+    });
   });
 
   describe("patch 20: pypkjs websocket.py per-socket real-phone passthrough", () => {
     const fixture = join(repo, "tests", "scripts", "fixtures", "pypkjs-3.1.0-websocket.py");
     const vendorPkg = join(repo, "vendor", "pebble-py", "Lib", "site-packages", "pypkjs");
-    const hasVendor = existsSync(bundled) && existsSync(vendorPkg);
+    const noPkg = noVendor || skipNote(!existsSync(vendorPkg), `${vendorPkg} is missing: patch 20 probes skipped`);
 
     it("--patch-websocket is idempotent", () => {
       const dir = mkdtempSync(join(tmpdir(), "pb-patch20-"));
@@ -362,7 +445,7 @@ describe("apply-pebble-tool-patches.py", () => {
       }
     }
 
-    it.skipIf(!hasVendor)("passthrough on drops watch events and pypkjs sends, keeps raw", () => {
+    it.skipIf(noPkg)("passthrough on drops watch events and pypkjs sends, keeps raw", () => {
       const r = runProbe([
         "owner = sock(); other = sock()",
         "assert r.studio_passthrough_ws is None",
@@ -388,7 +471,7 @@ describe("apply-pebble-tool-patches.py", () => {
       expect(r.status).toBe(0);
     });
 
-    it.skipIf(!hasVendor)("non-owner off is ignored", () => {
+    it.skipIf(noPkg)("non-owner off is ignored", () => {
       const r = runProbe([
         "owner = sock(); other = sock()",
         "msg(owner, b'\\x10\\x01')",
@@ -400,7 +483,7 @@ describe("apply-pebble-tool-patches.py", () => {
       expect(r.status).toBe(0);
     });
 
-    it.skipIf(!hasVendor)("second socket cannot take passthrough", () => {
+    it.skipIf(noPkg)("second socket cannot take passthrough", () => {
       const r = runProbe([
         "owner = sock(); other = sock()",
         "msg(owner, b'\\x10\\x01')",
@@ -421,7 +504,7 @@ describe("apply-pebble-tool-patches.py", () => {
       expect(r.status).toBe(0);
     });
 
-    it.skipIf(!hasVendor)("owner unknown sub-opcode is ignored", () => {
+    it.skipIf(noPkg)("owner unknown sub-opcode is ignored", () => {
       const r = runProbe([
         "owner = sock()",
         "msg(owner, b'\\x10\\x01')",
@@ -439,7 +522,7 @@ describe("apply-pebble-tool-patches.py", () => {
       expect(r.status).toBe(0);
     });
 
-    it.skipIf(!hasVendor)("wrapped flag is set only after both wrappers install", () => {
+    it.skipIf(noPkg)("wrapped flag is set only after both wrappers install", () => {
       const r = runProbe([
         "owner = sock()",
         "r.pebble = types.SimpleNamespace(pebble=types.SimpleNamespace(event_handler=Handler()))",
@@ -458,7 +541,7 @@ describe("apply-pebble-tool-patches.py", () => {
       expect(r.status).toBe(0);
     });
 
-    it.skipIf(!hasVendor)("owner socket close turns passthrough off", () => {
+    it.skipIf(noPkg)("owner socket close turns passthrough off", () => {
       const r = runProbe([
         "owner = sock(); other = sock()",
         "msg(owner, b'\\x10\\x01')",
@@ -478,7 +561,7 @@ describe("apply-pebble-tool-patches.py", () => {
       expect(r.status).toBe(0);
     });
 
-    it.skipIf(!hasVendor)("non-owner close keeps passthrough", () => {
+    it.skipIf(noPkg)("non-owner close keeps passthrough", () => {
       const r = runProbe([
         "owner = sock(); helper = sock()",
         "msg(owner, b'\\x10\\x01')",
