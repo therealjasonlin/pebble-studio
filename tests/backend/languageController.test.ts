@@ -146,7 +146,7 @@ describe("validatePbpackHeader", () => {
 // fetchCatalog
 // ---------------------------------------------------------------------------
 describe("fetchCatalog", () => {
-  it("returns empty WITHOUT hitting the network for sideload-only boards (emery)", async () => {
+  it("returns empty WITHOUT hitting the network for boards with no catalog (an unknown board)", async () => {
     const fetchFn = vi.fn<FetchFn>();
     const { ctl } = make({ fetchFn });
     const res = await ctl.fetchCatalog("notaboard", "4.4.2");
@@ -668,7 +668,7 @@ describe("atomic writes use random temp names", () => {
     const spawn = vi.fn(async () => ({ code: 0, stdout: '{"ok":true,"language":"fr_FR"}\n', stderr: "" }) as RunResult);
     const { ctl } = make({ fs, spawn, fetchFn: async () => bytesResponse(GOOD_PACK) });
     await ctl.installPack("emery", { source: "catalog", entry: coreEntry() });
-    await ctl.installPack("emery", { source: "catalog", entry: coreEntry({ locale: "fr_FR", url: "https://github.com/x/fr2.pbl" }) });
+    await ctl.installPack("emery", { source: "catalog", entry: coreEntry({ locale: "fr_FR", url: "https://github.com/coredevices/pebbleos-translations/releases/download/v1/fr2.pbl" }) });
     expect(written.length).toBe(2);
     for (const p of written) expect(p).toMatch(/\.tmp-[0-9a-f]+$/);
   });
@@ -679,5 +679,197 @@ describe("atomic writes use random temp names", () => {
     const { ctl } = make({ fs, fetchFn: async () => bytesResponse(GOOD_PACK) });
     await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry() })).rejects.toThrow("EPERM");
     expect([...m.files.keys()].filter((k) => k.includes(".tmp-") || k.endsWith(".download"))).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v3.4.1 hardening: source pin, bounded Rebble downloads, atomic caches
+// ---------------------------------------------------------------------------
+const okSpawn = () => vi.fn(async () => ({ code: 0, stdout: '{"ok":true,"language":"fr_FR"}\n', stderr: "" }) as RunResult);
+const CORE_PREFIX = "https://github.com/coredevices/pebbleos-translations/releases/download/v1/";
+const deRef = { source: "catalog" as const, entry: { isoLocal: "de_DE", name: "German", localName: "Deutsch", version: 12, file: "https://lp.rebble.io/packs/de.pbl" } };
+
+describe("core pack first hop is pinned", () => {
+  it("core pack first hop must be the coredevices releases path", async () => {
+    const fetchFn: FetchFn = vi.fn();
+    const { ctl } = make({ fetchFn });
+    await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry({ url: "https://github.com/someone/else/releases/download/x/ca_ES.pbl" }) }))
+      .rejects.toThrow(/Core Devices/);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
+describe("rebble pack download is bounded", () => {
+  it("a stalled body is rejected at the timeout and nothing is written", async () => {
+    const { res } = streamResponse([Buffer.from([0x13, 0, 0, 0])], { stall: true });
+    const { ctl, files } = make({ fetchFn: async () => res, httpTimeoutMs: 50 });
+    await expect(ctl.installPack("basalt", deRef)).rejects.toThrow(/timed out/i);
+    expect(packFiles(files)).toEqual([]);
+  });
+
+  it("a body over 4 MiB is aborted and nothing is written", async () => {
+    const chunks = Array.from({ length: 40 }, () => Buffer.alloc(1024 * 1024, 1));
+    const { res, state } = streamResponse(chunks);
+    const { ctl, files } = make({ fetchFn: async () => res });
+    await expect(ctl.installPack("basalt", deRef)).rejects.toThrow(/larger than expected/);
+    expect(state.bytes).toBeLessThan(10 * 1024 * 1024);
+    expect(packFiles(files)).toEqual([]);
+  });
+
+  it("!res.ok body is cancelled", async () => {
+    const cancel = vi.fn(async () => {});
+    const res: FetchResponse = {
+      ok: false, status: 500,
+      body: { getReader: () => ({ read: async () => ({ done: true }), cancel }) },
+      text: async () => "", arrayBuffer: async () => new ArrayBuffer(0),
+    };
+    const { ctl } = make({ fetchFn: async () => res });
+    await expect(ctl.installPack("basalt", deRef)).rejects.toThrow(/HTTP 500/);
+    expect(cancel).toHaveBeenCalled();
+  });
+});
+
+describe("empty manifest result is not cached", () => {
+  it("an empty manifest is returned but not written", async () => {
+    const { ctl, files } = make({ fetchFn: async () => jsonResponse([]) });
+    expect(await ctl.coreManifest()).toEqual([]);
+    expect([...files.keys()].filter((k) => k.includes("core-manifest"))).toEqual([]);
+  });
+});
+
+describe("recordCoreInstalled", () => {
+  it("serializes concurrent records for different boards and prunes the old locale", async () => {
+    const { ctl } = make({ fetchFn: async () => bytesResponse(GOOD_PACK), spawn: okSpawn() });
+    await Promise.all([
+      ctl.installPack("emery", { source: "catalog", entry: coreEntry() }),
+      ctl.installPack("gabbro", { source: "catalog", entry: coreEntry() }),
+    ]);
+    const both = await ctl.installedCorePacks();
+    expect(Object.keys(both).sort()).toEqual(["emery", "gabbro"]);
+    await ctl.installPack("emery", { source: "catalog", entry: coreEntry({ locale: "de_DE", version: 3, url: `${CORE_PREFIX}de_DE.pbl` }) });
+    expect((await ctl.installedCorePacks()).emery).toEqual([{ locale: "de_DE", version: 3 }]);
+  });
+});
+
+describe("rebble catalog cache written atomically", () => {
+  it("renames from a .tmp- path", async () => {
+    const m = memFs();
+    const renames: string[] = [];
+    const fs: LangFs = { ...m.fs, rename: async (a, b) => { renames.push(a); await m.fs.rename(a, b); } };
+    const { ctl } = make({ fs, fetchFn: async () => jsonResponse([{ ISOLocal: "de_DE", file: "a.pbl", version: 1 }]) });
+    await ctl.fetchCatalog("basalt", "4.4.2");
+    expect(renames.length).toBe(1);
+    expect(renames[0]).toMatch(/\.tmp-[0-9a-f]+$/);
+  });
+});
+
+describe("core pack pin checks the normalized URL", () => {
+  const base = "https://github.com/coredevices/pebbleos-translations/releases/";
+  const bad: Record<string, string> = {
+    "dot-dot traversal": `${base}../../../someone/else/releases/download/x/a.pbl`,
+    "%2e%2e traversal": `${base}%2e%2e/%2E%2e/../someone/else/releases/download/x/a.pbl`,
+    "backslash traversal": `${base}..\\..\\..\\someone\\else\\a.pbl`,
+    "encoded slash": `${base}download%2f..%2f..%2fx/a.pbl`,
+    "encoded backslash": `${base}download%5C..%5Cx/a.pbl`,
+  };
+  for (const [name, url] of Object.entries(bad)) {
+    it(`refuses ${name} without fetching or writing`, async () => {
+      const fetchFn: FetchFn = vi.fn();
+      const { ctl, files } = make({ fetchFn });
+      await expect(ctl.installPack("emery", { source: "catalog", entry: coreEntry({ url }) })).rejects.toThrow(/Core Devices/);
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(packFiles(files)).toEqual([]);
+    });
+  }
+
+  it("follows GitHub's 302 to release-assets.githubusercontent.com from a pinned URL and installs", async () => {
+    const seen: string[] = [];
+    const fetchFn: FetchFn = async (url) => {
+      seen.push(url);
+      return url.startsWith("https://github.com/") ? redirect("https://release-assets.githubusercontent.com/a/b?x=1") : bytesResponse(GOOD_PACK);
+    };
+    const { ctl } = make({ fetchFn, spawn: okSpawn() });
+    expect(await ctl.installPack("emery", { source: "catalog", entry: coreEntry() })).toEqual({ language: "fr_FR" });
+    expect(seen[1]).toMatch(/^https:\/\/release-assets\.githubusercontent\.com\//);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v3.4.1 live fix: Rebble wraps its catalog and serves packs from binaries.rebble.io
+// ---------------------------------------------------------------------------
+describe("rebble wrapped catalog", () => {
+  const wrapped = {
+    languages: [
+      { ISOLocal: "es_ES", file: "https://binaries.rebble.io/lp/dCt5LZg-es_ES.pbl", firmware: "4.0.0", hardware: "spalding", id: "abc", localName: "Español", mobile: {}, name: "Spanish", version: 34 },
+      { ISOLocal: "es_ES", file: "https://binaries.rebble.io/lp/old-es_ES.pbl", firmware: "4.0.0", hardware: "spalding", id: "abd", localName: "Español", mobile: {}, name: "Spanish", version: 30 },
+      { name: "no locale", file: "x.pbl", version: 1 },
+    ],
+  };
+
+  it("reduceCatalog accepts the {languages:[…]} wrapper", () => {
+    expect(reduceCatalog(wrapped)).toEqual([
+      { isoLocal: "es_ES", name: "Spanish", localName: "Español", version: 34, file: "https://binaries.rebble.io/lp/dCt5LZg-es_ES.pbl" },
+    ]);
+    expect(reduceCatalog({ languages: [] })).toEqual([]);
+    expect(reduceCatalog({})).toEqual([]);
+    expect(reduceCatalog(wrapped.languages)).toHaveLength(1); // bare array still fine
+  });
+
+  it("fetchCatalog for chalk returns entries from the wrapped response", async () => {
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(wrapped));
+    const { ctl } = make({ fetchFn });
+    const res = await ctl.fetchCatalog("chalk", "4.4.0");
+    expect(res.entries.map((e) => e.isoLocal)).toEqual(["es_ES"]);
+  });
+
+  const binRef = (file: string) => ({ source: "catalog" as const, entry: { isoLocal: "es_ES", name: "Spanish", localName: "Español", version: 34, file } });
+
+  it("rebble pack downloads from binaries.rebble.io", async () => {
+    const url = "https://binaries.rebble.io/lp/dCt5LZg-es_ES.pbl";
+    const fetchFn = vi.fn<FetchFn>(async () => bytesResponse(Buffer.from([0x13, 0, 0, 0, 9, 9, 9, 9])));
+    const { ctl } = make({ fetchFn, spawn: okSpawn() as unknown as LanguageControllerDeps["spawn"] });
+    await ctl.installPack("basalt", binRef(url));
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(fetchFn.mock.calls[0][0]).toBe(url);
+  });
+
+  for (const bad of [
+    "https://evil.example/x.pbl",
+    "http://binaries.rebble.io/x.pbl",
+    "https://user@binaries.rebble.io/x.pbl",
+    "https://user:pw@lp.rebble.io/x.pbl",
+    "https://binaries.rebble.io.evil.com/x.pbl",
+    "https://binaries.rebble.io:8443/x.pbl",
+  ]) {
+    it(`rebble pack refuses other hosts: ${bad}`, async () => {
+      const fetchFn = vi.fn<FetchFn>();
+      const { ctl, files } = make({ fetchFn });
+      await expect(ctl.installPack("basalt", binRef(bad))).rejects.toThrow("Language packs can only be downloaded from the official catalog.");
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(packFiles(files)).toEqual([]);
+    });
+  }
+});
+
+describe("empty rebble catalog is never trusted", () => {
+  const cacheFile = winPath.join(USER, "lang-packs", "catalog", "snowy_dvt-4.4.2.json");
+  const live = { languages: [{ ISOLocal: "es_ES", file: "https://binaries.rebble.io/lp/a.pbl", name: "Spanish", localName: "Español", version: 3 }] };
+
+  it("fresh empty rebble cache is refetched", async () => {
+    const m = memFs();
+    m.files.set(cacheFile, Buffer.from(JSON.stringify({ fetchedAt: 1_000_000, entries: [] })));
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(live));
+    const { ctl } = make({ fs: m.fs, fetchFn });
+    const res = await ctl.fetchCatalog("basalt", "4.4.2");
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(res.entries.map((e) => e.isoLocal)).toEqual(["es_ES"]);
+  });
+
+  it("empty rebble catalog is not cached", async () => {
+    const m = memFs();
+    const { ctl } = make({ fs: m.fs, fetchFn: async () => jsonResponse({ languages: [] }) });
+    const res = await ctl.fetchCatalog("basalt", "4.4.2");
+    expect(res.entries).toEqual([]);
+    expect(await m.fs.exists(cacheFile)).toBe(false);
   });
 });

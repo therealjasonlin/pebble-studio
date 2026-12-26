@@ -158,6 +158,7 @@ export function createMicSection(api: MicApi, getBoard: () => string | null): Mi
       onChange: (v) => { kind = v; confirming = false; render(); },
     });
     body.append(seg.el);
+    body.append(h("p", "settings-row-desc type-caption", "Sound goes to the emulator only, never anywhere else."));
 
     if (kind === "tone") {
       body.append(scrubNumber({
@@ -230,7 +231,7 @@ export function createMicSection(api: MicApi, getBoard: () => string | null): Mi
       const row = h("div", "settings-row mic-perm-row");
       row.append(
         switchControl({
-          label: r.name, checked: r.permission !== "deny",
+          label: r.name, checked: r.permission !== "deny", onWord: "Allowed", offWord: "Denied",
           onChange: (on) => { void setPerm(r.uuid, on ? "grant" : "deny"); },
         }).el,
         button({ label: "Reset to default", variant: "quiet", onClick: () => setPerm(r.uuid, "default") }).el,

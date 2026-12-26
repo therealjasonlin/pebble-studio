@@ -2,7 +2,7 @@ import type { PlatformId, ButtonId, ButtonAction } from "../../shared/types.js";
 import type { BootToken, OnStep } from "./bootEmulator.js";
 
 export interface RunResult { code: number; stdout: string; stderr: string; }
-export type Runner = (cmd: string, args: string[], env?: Record<string, string>) => Promise<RunResult>;
+export type Runner = (cmd: string, args: string[], env?: Record<string, string>, timeoutMs?: number) => Promise<RunResult>;
 export interface VncEndpoint { host: string; port: number; wsPath: string; }
 
 /** Result of a health-activation attempt. `status` is the BlobResponse code
@@ -32,7 +32,7 @@ export interface BackendDriver {
   reap?(): Promise<void>;
   install(pbwPath: string): Promise<void>;
   /** Run a raw `pebble <args>` against the live emulator (e.g. `plugins list`). Optional: native drivers only. */
-  runPebble?(args: string[]): Promise<RunResult>;
+  runPebble?(args: string[], opts?: { timeoutMs?: number }): Promise<RunResult>;
   /** Spawn a long-lived `pebble <args>` child against the running board (adds `--emulator <board> --vnc`). Optional: native Windows only. */
   spawnPebble?(args: string[], onLine: (l: string) => void, onExit: (code: number | null) => void): { kill(): void };
   /** Spawn a long-lived bundled-python helper script (`python -I script args…`). Optional: native Windows only. */

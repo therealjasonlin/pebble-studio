@@ -8,6 +8,7 @@ import { CaptureBar } from "./components/CaptureBar.js";
 import { NavRail } from "./components/NavRail.js";
 import { SettingsPane } from "./components/SettingsPane.js";
 import { createPluginsPanel } from "./components/PluginsPanel.js";
+import { showToast } from "./ui/toast.js";
 import { NAV_ITEMS } from "./navItems.js";
 import type { PlatformId, LibraryEntry } from "../shared/types.js";
 import { logoMark } from "./ui/logo.js";
@@ -309,7 +310,9 @@ captureBody.append(captureBar.el, settings.capturesEl);
 const pluginsPanel = createPluginsPanel(window.studio, {
   openLog: (uuid, name) => {
     navRail.select("emulator");
-    view.setLogFilter([name, uuid]);
+    if (!view.setLogFilter([name, uuid])) {
+      showToast({ message: "Turn on Show emulator logs in Settings to see plugin logs." });
+    }
   },
   showEmulatorTab: () => navRail.select("emulator"),
 });

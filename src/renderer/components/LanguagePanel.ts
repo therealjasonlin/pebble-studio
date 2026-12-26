@@ -387,6 +387,9 @@ export class LanguagePanel {
     if ("error" in res) { this.setError(res.error); this.setStatus(""); return; }
     await this.api().setSelection(board, selectionForEntry(entry));
     this.setStatus("");
+    const left = (this.packUpdates[board] ?? []).filter((c) => c !== entry.isoLocal);
+    this.packUpdates = { ...this.packUpdates, [board]: left };
+    this.syncEntryInfo();
     await this.refreshActive(board);
   }
 

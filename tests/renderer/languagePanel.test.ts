@@ -344,4 +344,26 @@ describe("LanguagePanel coverage and updates", () => {
     expect((panel.el.querySelector(".lang-coverage") as HTMLElement).hidden).toBe(true);
     panel.dispose();
   });
+
+  it("Update button hides after install", async () => {
+    document.body.replaceChildren();
+    const core: CatalogEntry[] = [
+      { isoLocal: "fr_FR", name: "French", localName: "Français", version: 3, file: "fr.pbl", source: "core", translated: 748, total: 849 },
+    ];
+    const api = makeApi({ catalog: vi.fn().mockResolvedValue({ entries: core }) });
+    const panel = new LanguagePanel(() => "basalt", api);
+    document.body.append(panel.el);
+    await panel.refresh();
+    const sel = panel.el.querySelector<HTMLSelectElement>(".lang-select")!;
+    sel.value = "fr_FR";
+    sel.dispatchEvent(new Event("change"));
+    panel.setPackUpdates({ basalt: ["fr_FR"] });
+    const upd = panel.el.querySelector<HTMLButtonElement>(".lang-update")!;
+    expect(upd.hidden).toBe(false);
+    upd.click();
+    await panel.whenIdle();
+    expect(api.install).toHaveBeenCalled();
+    expect(upd.hidden).toBe(true);
+    panel.dispose();
+  });
 });

@@ -168,10 +168,10 @@ export class WindowsNativeDriver implements BackendDriver {
     // the python time-helper argv) pass through untouched. Per-command env (e.g.
     // installCmd's PEBBLE_EMULATOR) is merged over the bundled env.
     const run: Runner = deps.pebble
-      ? (cmd, args, env) => {
-          if (cmd !== "pebble") return deps.run(cmd, args, env);
+      ? (cmd, args, env, timeoutMs) => {
+          if (cmd !== "pebble") return deps.run(cmd, args, env, timeoutMs);
           const c = deps.pebble!(args);
-          return deps.run(c.cmd, c.args, { ...c.env, ...env });
+          return deps.run(c.cmd, c.args, { ...c.env, ...env }, timeoutMs);
         }
       : deps.run;
     this.inner = new NativeDriver({ run, boot: deps.boot, stop: deps.stop });
@@ -246,8 +246,8 @@ export class WindowsNativeDriver implements BackendDriver {
     return this.inner.install(winPath(pbwPath));
   }
 
-  async runPebble(args: string[]): Promise<RunResult> {
-    return this.inner.runPebble(args);
+  async runPebble(args: string[], opts?: { timeoutMs?: number }): Promise<RunResult> {
+    return this.inner.runPebble(args, opts);
   }
 
   spawnPebble(args: string[], onLine: (l: string) => void, onExit: (code: number | null) => void): { kill(): void } {

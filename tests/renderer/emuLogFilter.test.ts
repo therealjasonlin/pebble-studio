@@ -49,4 +49,15 @@ describe("emulator log filter", () => {
     view.setLogFilter(null);
     expect(view.el.querySelector("#emu-logs-log")!.textContent).toContain("uuid-9 started");
   });
+
+  it("setLogFilter reports false when emulator logs are off, so the caller can say why", async () => {
+    const view = new EmulatorView();
+    document.body.append(view.el);
+    await flush();
+    expect(view.setLogFilter("calendar")).toBe(true);
+    localStorage.setItem("pebble-studio:emu-logs", "false");
+    window.dispatchEvent(new Event("pebble-studio:emu-logs-changed"));
+    expect(view.setLogFilter("calendar")).toBe(false);
+    expect(view.setLogFilter(null)).toBe(true);
+  });
 });

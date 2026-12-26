@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import * as realFs from "node:fs";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -103,6 +104,13 @@ describe("deployWinHelpers", () => {
     expect(readFileSync(langHelperPath, "utf8")).toBe(LANG_HELPER_PY);
     expect(readdirSync(dir).filter((f) => f.includes(".tmp-"))).toEqual([]);
   });
+
+  it("put() removes the tmp file when the rename fails, and the error propagates", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
+    const failing = { ...realFs, renameSync: () => { throw new Error("EPERM: rename blocked"); } };
+    expect(() => deployWinHelpers(dir, failing)).toThrow(/EPERM/);
+    expect(readdirSync(dir).filter((f) => f.includes(".tmp-"))).toEqual([]);
+  });
 });
 
 describe("CLOCK_SYNC_HELPER_PY (pebble-tool 5.5.1 no longer re-syncs the clock on connect)", () => {
@@ -194,4 +202,144 @@ describe("pb-music-bridge.py", () => {
     expect(r.stdout).toContain("OK");
     expect(r.status).toBe(0);
   });
+
+  const helperNs = (names: string[]): string => [
+    "import sys, re, os, json",
+    "src = open(sys.argv[1], encoding='utf-8').read()",
+    "ns = {'os': os, 'json': json}",
+    `for n in ${JSON.stringify(names)}:`,
+    "    m = re.search(r'^(def|class) ' + n + r'\\b.*?(?=^\\S)', src, re.S | re.M)",
+    "    assert m, n",
+    "    exec(m.group(0), ns)",
+    "globals().update(ns)",
+  ].join(String.fromCharCode(10));
+  const runPy = (lines: string[], names: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
+    const { musicBridgePath } = deployWinHelpers(dir);
+    const script = join(dir, "check.py");
+    writeFileSync(script, [helperNs(names), ...lines].join(String.fromCharCode(10)), "utf8");
+    return spawnSync(PY, ["-I", script, musicBridgePath], { encoding: "utf8", windowsHide: true });
+  };
+
+  it("music helper exits when the read thread dies", () => {
+    expect(MUSIC_BRIDGE_PY).toContain("reader.is_alive()");
+    expect(MUSIC_BRIDGE_PY).toContain("should_exit(");
+  });
+  it.skipIf(!hasPy)("should_exit is true when either the link or the reader is gone", () => {
+    const r = runPy([
+      "assert should_exit(True, True) is False",
+      "assert should_exit(False, True) is True",
+      "assert should_exit(True, False) is True",
+      "assert should_exit(False, False) is True",
+      "print('OK')",
+    ], ["should_exit"]);
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("OK");
+  });
+  it.skipIf(!hasPy)("music helper: resets offset on truncation", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pb-ev-"));
+    const ev = join(dir, "x.events").split(String.fromCharCode(92)).join("/");
+    const r = runPy([
+      `p = '${ev}'`,
+      "open(p, 'wb').write(b'{\"action\":\"next_track\"}\\n{\"action\":\"set_playing\",\"args\":{\"on\":true}}\\n')",
+      "acts, off = tail_events(p, 0)",
+      "assert [a['action'] for a in acts] == ['next_track', 'set_playing'], acts",
+      "assert off == os.path.getsize(p)",
+      "open(p, 'wb').write(b'{\"action\":\"previous_track\"}\\n')",
+      "assert os.path.getsize(p) < off",
+      "acts, off2 = tail_events(p, off)",
+      "assert [a['action'] for a in acts] == ['previous_track'], acts",
+      "assert off2 == os.path.getsize(p)",
+      "assert tail_events(p + '.missing', 5) == ([], 5)",
+      "print('OK')",
+    ], ["tail_events"]);
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("OK");
+  });
+  it.skipIf(!hasPy)("music helper retries a failed push", () => {
+    const r = runPy([
+      "calls = []",
+      "def boom():",
+      "    calls.append(1)",
+      "    raise RuntimeError('x')",
+      "st = PushState()",
+      "k = {'title': 'a'}",
+      "try:",
+      "    st.update(k, boom)",
+      "    raise SystemExit('should raise')",
+      "except RuntimeError:",
+      "    pass",
+      "ok = []",
+      "assert st.update(k, lambda: ok.append(1)) is True",
+      "assert len(calls) == 1 and ok == [1]",
+      "assert st.update(k, lambda: ok.append(1)) is False",
+      "st.reset()",
+      "assert st.update(k, lambda: ok.append(1)) is True",
+      "print('OK')",
+    ], ["PushState"]);
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("OK");
+  });
+  it("raw OSError resets end the loop", () => {
+    expect(MUSIC_BRIDGE_PY).toMatch(/except \(PebbleConnectionError, websocket\.WebSocketException, OSError\)/);
+    expect(MUSIC_BRIDGE_PY).toContain("is_alive()");
+  });
+});
+
+describe("embedded helpers define names before module-level use", () => {
+  const PY = resolve(__dirname, "../../vendor/pebble-py/PebbleStudioEmu.exe");
+  const hasPy = process.platform === "win32" && existsSync(PY);
+  // AST walk: a module-level statement (outside def/lambda bodies) must not read a name that is
+  // only bound LATER at module level (that is a NameError at start-up).
+  const CHECK_PY = [
+    "import ast, sys, builtins",
+    "tree = ast.parse(open(sys.argv[1], encoding='utf-8').read())",
+    "def binds(st):",
+    "    out = set()",
+    "    for n in ast.walk(st):",
+    "        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): out.add(n.name)",
+    "        elif isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)): out.add(n.id)",
+    "        elif isinstance(n, (ast.Import, ast.ImportFrom)):",
+    "            for a in n.names: out.add((a.asname or a.name).split('.')[0])",
+    "        elif isinstance(n, ast.ExceptHandler) and n.name: out.add(n.name)",
+    "    return out",
+    "def loads(st):",
+    "    out = []",
+    "    def visit(n):",
+    "        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):",
+    "            for d in n.decorator_list: visit(d)",
+    "            for d in n.args.defaults + n.args.kw_defaults:",
+    "                if d is not None: visit(d)",
+    "            return",
+    "        if isinstance(n, ast.Lambda): return",
+    "        if isinstance(n, ast.ClassDef):",
+    "            for b in n.bases: visit(b)",
+    "            return",
+    "        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load): out.append((n.id, n.lineno))",
+    "        for c in ast.iter_child_nodes(n): visit(c)",
+    "    visit(st)",
+    "    return out",
+    "bound = set(dir(builtins)); bad = []",
+    "top = [(st, ({st.name} if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else binds(st))) for st in tree.body]",
+    "allb = set().union(*[b for _, b in top])",
+    "for st, b in top:",
+    "    for name, ln in loads(st):",
+    "        if name not in bound and name in allb and name not in b: bad.append('%s (line %d)' % (name, ln))",
+    "    bound |= b",
+    "print(chr(10).join(bad)); sys.exit(1 if bad else 0)",
+  ].join(String.fromCharCode(10));
+  const helpers: Array<[string, string]> = [
+    ["inputHelperPath", "input"], ["langHelperPath", "lang"], ["clockSyncHelperPath", "clock"], ["musicBridgePath", "music"],
+  ];
+  for (const [key, label] of helpers) {
+    it.skipIf(!hasPy)(`${label} helper has no module-level use-before-define`, () => {
+      const dir = mkdtempSync(join(tmpdir(), "pb-helpers-"));
+      const deployed = deployWinHelpers(dir) as unknown as Record<string, string>;
+      const script = join(dir, "check-order.py");
+      writeFileSync(script, CHECK_PY, "utf8");
+      const r = spawnSync(PY, ["-I", script, deployed[key]], { encoding: "utf8", windowsHide: true });
+      expect(r.stdout.trim()).toBe("");
+      expect(r.status).toBe(0);
+    });
+  }
 });

@@ -19,23 +19,19 @@ export const PERMISSION_TIMEOUT_MS = 20_000;
  * Resolves to an error message, or null on success.
  */
 export async function applyMicPermission(
-  runPebble: ((args: string[]) => Promise<RunResult>) | undefined,
+  runPebble: ((args: string[], opts?: { timeoutMs?: number }) => Promise<RunResult>) | undefined,
   board: string | null,
   uuid: string,
   p: MicPermission,
 ): Promise<string | null> {
   if (!runPebble || !boardHasMic(board)) return "The emulator isn't running on a board with a microphone.";
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const timedOut = new Promise<"timeout">((res) => { timer = setTimeout(() => res("timeout"), PERMISSION_TIMEOUT_MS); });
-    const r = await Promise.race([runPebble([...permissionArgs(uuid, p), "--emulator", board as string]), timedOut]);
-    if (r === "timeout") return `emu-permission timed out after ${PERMISSION_TIMEOUT_MS / 1000} s.`;
+    // timeoutMs makes the driver's spawn runner kill the hung child (a Promise.race would leave it running).
+    const r = await runPebble([...permissionArgs(uuid, p), "--emulator", board as string], { timeoutMs: PERMISSION_TIMEOUT_MS });
     if (r.code !== 0) return `emu-permission failed (code ${r.code}): ${(r.stderr || r.stdout).trim().split("\n").pop() ?? ""}`;
     return null;
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }
 
@@ -52,7 +48,7 @@ export function createSerialQueue(): { run<T>(fn: () => Promise<T>): Promise<T> 
 }
 
 export interface ReapplyDeps {
-  runPebble: ((args: string[]) => Promise<RunResult>) | undefined;
+  runPebble: ((args: string[], opts?: { timeoutMs?: number }) => Promise<RunResult>) | undefined;
   board: string | null;
   uuids: string[];
   /** Current saved value, read inside the queued op (never a boot-time copy). */

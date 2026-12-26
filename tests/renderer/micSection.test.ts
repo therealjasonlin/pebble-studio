@@ -203,4 +203,26 @@ describe("MicSection", () => {
     expect(s.el.textContent).toContain("No installed apps ask for the microphone.");
     s.dispose();
   });
+
+  it("mic section shows the privacy note", async () => {
+    const { api } = mkApi();
+    const s = createMicSection(api, () => "emery");
+    await flush();
+    expect(s.el.textContent).toContain("Sound goes to the emulator only, never anywhere else.");
+    s.dispose();
+  });
+
+  it("mic access switch shows Allowed / Denied", async () => {
+    const rows: MicPermissionRow[] = [{ uuid: "u1", name: "Voice", permission: "grant" }];
+    const { api } = mkApi({
+      micSetPermission: vi.fn(async (_u, p) => { rows[0] = { ...rows[0], permission: p }; }),
+    }, rows);
+    const s = createMicSection(api, () => "emery");
+    await flush();
+    const word = () => s.el.querySelector(".mic-perm-row .ui-switch__word")!.textContent;
+    expect(word()).toBe("Allowed");
+    s.el.querySelector<HTMLButtonElement>('[role="switch"]')!.click(); await flush();
+    expect(word()).toBe("Denied");
+    s.dispose();
+  });
 });

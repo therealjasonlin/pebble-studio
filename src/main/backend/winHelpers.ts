@@ -9,7 +9,7 @@
  * qemu-relay packets, which need no watch handshake, so it works.)
  */
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import * as realFs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
@@ -472,12 +472,39 @@ def _english_packet(token):
                        content=InsertCommand(key=_LANG_ENGLISH_KEY, value=bytes([1])))
 
 
+def wait_blob_response(items, token):
+    # First BlobResponse whose token matches ours; a late reply to another BlobDB
+    # command is skipped. None when the items run out.
+    for item in items:
+        if item.token == token:
+            return item
+    return None
+
+
+def _queued(queue, timeout):
+    # Yield queued responses until the deadline (queue.get raises a timeout error).
+    import time
+    end = time.time() + timeout
+    while True:
+        left = end - time.time()
+        if left <= 0:
+            raise TimeoutError("timed out waiting for the watch")
+        yield queue.get(timeout=left)
+
+
 def _set_english(pebble, timeout):
-    # Send the insert and wait for the BlobResponse; raise unless it succeeded.
+    # Send the insert and wait for OUR BlobResponse; raise unless it succeeded.
     import random
     from libpebble2.protocol.blobdb import BlobResponse, BlobStatus
     token = random.randrange(1, 65535)
-    resp = pebble.send_and_read(_english_packet(token), BlobResponse, timeout=timeout)
+    queue = pebble.get_endpoint_queue(BlobResponse)
+    try:
+        pebble.send_packet(_english_packet(token))
+        resp = wait_blob_response(_queued(queue, timeout), token)
+    finally:
+        queue.close()
+    if resp is None:
+        raise TimeoutError("timed out waiting for the watch")
     if resp.response != BlobStatus.Success:
         raise RuntimeError("watch refused the English reset (%s)" % getattr(resp.response, "name", resp.response))
 
@@ -646,9 +673,16 @@ transport.connect()
 pebble = PebbleConnection(transport)
 pebble.run_async()
 
+def find_reader():
+    # run_async starts the read loop as a thread named PebbleConnection; it dies silently on a raw error.
+    for th in threading.enumerate():
+        if th.name == 'PebbleConnection':
+            return th
+    return None
+reader = find_reader()
+
 loop = asyncio.new_event_loop()
 manager = None
-last = [object()]
 
 async def session():
     return manager.get_current_session() if manager else None
@@ -674,7 +708,7 @@ def on_watch(packet):
     elif isinstance(d, MusicControlNextTrack): name = 'next'
     elif isinstance(d, MusicControlPreviousTrack): name = 'prev'
     elif d.__class__.__name__ == 'MusicControlGetCurrentTrack':
-        last[0] = object()
+        state.reset()
         return
     if name:
         asyncio.run_coroutine_threadsafe(command(name), loop)
@@ -711,21 +745,36 @@ try:
 except OSError:
     ev_off = 0
 
-def tail_events():
-    global ev_off
+def should_exit(connected, reader_alive):
+    return (not connected) or (not reader_alive)
+
+class PushState:
+    # last is only updated after a push succeeds, so a failed push is retried next poll.
+    def __init__(self):
+        self.last = object()
+    def reset(self):
+        self.last = object()
+    def update(self, key, push_fn):
+        if key == self.last:
+            return False
+        push_fn()
+        self.last = key
+        return True
+
+def tail_events(path, offset):
+    # -> (action events, new offset); a file shorter than offset was truncated: restart at 0.
     try:
-        size = os.path.getsize(ev_file)
-        if size < ev_off:
-            ev_off = 0
-        with open(ev_file, 'rb') as f:
-            f.seek(ev_off)
+        if os.path.getsize(path) < offset:
+            offset = 0
+        with open(path, 'rb') as f:
+            f.seek(offset)
             data = f.read()
     except OSError:
-        return []
+        return [], offset
     cut = data.rfind(bytes([10]))
     if cut < 0:
-        return []
-    ev_off += cut + 1
+        return [], offset
+    offset += cut + 1
     acts = []
     for line in data[:cut].decode('utf-8', 'replace').split(chr(10)):
         try:
@@ -734,13 +783,16 @@ def tail_events():
             continue
         if isinstance(ev, dict) and 'action' in ev and 'keys' not in ev:
             acts.append(ev)
-    return acts
+    return acts, offset
+
+state = PushState()
 
 async def main():
-    global manager
+    global manager, ev_off
     manager = await Manager.request_async()
-    while transport.connected:
-        for ev in tail_events():
+    while not should_exit(transport.connected, reader is not None and reader.is_alive()):
+        evs, ev_off = tail_events(ev_file, ev_off)
+        for ev in evs:
             a = ev.get('action')
             if a == 'set_playing':
                 await command('play' if (ev.get('args') or {}).get('on') else 'pause')
@@ -755,14 +807,14 @@ async def main():
             await asyncio.sleep(1.0)
             continue
         key = json.dumps(t, sort_keys=True)
-        if key != last[0]:
-            last[0] = key
-            try:
-                push(t)
-            except (PebbleConnectionError, websocket.WebSocketException, OSError):
-                break
-            except Exception as e:
-                emit('ERR ' + str(e))
+        try:
+            pushed = state.update(key, lambda: push(t))
+        except (PebbleConnectionError, websocket.WebSocketException, OSError):
+            break
+        except Exception as e:
+            emit('ERR ' + str(e))
+            pushed = False
+        if pushed:
             emit('TRACK ' + json.dumps(t))
         await asyncio.sleep(1.0)
 
@@ -772,6 +824,9 @@ except Exception as e:
     emit('ERR ' + str(e))
 os._exit(0)
 `;
+
+/** The fs calls deployWinHelpers uses (injectable so tests can fail a rename). */
+export type HelperFs = Pick<typeof realFs, "mkdirSync" | "readFileSync" | "writeFileSync" | "renameSync" | "unlinkSync">;
 
 export interface DeployedHelpers {
   /** Absolute path to the deployed persistent input helper. */
@@ -789,16 +844,21 @@ export interface DeployedHelpers {
  * absolute paths. Idempotent — overwrites with the current source each launch so
  * an app update re-deploys fresh helpers.
  */
-export function deployWinHelpers(dir: string): DeployedHelpers {
-  mkdirSync(dir, { recursive: true });
+export function deployWinHelpers(dir: string, fs: HelperFs = realFs): DeployedHelpers {
+  fs.mkdirSync(dir, { recursive: true });
   // Python may be reading a helper right now (they are spawned right after a deploy), and this runs
   // on every music start: skip files that already match, and replace the rest atomically.
   const put = (name: string, text: string): string => {
     const target = join(dir, name);
-    try { if (readFileSync(target, "utf8") === text) return target; } catch { /* absent: write it */ }
+    try { if (fs.readFileSync(target, "utf8") === text) return target; } catch { /* absent: write it */ }
     const tmp = `${target}.tmp-${randomBytes(4).toString("hex")}`;
-    writeFileSync(tmp, text, "utf8");
-    renameSync(tmp, target);
+    try {
+      fs.writeFileSync(tmp, text, "utf8");
+      fs.renameSync(tmp, target);
+    } catch (e) {
+      try { fs.unlinkSync(tmp); } catch { /* never written */ }
+      throw e;
+    }
     return target;
   };
   return {

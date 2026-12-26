@@ -27,6 +27,13 @@ function make(over: Partial<UpdateCheckDeps> = {}) {
 }
 
 describe("updateCheck", () => {
+  it("no local SDKs sets no newSdk", async () => {
+    const { uc } = make({ sdkLocalVersions: async () => [] });
+    const f = await uc.run();
+    expect(f.newSdk).toBeNull();
+    expect(f.settingsDot).toBe(false);
+  });
+
   it("newer sdk sets newSdk and dot; seen clears dot and persists", async () => {
     const { uc, emit, deps } = make();
     const f = await uc.run();

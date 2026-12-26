@@ -76,9 +76,8 @@ function weatherDefaults(f: FixturesState["fixtures"]): WeatherDraft {
 function notificationDefaults(f: FixturesState["fixtures"]): NotificationDraft[] {
   const list = f?.["notifications/notification"];
   if (!Array.isArray(list)) return [];
-  return list.map((inst, i) => {
+  return list.map((_, i) => {
     const p = props(f, "notifications/notification", i);
-    void inst;
     return { app: str(get(p, "app", "shortText", "text"), ""), title: str(get(p, "name", "shortText", "text"), ""),
       body: str(get(p, "body", "shortText", "text"), ""), color: "#00AA55" };
   });
@@ -209,7 +208,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
   const showBanner = (rt: FormRuntime, withForce: boolean): void => {
     const b = h("div", "pd-banner");
     b.setAttribute("role", "status");
-    b.append(h("span", "pd-banner__text", "Changed on the watch"));
+    b.append(h("span", "pd-banner__text", "Changed since you opened this."));
     const reload = h("button", "pd-link", "Reload");
     reload.type = "button";
     reload.addEventListener("click", () => { void reloadForm(rt); });
@@ -365,6 +364,14 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     build(body, ctx) {
       const d = draftOf("music") ?? musicDefaults(st.fixtures);
       const sw = switchControl({ label: "Use music playing on this PC", checked: music.enabled, onChange: (on) => {
+        const rt = runtimes.get("music");
+        if (on && rt?.dirty && !window.confirm("Your typed music details will be replaced by what's playing on this PC. Continue?")) {
+          sw.set(music.enabled);
+          return;
+        }
+        // Confirmed: the typed values are being replaced by the PC track, so the form is no longer dirty
+        // (otherwise a later repaint is skipped, Save would store the PC track, and the confirm would reappear).
+        if (on && rt) rt.dirty = false;
         void api.musicSetEnabled(on).then((s) => { music = s; applyLive(); }).catch(() => { sw.set(music.enabled); });
       } });
       sw.el.dataset.role = "pc-music";
@@ -374,11 +381,15 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
       const album = textField(ctx, "album", "Album", d.album);
       const playing = checkField(ctx, "playing", "Playing", d.playing);
       const nothing = h("p", "pd-empty", "Nothing playing");
+      const musicErr = h("p", "pd-error");
+      musicErr.setAttribute("role", "alert");
       const note = h("p", "pd-hint", "Watch apps that use the Music plugin show this track. The watch's Music app shows music only from \u201CUse music playing on this PC\u201D.");
-      body.append(sw.el, sub, title.row, artist.row, album.row, playing.row, nothing, note);
+      body.append(sw.el, sub, musicErr, title.row, artist.row, album.row, playing.row, nothing, note);
       function applyLive(): void {
         const on = music.enabled;
         sw.set(on);
+        musicErr.textContent = music.error ?? "";
+        musicErr.hidden = !music.error;
         for (const i of [title.input, artist.input, album.input, playing.input]) i.disabled = on;
         nothing.hidden = !(on && !music.track);
         const rt = runtimes.get("music");
@@ -489,7 +500,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
   const jsonShowBanner = (withForce: boolean): void => {
     const b = h("div", "pd-banner");
     b.setAttribute("role", "status");
-    b.append(h("span", "pd-banner__text", "Changed on the watch"));
+    b.append(h("span", "pd-banner__text", "Changed since you opened this."));
     const reload = h("button", "pd-link", "Reload"); reload.type = "button";
     reload.addEventListener("click", () => {
       api.fixturesGet().then((s) => {
@@ -514,7 +525,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
       if (res.state) st = res.state;
       jsonErr.hidden = true; jsonBanner.replaceChildren();
       paintJson(true);
-      for (const rt of runtimes.values()) paintForm(rt);
+      for (const rt of runtimes.values()) if (!rt.dirty) paintForm(rt);
     } else if (res.conflict) {
       jsonErr.hidden = true;
       jsonShowBanner(true);
@@ -559,7 +570,10 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     if (s) st = s;
     if (m) music = m;
     sim = sm;
-    paintAll();
+    // A refresh (tab shown again, sim toggled) repaints clean forms only; typed values stay.
+    paintLoadError();
+    for (const rt of runtimes.values()) if (!rt.dirty) paintForm(rt);
+    paintJson();
   }
 
   unsubs.push(api.onFixturesChanged((s) => {

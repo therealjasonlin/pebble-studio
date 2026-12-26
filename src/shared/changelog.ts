@@ -14,6 +14,17 @@ export const CHANGELOG: ChangelogEntry[] = [
   // The 2.x line is the native-Windows track (no WSL); the 1.x line is the
   // WSL-connected track. 2.0.1 is the first native release. 3.0.0 is the first
   // public open-source release. (3.0.6 was never released.)
+  { version: "3.4.1", date: "2026-12-26", changes: [
+    "Music from this PC notices a dropped watch link, retries an update that failed, and doesn't miss button presses from the watch.",
+    "Rebble language packs now show up and install on Pebble, Pebble Time, Time Round and Pebble 2.",
+    "A Calendar form you are editing keeps your typing when the calendar refreshes.",
+    "Edits you're typing in a Phone data form survive a JSON save, and a broken fixtures file shows its error on the page.",
+    "A settings page opened twice brings back the one already open.",
+    "Microphone: a stuck permission change now stops after 20 seconds, errors show the real reason, and the section says sound goes to the emulator only.",
+    "The Plugins tab explains how to add a plugin when it has none.",
+    "Language packs from Core Devices download only from their official release page.",
+    "Security and reliability fixes for settings windows, downloads and saved files.",
+  ] },
   { version: "3.4.0", date: "2026-12-25", changes: [
     "New Plugins tab: drop in a plugin .pbw to install it, open its settings and see what it serves.",
     "Phone data: set the battery, Wi-Fi, calendar, music, notifications and Dashboard slots the emulated phone reports, as forms or JSON.",

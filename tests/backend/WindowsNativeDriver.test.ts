@@ -573,4 +573,11 @@ describe("spawnHelper", () => {
     new WindowsNativeDriver({ run, logSpawn, helperPython: "C:\\py\\PebbleStudioEmu.exe" }).spawnHelper("h.py", ["--port", "1"], () => {}, () => {});
     expect(calls[0]).toEqual({ cmd: "C:\\py\\PebbleStudioEmu.exe", args: ["-I", "h.py", "--port", "1"] });
   });
+  it("runPebble forwards timeoutMs through the bundled-pebble wrapper", async () => {
+    const run = vi.fn(async (_c: string, _a: string[], _e?: Record<string, string>, _t?: number) => ({ code: 0, stdout: "", stderr: "" }));
+    const pebble = (args: string[]) => ({ cmd: "C:\\py\\PebbleStudioEmu.exe", args, env: {} });
+    const d = new WindowsNativeDriver({ run, pebble, boot: async () => ep, stop: async () => {} });
+    await d.runPebble(["emu-permission"], { timeoutMs: 777 });
+    expect(run.mock.calls[0][3]).toBe(777);
+  });
 });

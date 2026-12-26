@@ -292,6 +292,7 @@ export function isAllowedConfigNav(url: string, port: number): boolean {
   try {
     const u = new URL(url);
     if (!["http:", "https:", "ws:", "wss:"].includes(u.protocol)) return false;
+    if (u.username || u.password) return false; // no credentials / userinfo tricks
     if (u.hostname !== "localhost" && u.hostname !== "127.0.0.1") return false;
     const effective = u.port || (u.protocol === "http:" || u.protocol === "ws:" ? "80" : "443");
     return effective === String(port);
@@ -301,6 +302,21 @@ export function isAllowedConfigNav(url: string, port: number): boolean {
 }
 
 const openConfigWindows = new Set<BrowserWindow>();
+/** Open config page windows by plugin/app uuid (lower-cased): one per uuid. */
+const configWindowsByUuid = new Map<string, { win: BrowserWindow; done: Promise<void> }>();
+
+/** The live config window already open for `uuid`, if any. */
+export function configWindowFor(uuid: string): BrowserWindow | undefined {
+  const entry = configWindowsByUuid.get(uuid.toLowerCase());
+  return entry && shouldReuseConfigWindow(entry.win) ? entry.win : undefined;
+}
+
+/** Whether an existing window can take a second open for the same uuid. */
+export function shouldReuseConfigWindow(existing: { isDestroyed(): boolean } | undefined): boolean {
+  return !!existing && !existing.isDestroyed();
+}
+
+const CONFIG_UUID_RE = /\/config\/([^/?#]+)/;
 
 /** Close every open config page window (emulator teardown). */
 export function closeConfigPageWindows(): void {
@@ -321,9 +337,18 @@ export function openConfigPageWindow(
   parent?: BrowserWindow,
   dark?: boolean,
 ): Promise<void> {
+  const uuidKey = CONFIG_UUID_RE.exec(url)?.[1]?.toLowerCase();
+  if (uuidKey) {
+    const entry = configWindowsByUuid.get(uuidKey);
+    if (entry && shouldReuseConfigWindow(entry.win)) {
+      // Already open for this uuid: bring it forward instead of stacking a second one.
+      try { if (entry.win.isMinimized()) entry.win.restore(); entry.win.focus(); } catch { /* closing */ }
+      return entry.done;
+    }
+  }
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const electron = require("electron") as typeof import("electron");
-  return new Promise<void>((resolve, reject) => {
+  const done = new Promise<void>((resolve, reject) => {
     let loadFailed = false;
     const win = new electron.BrowserWindow({
       width: 520,
@@ -343,12 +368,17 @@ export function openConfigPageWindow(
     };
     win.webContents.on("will-navigate", guard);
     win.webContents.on("will-redirect", guard);
+    // will-navigate covers only the top frame; a subframe could otherwise leave loopback.
+    win.webContents.on("will-frame-navigate", (details: { url: string; isMainFrame: boolean; preventDefault(): void }) => {
+      if (!details.isMainFrame) guard(details, details.url);
+    });
     win.webContents.setWindowOpenHandler(({ url: target }) => {
       if (extractCloseFragment(target) !== null) win.close();
       return { action: "deny" };
     });
     win.on("closed", () => {
       openConfigWindows.delete(win);
+      if (uuidKey && configWindowsByUuid.get(uuidKey)?.win === win) configWindowsByUuid.delete(uuidKey);
       if (loadFailed) reject(new Error("Couldn't open the settings page."));
       else resolve();
     });
@@ -360,6 +390,12 @@ export function openConfigPageWindow(
         .insertCSS(clayScrollbarCss(dark ?? electron.nativeTheme.shouldUseDarkColors))
         .catch(() => { /* window closed mid-load */ });
     });
-    void win.loadURL(url);
+    if (uuidKey) configWindowsByUuid.set(uuidKey, { win, done: undefined as unknown as Promise<void> });
+    win.loadURL(url).catch(() => { /* did-fail-load closes the window and rejects */ });
   });
+  if (uuidKey) {
+    const entry = configWindowsByUuid.get(uuidKey);
+    if (entry) entry.done = done;
+  }
+  return done;
 }
