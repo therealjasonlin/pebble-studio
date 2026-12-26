@@ -15,6 +15,7 @@ import type { PlatformId, LibraryEntry } from "../shared/types.js";
 import { logoMark } from "./ui/logo.js";
 import { getPlatform, PLATFORMS } from "../main/backend/emulatorRegistry.js";
 import { detectHostTimezone, type TimeConfig } from "../main/backend/timeController.js";
+import { setWsToken } from "./wsAuth.js";
 import type {
   PluginListResult, PluginInstallResult, FixturesState, FixturesSaveResult, FormId, FormDrafts,
   MicSource, MicStatus, MicPermission, MicPermissionRow, MusicStatus, UpdateFlags, PhoneLinkStatus,
@@ -22,6 +23,7 @@ import type {
 
 interface StudioApi {
   initBackend(opts?: { prebootBoard?: string }): Promise<{ kind: string }>;
+  wsToken(): Promise<string>;
   start(id: string): Promise<{ host: string; port: number; wsPath: string }>;
   stop(): Promise<unknown>;
   abort(): Promise<void>;
@@ -393,6 +395,8 @@ async function init(): Promise<void> {
     // provisioning so the first Launch attaches near-instantly. `switcher.value`
     // is the resolved startup watch here. Passing no board leaves main cold.
     const prebootEnabled = localStorage.getItem("pebble-studio:preboot-startup") === "true";
+    // Patch 22: the watch screen and Clay need it before anything connects.
+    setWsToken(await window.studio.wsToken().catch(() => null));
     const { kind } = await window.studio.initBackend(
       prebootEnabled ? { prebootBoard: switcher.value } : {},
     );

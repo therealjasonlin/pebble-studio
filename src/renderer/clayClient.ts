@@ -19,6 +19,7 @@ import {
   encodeConfigResponse,
   encodeConfigCancelled,
 } from "../shared/clayProtocol.js";
+import { phoneSocketUrl } from "./wsAuth.js";
 
 /** Optional dependency injection for tests. */
 export interface ClayClientDeps {
@@ -69,7 +70,7 @@ export async function fetchConfigUrl(
 ): Promise<string> {
   const Ctor = wsCtorFrom(deps);
   return new Promise<string>((resolve, reject) => {
-    const ws = new Ctor(`ws://localhost:${port}/`);
+    const ws = new Ctor(phoneSocketUrl(port));
     ws.binaryType = "arraybuffer";
 
     let settled = false;
@@ -176,7 +177,7 @@ export async function sendConfigResult(
 ): Promise<void> {
   const Ctor = wsCtorFrom(deps);
   return new Promise<void>((resolve, reject) => {
-    const ws = new Ctor(`ws://localhost:${port}/`);
+    const ws = new Ctor(phoneSocketUrl(port));
     ws.binaryType = "arraybuffer";
 
     let settled = false;

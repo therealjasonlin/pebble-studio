@@ -78,17 +78,22 @@ Covers (validated Phase 1b, 2026-06-13/14):
                      asks kernel32 OpenProcess/GetExitCodeProcess instead of spawning
                      tasklist per call. Applied after patches 1+2/9/10, whose text it
                      anchors on. ExternalQemuTransport's own sleeps are unchanged.
-  22   websocket.py + emulator.py + pebble_studio_origin.py + libpebble2/phonesim
+  22   websocket.py + config_pages.py + emulator.py + pebble_studio_origin.py
+       + libpebble2/phonesim
                      - local websockets refuse other web pages. Browsers let any page
-                     open a websocket to 127.0.0.1. The pypkjs phone socket (/) and
-                     websockify (the watch screen on :6080, via the written
-                     pebble_studio_origin.StudioOrigin --auth-plugin) accept only no
-                     Origin, file:// (Studio's window) or the VITE_DEV_SERVER_URL
-                     origin; loopback pages are refused because pypkjs serves (and
-                     re-serves remote) app config pages from its loopback origin, which
-                     reaches only a page's own /config/<uuid>/bridge. libpebble2's
-                     WebsocketTransport and pebble-tool's phonesim connection send no
-                     Origin (suppress_origin), as does Studio's phone relay.
+                     open a websocket to 127.0.0.1. No Origin = not a browser page: in.
+                     A browser page needs Studio's origin (file:// or the
+                     VITE_DEV_SERVER_URL origin) AND Studio's per-launch token
+                     (PEBBLE_STUDIO_WS_TOKEN): ?studio_token= on the pypkjs phone
+                     socket (/), a "studio.<token>" subprotocol on websockify (the
+                     watch screen on :6080, via the written
+                     pebble_studio_origin.StudioOrigin --auth-plugin). A config page's
+                     /config/<uuid>/bridge/<page token> takes only pypkjs's own
+                     loopback origin plus the token minted when that page was served;
+                     pages load only top-level (Sec-Fetch-Dest), never framed, so one
+                     page can't read another's token. libpebble2's WebsocketTransport
+                     and pebble-tool's phonesim connection send no Origin
+                     (suppress_origin), as does Studio's phone relay.
 (Patches 9-11 remove the Windows Defender firewall prompts for qemu-pebble.exe and
  python.exe, and the trio of console windows, by keeping every emulator listener on
  loopback and every child windowless. readline is handled by installing pyreadline3.)
@@ -361,22 +366,31 @@ WEBSOCKET_PATCHES = [
      "        if environ['PATH_INFO'].startswith('/config/'):\n",
      "    def handle_ws(self, environ, start_response):\n"
      "        # Pebble Studio patch 22: browsers let ANY web page open a websocket to\n"
-     "        # 127.0.0.1. The phone socket (/) installs apps and drives the watch: only\n"
-     "        # Studio's window (file://), the dev server (VITE_DEV_SERVER_URL) and\n"
-     "        # non-browser clients (no Origin; Studio's clients suppress it) get in.\n"
-     "        # Config pages are served from this server's own loopback origin, which\n"
-     "        # also re-serves remote pages, so that origin (this server's own port only,\n"
-     "        # not another local server's) reaches just /config/<uuid>/bridge.\n"
-     "        # gevent-websocket has already upgraded: a refusal closes the socket.\n"
+     "        # 127.0.0.1. Non-browser clients send no Origin (Studio's and pebble-tool's\n"
+     "        # clients suppress it) and get in. A browser page needs Studio's origin (its\n"
+     "        # window's file:// or the dev server's) AND Studio's per-launch token\n"
+     "        # (PEBBLE_STUDIO_WS_TOKEN) as ?studio_token= on the phone socket (/). A config\n"
+     "        # page's bridge (/config/<uuid>/bridge/<page token>) takes only this server's\n"
+     "        # own loopback origin, which config pages are served (and remote ones\n"
+     "        # re-served) from; config_pages.py checks its page token. gevent-websocket\n"
+     "        # has already upgraded: a refusal closes the socket.\n"
      "        if environ.get('wsgi.websocket') is not None:\n"
-     "            import os as _studio_os, re as _studio_re\n"
+     "            import hmac as _studio_hmac, os as _studio_os, re as _studio_re\n"
+     "            from urllib.parse import parse_qs as _studio_parse_qs\n"
      "            _studio_origin = environ.get('HTTP_ORIGIN')\n"
-     "            _studio_dev_origin = _studio_re.match(r'https?://[^/]+', _studio_os.environ.get('VITE_DEV_SERVER_URL', ''))\n"
-     "            _studio_ok = (_studio_origin is None or _studio_origin == 'file://'\n"
-     "                          or (_studio_dev_origin is not None and _studio_origin == _studio_dev_origin.group(0)))\n"
-     "            if not _studio_ok and environ['PATH_INFO'].startswith('/config/'):\n"
-     "                _studio_ok = _studio_origin in (['http://%s:%s' % (_studio_h, environ.get('SERVER_PORT'))\n"
-     "                                                 for _studio_h in ('localhost', '127.0.0.1')])\n"
+     "            if _studio_origin is None:\n"
+     "                _studio_ok = True\n"
+     "            elif environ['PATH_INFO'].startswith('/config/'):\n"
+     "                _studio_ok = _studio_origin in ['http://%s:%s' % (_studio_h, environ.get('SERVER_PORT'))\n"
+     "                                                for _studio_h in ('localhost', '127.0.0.1')]\n"
+     "            else:\n"
+     "                _studio_dev = _studio_re.match(r'https?://[^/]+', _studio_os.environ.get('VITE_DEV_SERVER_URL', ''))\n"
+     "                _studio_token = _studio_os.environ.get('PEBBLE_STUDIO_WS_TOKEN', '')\n"
+     "                _studio_given = (_studio_parse_qs(environ.get('QUERY_STRING', '')).get('studio_token') or [''])[0]\n"
+     "                _studio_ok = ((_studio_origin == 'file://'\n"
+     "                               or (_studio_dev is not None and _studio_origin == _studio_dev.group(0)))\n"
+     "                              and (not _studio_token\n"
+     "                                   or _studio_hmac.compare_digest(_studio_given.encode(), _studio_token.encode())))\n"
      "            if not _studio_ok:\n"
      "                self.logger.warning(\"Pebble Studio patch 22: refused websocket from origin %r\", _studio_origin)\n"
      "                try:\n"
@@ -385,7 +399,7 @@ WEBSOCKET_PATCHES = [
      "                    pass\n"
      "                return []\n"
      "        if environ['PATH_INFO'].startswith('/config/'):\n",
-     "for _studio_h in"),
+     "_studio_parse_qs(environ"),
 ]
 
 # Patch 22 (client half). Studio's and pebble-tool's websocket-client connections
@@ -407,15 +421,73 @@ ORIGIN_CLIENT_PATCHES = {
     ],
 }
 
+# Patch 22 (config-page half): pypkjs/runner/config_pages.py. Each served page gets
+# its own bridge token, and a page is served only to a top-level load.
+CONFIG_PAGES_PATCHES = [
+    ("config_pages.py bridge path carries a per-page token",
+     "    def _html(self, uuid):\n"
+     "        bridge = self.path_for(uuid) + 'bridge'\n",
+     "    def _studio_bridge_token(self, uuid):\n"
+     "        # Pebble Studio patch 22: every served page gets its own unguessable bridge\n"
+     "        # path. Pages of all apps share this server's origin, so without it one\n"
+     "        # app's page could open another app's bridge. Bounded, oldest first out.\n"
+     "        import collections, secrets\n"
+     "        tokens = self.__dict__.setdefault('_studio_bridge_tokens', collections.OrderedDict())\n"
+     "        token = secrets.token_urlsafe(24)\n"
+     "        tokens[token] = str(uuid)\n"
+     "        while len(tokens) > 64:\n"
+     "            tokens.popitem(last=False)\n"
+     "        return token\n"
+     "\n"
+     "    def _html(self, uuid):\n"
+     "        bridge = self.path_for(uuid) + 'bridge/' + self._studio_bridge_token(uuid)\n",
+     "def _studio_bridge_token"),
+    ("config_pages.py bridge needs its page's token; pages only load top-level",
+     "        if rest == 'bridge' and environ.get('wsgi.websocket') is not None:\n"
+     "            ConfigPageSession(self, uuid, environ['wsgi.websocket']).run()\n"
+     "            return []\n"
+     "        if rest == '':\n"
+     "            html = self._html(uuid)\n"
+     "            if html is not None:\n"
+     "                start_response('200 OK', [('Content-Type', 'text/html; charset=utf-8'),\n"
+     "                                          ('Cache-Control', 'no-store')])\n",
+     "        if rest.startswith('bridge') and environ.get('wsgi.websocket') is not None:\n"
+     "            # Pebble Studio patch 22: only with the token this page was served with.\n"
+     "            token = rest[len('bridge/'):] if rest.startswith('bridge/') else ''\n"
+     "            if not token or self.__dict__.get('_studio_bridge_tokens', {}).get(token) != uuid:\n"
+     "                logger.warning(\"Pebble Studio patch 22: refused a config bridge without its page's token\")\n"
+     "                try:\n"
+     "                    environ['wsgi.websocket'].close()\n"
+     "                except Exception:\n"
+     "                    pass\n"
+     "                return []\n"
+     "            ConfigPageSession(self, uuid, environ['wsgi.websocket']).run()\n"
+     "            return []\n"
+     "        if rest == '' and environ.get('HTTP_SEC_FETCH_DEST', 'document') != 'document':\n"
+     "            # Pebble Studio patch 22: a page is served only to a top-level load, so\n"
+     "            # another page can't fetch or frame it to read its bridge token.\n"
+     "            start_response('403 Forbidden', [('Content-Type', 'text/plain')])\n"
+     "            return [b'A config page opens as a page of its own.']\n"
+     "        if rest == '':\n"
+     "            html = self._html(uuid)\n"
+     "            if html is not None:\n"
+     "                start_response('200 OK', [('Content-Type', 'text/html; charset=utf-8'),\n"
+     "                                          ('Cache-Control', 'no-store'),\n"
+     "                                          ('X-Frame-Options', 'DENY'),\n"
+     "                                          ('Content-Security-Policy', \"frame-ancestors 'none'\")])\n",
+     "HTTP_SEC_FETCH_DEST"),
+]
+
 # Patch 22 (websockify half). websockify --auth-plugin class, written into
 # site-packages by write_origin_plugin(). Same rule as the pypkjs half above.
 _ORIGIN_PLUGIN = '''\
 # pebble_studio_origin.py - Pebble Studio patch 22 (websockify --auth-plugin).
 # websockify serves the watch screen (RFB over ws://127.0.0.1:6080, no password).
-# Browsers let any web page open a websocket to loopback, so only Studio's own
-# window (file://) and the dev server (VITE_DEV_SERVER_URL, inherited from Studio)
-# get in. Loopback pages are refused too: pypkjs serves (and re-serves remote)
-# app config pages from a loopback origin. No Origin = not a browser page.
+# Browsers let any web page open a websocket to loopback. No Origin = not a browser
+# page: in. A browser page needs Studio's origin (its window's file://, or the dev
+# server's VITE_DEV_SERVER_URL) AND Studio's per-launch token, offered as the
+# "studio.<PEBBLE_STUDIO_WS_TOKEN>" subprotocol (websockify still answers "binary").
+import hmac
 import os
 import re
 
@@ -425,8 +497,20 @@ def _dev_origin():
     return m.group(0) if m else None
 
 
-def origin_ok(origin):
-    return origin is None or origin == "file://" or (origin is not None and origin == _dev_origin())
+def _token_ok(headers):
+    token = os.environ.get("PEBBLE_STUDIO_WS_TOKEN", "")
+    if not token:
+        return True
+    want = ("studio." + token).encode()
+    offered = (headers.get("Sec-WebSocket-Protocol", "") or "").split(",")
+    return any(hmac.compare_digest(p.strip().encode(), want) for p in offered)
+
+
+def admits(headers):
+    origin = headers.get("Origin", None)
+    if origin is None:
+        return True
+    return (origin == "file://" or origin == _dev_origin()) and _token_ok(headers)
 
 
 class StudioOrigin(object):
@@ -434,10 +518,9 @@ class StudioOrigin(object):
         self.source = src
 
     def authenticate(self, headers, target_host, target_port):
-        origin = headers.get("Origin", None)
-        if not origin_ok(origin):
+        if not admits(headers):
             from websockify.auth_plugins import InvalidOriginError
-            raise InvalidOriginError(expected=["file://"], actual=origin)
+            raise InvalidOriginError(expected=["file://"], actual=headers.get("Origin", None))
 '''
 
 
@@ -1093,6 +1176,8 @@ def main(sp):
     ])
     # Patch 20 — per-socket real-phone passthrough (WEBSOCKET_PATCHES).
     patch_file(wsock, WEBSOCKET_PATCHES)
+    print(f"pypkjs/runner/config_pages.py:")
+    patch_file(os.path.join(sp, "pypkjs", "runner", "config_pages.py"), CONFIG_PAGES_PATCHES)  # patch 22
 
     print(f"pypkjs/javascript/runtime.py:")
     # Patch 14 (JS event-loop resilience) is DROPPED: pypkjs 3 (quickjs-ng)
@@ -1257,6 +1342,9 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--write-origin-plugin":
         write_origin_plugin(sys.argv[2])
+        raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--patch-config-pages":
+        patch_file(sys.argv[2], CONFIG_PAGES_PATCHES)
         raise SystemExit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--patch-websocket":
         patch_file(sys.argv[2], WEBSOCKET_PATCHES)

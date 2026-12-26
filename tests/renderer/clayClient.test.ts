@@ -6,6 +6,7 @@ import {
   NoConfigPageError,
   BridgeUnreachableError,
 } from "../../src/renderer/clayClient.js";
+import { setWsToken } from "../../src/renderer/wsAuth.js";
 
 const te = new TextEncoder();
 
@@ -311,5 +312,21 @@ describe("BridgeUnreachableError", () => {
   it("is distinct from NoConfigPageError", () => {
     expect(new BridgeUnreachableError("x")).not.toBeInstanceOf(NoConfigPageError);
     expect(new NoConfigPageError("x")).not.toBeInstanceOf(BridgeUnreachableError);
+  });
+});
+
+describe("phone socket token (patch 22)", () => {
+  it("both Clay calls present Studio's per-launch token once it is known", () => {
+    setWsToken("ab12");
+    try {
+      void fetchConfigUrl(9001, 8000, deps).catch(() => {});
+      void sendConfigResult(9002, "x", deps).catch(() => {});
+      expect(FakeWebSocket.instances.map((w) => w.url)).toEqual([
+        "ws://localhost:9001/?studio_token=ab12",
+        "ws://localhost:9002/?studio_token=ab12",
+      ]);
+    } finally {
+      setWsToken(null);
+    }
   });
 });

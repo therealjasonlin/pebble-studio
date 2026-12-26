@@ -31,6 +31,7 @@ import { makeLangHandlers, kickLangReassert } from "./langIpc.js";
 import { makeReadyGate } from "./readyGate.js";
 import { assertMainSender, setMainWindowGetter } from "./mainSender.js";
 import { replaceBootToken } from "./bootToken.js";
+import { initWsToken } from "./wsToken.js";
 import { makeGatedLangGetter, BACKEND_READY_TIMEOUT_MS } from "./langBackendWait.js";
 import { ensureWinSdkProvisioned, pickSdkVersion, realProvisionFs, readActiveSdkOverride } from "./backend/winSdkProvision.js";
 import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherToActiveSdk, revertFullLauncherOnActiveSdk, importSdkCore, listLocalSdks, useSdk, removeSdk, reapplyOverlayIfStale, restorePendingSdks } from "./backend/sdkController.js";
@@ -224,6 +225,8 @@ export function nextIndexedName(existingNames: string[], base: string, ext: stri
 }
 
 export function registerIpc(getMainWindow: () => BrowserWindow | null = () => null): { shutdown: () => Promise<void> } {
+  // Patch 22: before any emulator child spawns (they inherit it from process.env).
+  const wsToken = initWsToken();
   const library = new LibraryStore(path.join(app.getPath("userData"), "library.json"));
   const pbwCache = new PbwInfoCache();
   const queueInstall = makeInstallQueue(); // ONE queue for every `pebble install` (bridge slot + time re-sync)
@@ -981,6 +984,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     currentStartPromise = s;
     return s;
   });
+  // Patch 22: the emulator's websockets want this per-launch token from a browser page.
+  ipcMain.handle("emu:wsToken", (e) => { assertMainSender(e); return wsToken; });
   ipcMain.handle("emu:abort", async (e) => {
     assertMainSender(e);
     // Cancel any in-flight boot so its wait loops bail promptly. No-op (no throw)

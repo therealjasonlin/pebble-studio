@@ -34,6 +34,8 @@ const studio = {
   initBackend: (opts?: { prebootBoard?: string }): Promise<{ kind: string }> =>
     ipcRenderer.invoke("backend:init", opts),
   start: (id: string) => ipcRenderer.invoke("emu:start", id),
+  // Patch 22: the per-launch token the emulator's websockets want from a browser page.
+  wsToken: (): Promise<string> => ipcRenderer.invoke("emu:wsToken"),
   stop: () => ipcRenderer.invoke("emu:stop"),
   abort: (): Promise<void> => ipcRenderer.invoke("emu:abort"),
   install: (pbwPath: string) => ipcRenderer.invoke("emu:install", pbwPath),

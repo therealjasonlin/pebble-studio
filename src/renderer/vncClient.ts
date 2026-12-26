@@ -6,6 +6,7 @@
 import RFB from "@novnc/novnc";
 import type { VncEndpoint } from "../main/backend/BackendDriver.js"; // type-only (erased by Vite)
 import { fbCoordFromClick } from "./pointerMapping.js";
+import { vncProtocols } from "./wsAuth.js";
 
 export interface VncHandle {
   disconnect(): void;
@@ -58,7 +59,7 @@ export function connectVnc(
   onFirstFrame?: () => void,
 ): VncHandle {
   const url = `ws://${ep.host}:${ep.port}${ep.wsPath}`;
-  const rfb = new RFB(container, url, {});
+  const rfb = new RFB(container, url, { wsProtocols: vncProtocols() });
   rfb.viewOnly = !touchEnabled; // only emery/gabbro forward pointer events
   rfb.scaleViewport = true;
   rfb.clipViewport = false;

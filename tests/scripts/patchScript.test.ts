@@ -844,17 +844,17 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
     const emuFixture = join(repo, "tests", "scripts", "fixtures", "pebble-tool-5.5.1-emulator.py");
     const vendorPkg = join(repo, "vendor", "pebble-py", "Lib", "site-packages", "pypkjs");
     const noPkg = noVendor || skipNote(!existsSync(vendorPkg), `${vendorPkg} is missing: patch 22 probes skipped`);
-    // The phone socket (/) and the watch screen: Studio's window and non-browser clients only.
-    // Loopback pages are refused: pypkjs serves (and re-serves remote) config pages from loopback.
+    const cpFixture = join(repo, "tests", "scripts", "fixtures", "pypkjs-3.1.0-config_pages.py");
+    // A browser page (any Origin) needs Studio's origin AND its per-launch token; no Origin
+    // (a non-browser client) needs neither. Loopback pages are refused: pypkjs serves (and
+    // re-serves remote) config pages from loopback.
+    const TOKEN = "t0k-STUDIO";
     const LOOPBACK = ["'http://localhost:5173'", "'http://127.0.0.1:50123'", "'http://localhost'"];
-    const ALLOWED = ["None", "'file://'"];
     const FOREIGN = ["'null'", "'https://evil.example'", "'http://localhost.evil.example'", "'http://127.0.0.1.nip.io:80'", "'file://evil'", "''"];
-    const REFUSED = [...FOREIGN, ...LOOPBACK];
-    // A config page's own bridge also takes the loopback origin it is served from (this
-    // server's port, 50123 in the probe), but not another local server's pages.
+    // A config page's bridge takes only the loopback origin it is served from (this server's
+    // port, 50123 in the probe), not another local server's pages, nor Studio's window.
     const SELF = ["'http://127.0.0.1:50123'", "'http://localhost:50123'"];
-    const BRIDGE_ALLOWED = [...ALLOWED, ...SELF];
-    const BRIDGE_REFUSED = [...FOREIGN, "'http://localhost:5173'", "'http://localhost'", "'https://localhost:50123'"];
+    const BRIDGE_REFUSED = [...FOREIGN, "'file://'", "'http://localhost:5173'", "'http://localhost'", "'https://localhost:50123'"];
     const DEV = "http://localhost:5173/";
 
     it("--patch-websocket adds the origin check once and stays idempotent", () => {
@@ -874,7 +874,7 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
       }
     });
 
-    it.skipIf(noPkg)("pypkjs handle_ws closes a foreign-origin socket and serves local ones", () => {
+    it.skipIf(noPkg)("pypkjs handle_ws admits Studio's window with its token, a page's own bridge, and non-browser clients", () => {
       const dir = mkdtempSync(join(tmpdir(), "pb-patch22s-"));
       try {
         cpSync(vendorPkg, join(dir, "pypkjs"), { recursive: true });
@@ -900,29 +900,133 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
           "class Pages(object):",
           "    def handle(self, environ, start_response): opened.append('page'); return []",
           "r.config_pages = Pages()",
-          "def go(origin, path='/'):",
-          "    raw = Raw(); env = {'PATH_INFO': path, 'wsgi.websocket': raw, 'SERVER_PORT': '50123'}",
+          "def go(origin, path='/', qs=''):",
+          "    raw = Raw(); env = {'PATH_INFO': path, 'QUERY_STRING': qs, 'wsgi.websocket': raw, 'SERVER_PORT': '50123'}",
           "    if origin is not None: env['HTTP_ORIGIN'] = origin",
           "    del opened[:]",
           "    W.WebsocketRunner.handle_ws(r, env, lambda *a: None)",
           "    return (len(opened) == 1, raw.closed)",
-          "BRIDGE = '/config/0123abcd-0123-4abc-8def-0123456789ab/bridge'",
+          "OPEN, SHUT = (True, False), (False, True)",
+          "BRIDGE = '/config/0123abcd-0123-4abc-8def-0123456789ab/bridge/abc'",
           "import os",
           "os.environ.pop('VITE_DEV_SERVER_URL', None)",
-          ...ALLOWED.map((o) => `assert go(${o}) == (True, False), ${o}`),
-          ...REFUSED.map((o) => `assert go(${o}) == (False, True), ${o}`),
+          `os.environ['PEBBLE_STUDIO_WS_TOKEN'] = '${TOKEN}'`,
+          `GOOD = 'studio_token=${TOKEN}'`,
+          "assert go(None) == OPEN",
+          "assert go('file://', qs=GOOD) == OPEN",
+          // Studio's own origin is not enough without the token, nor with a wrong one.
+          "assert go('file://') == SHUT",
+          "assert go('file://', qs='studio_token=nope') == SHUT",
+          "assert go('file://', qs='studio_token=%C3%A9') == SHUT",
+          // The token does not let any other page in.
+          ...[...FOREIGN, ...LOOPBACK].map((o) => `assert go(${o}, qs=GOOD) == SHUT, ${o}`),
           // The config-page bridge is a websocket too (Pebble.sendMessage into the app's PKJS).
-          ...BRIDGE_ALLOWED.map((o) => `assert go(${o}, BRIDGE) == (True, False), ('bridge', ${o})`),
-          ...BRIDGE_REFUSED.map((o) => `assert go(${o}, BRIDGE) == (False, True), ('bridge', ${o})`),
-          // Under the dev server, its own origin reaches the phone socket; a neighbour's does not.
+          "assert go(None, BRIDGE) == OPEN",
+          ...SELF.map((o) => `assert go(${o}, BRIDGE) == OPEN, ('bridge', ${o})`),
+          ...BRIDGE_REFUSED.map((o) => `assert go(${o}, BRIDGE, GOOD) == SHUT, ('bridge', ${o})`),
+          // Under the dev server, its own origin (with the token) reaches the phone socket.
           `os.environ['VITE_DEV_SERVER_URL'] = '${DEV}'`,
-          "assert go('http://localhost:5173') == (True, False)",
-          "assert go('http://localhost:5174') == (False, True)",
+          "assert go('http://localhost:5173', qs=GOOD) == OPEN",
+          "assert go('http://localhost:5173') == SHUT",
+          "assert go('http://localhost:5174', qs=GOOD) == SHUT",
           "os.environ.pop('VITE_DEV_SERVER_URL')",
+          // pebble-tool run outside Studio (no token configured): the origin rule alone.
+          "os.environ.pop('PEBBLE_STUDIO_WS_TOKEN')",
+          "assert go('file://') == OPEN",
+          "assert go('https://evil.example') == SHUT",
           // A plain (non-websocket) config page GET is unaffected by any Origin.
           "opened[:] = []",
-          "W.WebsocketRunner.handle_ws(r, {'PATH_INFO': BRIDGE[:-6], 'HTTP_ORIGIN': 'https://evil.example'}, lambda *a: None)",
+          "W.WebsocketRunner.handle_ws(r, {'PATH_INFO': '/config/0123abcd-0123-4abc-8def-0123456789ab/', 'HTTP_ORIGIN': 'https://evil.example'}, lambda *a: None)",
           "assert opened == ['page'], opened",
+          "print('PROBE-OK')",
+        ].join("\n"));
+        const r = spawnSync(python, ["-I", driver, dir], { encoding: "utf-8" });
+        expect(r.status, r.stdout + r.stderr).toBe(0);
+        expect(r.stdout).toContain("PROBE-OK");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("--patch-config-pages applies once and stays idempotent", () => {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch22c-"));
+      try {
+        const file = join(dir, "config_pages.py");
+        writeFileSync(file, readFileSync(cpFixture));
+        const first = spawnSync(python, ["-I", script, "--patch-config-pages", file], { encoding: "utf-8" });
+        expect(first.status, first.stderr).toBe(0);
+        const once = readFileSync(file, "utf-8");
+        expect(once.split("def _studio_bridge_token").length - 1).toBe(1);
+        expect(once.split("HTTP_SEC_FETCH_DEST").length - 1).toBe(1);
+        const second = spawnSync(python, ["-I", script, "--patch-config-pages", file], { encoding: "utf-8" });
+        expect(second.status, second.stderr).toBe(0);
+        expect(second.stdout).not.toContain("[apply]");
+        expect(readFileSync(file, "utf-8")).toBe(once);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    // One app's config page must not reach another app's bridge: they share pypkjs's origin.
+    it.skipIf(noPkg)("each config page gets its own bridge token, and pages load only top-level", () => {
+      const dir = mkdtempSync(join(tmpdir(), "pb-patch22b-"));
+      try {
+        cpSync(vendorPkg, join(dir, "pypkjs"), { recursive: true });
+        const target = join(dir, "pypkjs", "runner", "config_pages.py");
+        writeFileSync(target, readFileSync(cpFixture));
+        const ap = spawnSync(python, ["-I", script, "--patch-config-pages", target], { encoding: "utf-8" });
+        expect(ap.status, ap.stderr).toBe(0);
+        const driver = join(dir, "driver.py");
+        writeFileSync(driver, [
+          "import sys, re",
+          "sys.path.insert(0, sys.argv[1])",
+          "import pypkjs.runner.config_pages as C",
+          "A = '0123abcd-0123-4abc-8def-0123456789ab'; B = '99999999-0123-4abc-8def-0123456789ab'",
+          "class Pbw(object):",
+          "    def __init__(self): self.manifest = {'configPage': 'index.html'}",
+          "class Runner(object):",
+          "    pbws = {A: Pbw(), B: Pbw()}",
+          "    config_page_files = {A: '<html><head></head><body>A</body></html>', B: '<html><head></head><body>B</body></html>'}",
+          "pages = C.ConfigPages(Runner())",
+          "sessions = []",
+          "class Rec(object):",
+          "    def __init__(self, pages, uuid, ws): self.uuid = uuid",
+          "    def run(self): sessions.append(self.uuid)",
+          "C.ConfigPageSession = Rec",
+          "class WS(object):",
+          "    closed = False",
+          "    def close(self): self.closed = True",
+          "def get(uuid, dest=None):",
+          "    st = []; env = {'PATH_INFO': '/config/%s/' % uuid}",
+          "    if dest is not None: env['HTTP_SEC_FETCH_DEST'] = dest",
+          "    body = b''.join(pages.handle(env, lambda status, headers: st.append((status, dict(headers)))))",
+          "    return st[0][0], st[0][1], body.decode()",
+          "def bridge(uuid, rest):",
+          "    ws = WS(); del sessions[:]",
+          "    pages.handle({'PATH_INFO': '/config/%s/%s' % (uuid, rest), 'wsgi.websocket': ws}, lambda *a: None)",
+          "    return (sessions == [uuid], ws.closed)",
+          "def token(uuid, html):",
+          "    return re.search(r'/config/%s/bridge/([A-Za-z0-9_-]+)' % uuid, html).group(1)",
+          "status, headers, html = get(A)",
+          "assert status.startswith('200'), status",
+          "assert headers.get('X-Frame-Options') == 'DENY', headers",
+          "assert \"frame-ancestors 'none'\" in headers.get('Content-Security-Policy', ''), headers",
+          "tok_a = token(A, html)",
+          "assert len(tok_a) >= 24, tok_a",
+          "tok_b = token(B, get(B, 'document')[2])",
+          "assert tok_a != tok_b",
+          "assert bridge(A, 'bridge/' + tok_a) == (True, False)",
+          "assert bridge(A, 'bridge/' + tok_b) == (False, True)  # another app's page token",
+          "assert bridge(A, 'bridge') == (False, True)",
+          "assert bridge(A, 'bridge/') == (False, True)",
+          "assert bridge(A, 'bridge/nope') == (False, True)",
+          // fetch(), an iframe, a script tag: none gets the page (and so its token).
+          "for dest in ('empty', 'iframe', 'frame', 'script', 'object'):",
+          "    assert get(A, dest)[0].startswith('403'), dest",
+          // Bounded: old tokens age out.
+          "for _ in range(70): get(A)",
+          "assert len(pages._studio_bridge_tokens) == 64",
+          "assert bridge(A, 'bridge/' + tok_a) == (False, True)",
           "print('PROBE-OK')",
         ].join("\n"));
         const r = spawnSync(python, ["-I", driver, dir], { encoding: "utf-8" });
@@ -948,7 +1052,7 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
       }
     });
 
-    it.skipIf(noVendor)("the websockify origin plugin allows Studio's window and non-browser clients only", () => {
+    it.skipIf(noVendor)("the websockify origin plugin admits Studio's window (with its token) and non-browser clients only", () => {
       const dir = mkdtempSync(join(tmpdir(), "pb-patch22p-"));
       try {
         const w = spawnSync(python, ["-I", script, "--write-origin-plugin", dir], { encoding: "utf-8" });
@@ -962,15 +1066,26 @@ describe.skipIf(noPy)("apply-pebble-tool-patches.py", () => {
           "plug = P.StudioOrigin(None)",
           "import os",
           "os.environ.pop('VITE_DEV_SERVER_URL', None)",
-          "def admits(origin):",
+          `os.environ['PEBBLE_STUDIO_WS_TOKEN'] = '${TOKEN}'`,
+          "def admits(origin, protocols=None):",
           "    h = {} if origin is None else {'Origin': origin}",
+          "    if protocols is not None: h['Sec-WebSocket-Protocol'] = protocols",
           "    try: plug.authenticate(headers=h, target_host='localhost', target_port=5901); return True",
           "    except AuthenticationError: return False",
-          ...ALLOWED.map((o) => `assert admits(${o}), ${o}`),
-          ...REFUSED.map((o) => `assert not admits(${o}), ${o}`),
+          `GOOD = 'binary, studio.${TOKEN}'`,
+          "assert admits(None)",
+          "assert admits('file://', GOOD)",
+          "assert not admits('file://')",
+          "assert not admits('file://', 'binary')",
+          "assert not admits('file://', 'binary, studio.nope')",
+          "assert not admits('file://', 'binary, studio.\\u00e9')",
+          ...[...FOREIGN, ...LOOPBACK].map((o) => `assert not admits(${o}, GOOD), ${o}`),
           `os.environ['VITE_DEV_SERVER_URL'] = '${DEV}'`,
-          "assert admits('http://localhost:5173')",
-          "assert not admits('http://localhost:5174')",
+          "assert admits('http://localhost:5173', GOOD)",
+          "assert not admits('http://localhost:5174', GOOD)",
+          "os.environ.pop('PEBBLE_STUDIO_WS_TOKEN')",
+          "assert admits('file://')",
+          "assert not admits('https://evil.example')",
           "print('PROBE-OK')",
         ].join("\n"));
         try {
