@@ -571,13 +571,13 @@ export class EmulatorView {
     this.el.querySelector<HTMLButtonElement>("#emu-logs-clear-filter")!
       .addEventListener("click", () => this.setLogFilter(null));
     window.addEventListener(EMU_LOGS_EVENT, this.onEmuLogsChanged);
-    // Always subscribe to live lines (cheap); the panel visibility is separate.
     // Real phone (v3.5.0): the header chip shows only while a phone is connected.
     const phoneChip = this.caption.querySelector<HTMLElement>(".emu-phone-chip")!;
     const paintPhone = (st: PhoneLinkStatus | null | undefined): void => { phoneChip.hidden = st?.state !== "connected"; };
     window.studio.onPhoneStatus?.(paintPhone);
     void window.studio.phoneStatus?.().then(paintPhone).catch(() => {});
 
+    // Always subscribe to live lines (cheap); the panel visibility is separate.
     this.appLogDispose = window.studio.onAppLog((line) => {
       this.emuLogLines.push(line);
       const overflow = this.emuLogLines.length - EMU_LOGS_CAP;

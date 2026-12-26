@@ -39,6 +39,8 @@ export function createPhoneSection(api: PhoneApi): PhoneSection {
   let disposed = false;
   let status: PhoneLinkStatus = { state: "idle" };
   let localError: string | null = null;
+  /** An IPC call is in flight: every action is disabled until it settles (no double connect). */
+  let busy = false;
 
   function apply(s: PhoneLinkStatus | null | undefined): void {
     if (disposed || !s) return;
@@ -51,9 +53,19 @@ export function createPhoneSection(api: PhoneApi): PhoneSection {
   }
 
   async function run(call: () => Promise<PhoneLinkStatus>): Promise<void> {
-    try { apply(await call()); }
-    catch (e) { if (!disposed) { localError = e instanceof Error ? e.message : String(e); render(); } }
+    if (busy) return;
+    busy = true;
+    render();
+    let next: PhoneLinkStatus | null = null;
+    let err: string | null = null;
+    try { next = await call(); }
+    catch (e) { err = e instanceof Error ? e.message : String(e); }
+    busy = false;
+    if (disposed) return;
+    if (next) apply(next);
+    else { localError = err; render(); }
   }
+  const act = (b: { el: HTMLButtonElement }): HTMLButtonElement => { b.el.disabled = busy; return b.el; };
 
   function render(): void {
     body.textContent = "";
@@ -63,8 +75,8 @@ export function createPhoneSection(api: PhoneApi): PhoneSection {
     const active = status.state === "waiting" || status.state === "connected";
     const row = h("div", "settings-row");
     row.append(active
-      ? button({ label: "Disconnect", variant: "primary", onClick: () => run(() => api.phoneDisconnect()) }).el
-      : button({ label: "Connect Android phone (USB)", variant: "primary", onClick: () => run(() => api.phoneConnectUsb()) }).el);
+      ? act(button({ label: "Disconnect", variant: "primary", onClick: () => { void run(() => api.phoneDisconnect()); } }))
+      : act(button({ label: "Connect Android phone (USB)", variant: "primary", onClick: () => { void run(() => api.phoneConnectUsb()); } })));
     body.append(row);
 
     const line = statusLine(status);
@@ -79,7 +91,7 @@ export function createPhoneSection(api: PhoneApi): PhoneSection {
       a.href = status.link;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
-      links.append(a, button({ label: "Choose adb…", variant: "quiet", onClick: () => run(() => api.phonePickAdb()) }).el);
+      links.append(a, act(button({ label: "Choose adb…", variant: "quiet", onClick: () => { void run(() => api.phonePickAdb()); } })));
       body.append(links);
     }
 
@@ -88,7 +100,7 @@ export function createPhoneSection(api: PhoneApi): PhoneSection {
       const list = h("div", "phone-devices");
       for (const d of ready) {
         const label = d.model ? `${d.model} (${d.serial})` : d.serial;
-        list.append(button({ label, onClick: () => run(() => api.phoneConnectUsb(d.serial)) }).el);
+        list.append(act(button({ label, onClick: () => { void run(() => api.phoneConnectUsb(d.serial)); } })));
       }
       body.append(list);
     }

@@ -3,7 +3,7 @@
 // All text that can come from outside (titles, bodies, error strings) is set with
 // textContent or input.value, never innerHTML.
 import {
-  FORM_KEYS,
+  FORM_KEYS, PHONE_PAUSED,
   type CalendarEventDraft, type FixturesSaveResult, type FixturesState, type FormDrafts, type FormId,
   type MusicStatus, type MusicTrack, type NotificationDraft, type PhoneLinkStatus, type PhoneStateDraft, type SlotDraft, type WeatherDraft,
 } from "../../shared/phone.js";
@@ -197,6 +197,11 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
   phoneBanner.hidden = true;
   root.append(phoneBanner, loadError, hint);
   let phonePaused = false;
+  /** Banner actions (Reload / Save anyway) follow the real-phone pause, with the PHONE_PAUSED title. */
+  const paintPaused = (b: HTMLButtonElement): void => {
+    b.disabled = phonePaused;
+    if (phonePaused) b.title = PHONE_PAUSED; else b.removeAttribute("title");
+  };
 
   let st: FixturesState = { fixtures: {}, drafts: {}, rev: 0, watchChanged: [] };
   let music: MusicStatus = { enabled: false, running: false, track: null };
@@ -216,14 +221,16 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     const b = h("div", "pd-banner");
     b.setAttribute("role", "status");
     b.append(h("span", "pd-banner__text", "Changed since you opened this."));
-    const reload = h("button", "pd-link", "Reload");
+    const reload = h("button", "pd-link pd-paused-action", "Reload");
     reload.type = "button";
     reload.addEventListener("click", () => { void reloadForm(rt); });
+    paintPaused(reload);
     b.append(reload);
     if (withForce) {
-      const force = h("button", "pd-link", "Save anyway");
+      const force = h("button", "pd-link pd-paused-action", "Save anyway");
       force.type = "button";
       force.addEventListener("click", () => { void save(rt, true); });
+      paintPaused(force);
       b.append(force);
     }
     rt.bannerHost.replaceChildren(b);
@@ -509,7 +516,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     const b = h("div", "pd-banner");
     b.setAttribute("role", "status");
     b.append(h("span", "pd-banner__text", "Changed since you opened this."));
-    const reload = h("button", "pd-link", "Reload"); reload.type = "button";
+    const reload = h("button", "pd-link pd-paused-action", "Reload"); reload.type = "button"; paintPaused(reload);
     reload.addEventListener("click", () => {
       api.fixturesGet().then((s) => {
         if (disposed) return;
@@ -518,7 +525,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     });
     b.append(reload);
     if (withForce) {
-      const force = h("button", "pd-link", "Save anyway"); force.type = "button";
+      const force = h("button", "pd-link pd-paused-action", "Save anyway"); force.type = "button"; paintPaused(force);
       force.addEventListener("click", () => { void saveJson(true); });
       b.append(force);
     }
@@ -609,6 +616,7 @@ export function createPhoneDataView(api: PhoneDataApi, opts: { showEmulatorTab?:
     phoneBanner.hidden = !phonePaused;
     for (const rt of runtimes.values()) { rt.saveBtn.el.disabled = phonePaused; rt.resetBtn.el.disabled = phonePaused; }
     jsonSave.el.disabled = phonePaused;
+    for (const b of root.querySelectorAll<HTMLButtonElement>(".pd-paused-action")) paintPaused(b);
   };
   const unsubPhone = api.onPhoneStatus?.(applyPhone);
   if (unsubPhone) unsubs.push(unsubPhone);

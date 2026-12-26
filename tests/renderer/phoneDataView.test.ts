@@ -65,6 +65,34 @@ describe("PhoneDataView", () => {
     expect(saves().every((b) => !b.disabled)).toBe(true);
   });
 
+  it("conflict Save anyway and Reload are disabled while connected", async () => {
+    await mount(state({ rev: 3 }));
+    type(field("phone", "battery"), "55");
+    api.fixturesSaveForm.mockResolvedValueOnce({ ok: false, conflict: ["phone/phone_state"] });
+    btn(form("phone"), "Save").click();
+    await settle();
+    const ta = document.querySelector<HTMLTextAreaElement>(".pd-json textarea")!;
+    ta.value = "{}"; ta.dispatchEvent(new Event("input", { bubbles: true }));
+    api.fixturesSaveAll.mockResolvedValueOnce({ ok: false, conflict: ["x"] });
+    btn(document.querySelector<HTMLElement>(".pd-json")!, "Save").click();
+    await settle();
+    const actions = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".pd-banner button"))
+      .filter((b) => b.textContent === "Save anyway" || b.textContent === "Reload");
+    expect(actions()).toHaveLength(4);
+    expect(actions().every((b) => !b.disabled)).toBe(true);
+    phoneCb({ state: "connected", label: "Pixel 8" });
+    expect(actions().every((b) => b.disabled && b.title === "Your phone is connected, so Studio's built-in phone is paused. Disconnect it to use this.")).toBe(true);
+    phoneCb({ state: "idle" });
+    expect(actions().every((b) => !b.disabled && b.title === "")).toBe(true);
+    // A banner built while connected starts disabled.
+    phoneCb({ state: "connected" });
+    type(field("music", "title"), "x");
+    fixturesCb(state({ rev: 4, watchChanged: ["music/track"] }));
+    await settle();
+    const r = btn(form("music"), "Reload");
+    expect(r.disabled).toBe(true);
+  });
+
   it("bad JSON shows error and keeps text", async () => {
     await mount();
     api.fixturesSaveAll.mockResolvedValueOnce({ ok: false, error: "Unexpected token" });

@@ -106,6 +106,38 @@ describe("PhoneSection", () => {
     s.dispose();
   });
 
+  it("double click sends one connect while the call is in flight", async () => {
+    const { api } = mkApi({ state: "error", message: "m", devices: [{ serial: "AAA", state: "device", model: "Pixel 8" }] });
+    let resolve!: (s: PhoneLinkStatus) => void;
+    (api.phoneConnectUsb as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise((r) => { resolve = r; }));
+    const s = createPhoneSection(api);
+    await flush();
+    const c = btn(s.el, "Connect Android phone (USB)")!;
+    c.click(); c.click();
+    btn(s.el, "Connect Android phone (USB)")!.click();
+    expect(btn(s.el, "Connect Android phone (USB)")!.disabled).toBe(true);
+    expect(btn(s.el, "Pixel 8 (AAA)")!.disabled).toBe(true);
+    btn(s.el, "Pixel 8 (AAA)")!.click();
+    expect(api.phoneConnectUsb).toHaveBeenCalledTimes(1);
+    resolve({ state: "error", message: "m" });
+    await flush();
+    expect(btn(s.el, "Connect Android phone (USB)")!.disabled).toBe(false);
+    s.dispose();
+  });
+
+  it("a failed call re-enables the buttons", async () => {
+    const { api } = mkApi({ state: "waiting" });
+    (api.phoneDisconnect as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("boom"));
+    const s = createPhoneSection(api);
+    await flush();
+    btn(s.el, "Disconnect")!.click();
+    await flush();
+    expect(api.phoneDisconnect).toHaveBeenCalledTimes(1);
+    expect(btn(s.el, "Disconnect")!.disabled).toBe(false);
+    expect(s.el.textContent).toContain("boom");
+    s.dispose();
+  });
+
   it("leaving connected dispatches apps-changed", async () => {
     const { api, emit, unsub } = mkApi();
     const s = createPhoneSection(api);
