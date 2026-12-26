@@ -436,11 +436,13 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   const phoneHandlers = makePhoneHandlers({
     link: phoneLink,
     pickAdb: async () => {
-      const result = await dialog.showOpenDialog({
+      const opts: Electron.OpenDialogOptions = {
         title: "Choose adb.exe",
         properties: ["openFile"],
         filters: [{ name: "adb.exe", extensions: ["exe"] }],
-      });
+      };
+      const parent = getMainWindow();
+      const result = parent ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts);
       return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
     },
     setAdbPath: (p) => phonePrefs.setAdbPath(p),
@@ -451,8 +453,8 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     mic.stop(); // before the driver stops: never leave an emu-mic child feeding a dead emulator
     music.stop();
     closeConfigPageWindows(); // a config page can't outlive its pypkjs
+    emuLive = false; // first: phoneLink's onDisconnected → music.onLive() must see the board as dead
     void phoneLink.onBoardStopped(); // the relay's pypkjs is going away
-    emuLive = false;
     stopFixturesPolling();
     stopAppLog();
     backlight.stop();
@@ -639,10 +641,13 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   ipcMain.handle("lib:installAll", async (e) => {
     assertMainSender(e);
     pausedGuard(phoneLink);
-    await queueInstall(() => withAppLogPaused(async () => {
-      const { installed } = await installLibrary(library.list(), (p) => installWithBridgeRetry(() => driver!.install(p)));
-      for (const p of installed) loaded.add(p);
-    }));
+    await queueInstall(() => {
+      pausedGuard(phoneLink); // queued before the phone connected: refuse now
+      return withAppLogPaused(async () => {
+        const { installed } = await installLibrary(library.list(), (p) => installWithBridgeRetry(() => driver!.install(p)));
+        for (const p of installed) loaded.add(p);
+      });
+    });
     // Each `pebble install` re-syncs host time on connect (post_connect),
     // clobbering any custom/timezone offset. installAll runs AFTER emu:start's
     // applyAll() (the renderer reinstalls once VNC is up), so without this the
@@ -662,6 +667,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     mic.stop();
     music.stop();
     closeConfigPageWindows(); // the wipe kills the pypkjs these pages talk to
+    emuLive = false; // before the phone teardown: its music.onLive() must not restart against the dying pypkjs
     void phoneLink.onBoardStopped();
     try { await driver!.stop(); } catch { /* ignore — may already be stopped */ }
     loaded.clear();
@@ -1055,6 +1061,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           mic.stop();
           music.stop();
           closeConfigPageWindows(); // the bridge is going away; so is the page's pypkjs
+          emuLive = false; // before the phone teardown: its music.onLive() must not restart against the dying pypkjs
           void phoneLink.onBoardStopped();
           backlight.stop();
           time.stop();
@@ -1097,7 +1104,10 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       if (!d.runPebble) throw new Error("Plugins need the native Windows backend.");
       return d.runPebble(args);
     },
-    install: (p) => queueInstall(() => withAppLogPaused(() => installWithBridgeRetry(() => requireDriver().install(p)))),
+    install: (p) => queueInstall(() => {
+      pausedGuard(phoneLink); // queued before the phone connected: refuse now
+      return withAppLogPaused(() => installWithBridgeRetry(() => requireDriver().install(p)));
+    }),
     afterInstall: () => reassertTime(),
     library: pluginLibrary,
     appPaths: () => library.list(),
@@ -1219,9 +1229,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           music.onLive();
         })
       : undefined;
-    await queueInstall(() => withAppLogPaused(() =>
-      installWithBridgeRetry(() => requireDriver().install(pbwPath), { recoverBridge }),
-    ));
+    await queueInstall(() => {
+      pausedGuard(phoneLink); // queued before the phone connected: refuse now
+      return withAppLogPaused(() =>
+        installWithBridgeRetry(() => requireDriver().install(pbwPath), { recoverBridge }),
+      );
+    });
     loaded.add(pbwPath);
     reassertTime();
   });
@@ -1315,6 +1328,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   // the config page in a locked-down child window.
   ipcMain.handle("clay:phonesimPort", async (e): Promise<number | null> => {
     assertMainSender(e);
+    pausedGuard(phoneLink); // app settings pages talk to pypkjs, whose JS runtime is muted in passthrough
     if (currentPlatform == null) return null; // nothing booted yet
     // windows-native must NOT use a shell: on a Windows host `bash` resolves to
     // the WSL launcher, so `cat /tmp/pb-emulator.json` would read WSL's stale
@@ -1370,6 +1384,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   });
   ipcMain.handle("clay:openWindow", async (e, url: string, theme?: unknown): Promise<string> => {
     assertMainSender(e);
+    pausedGuard(phoneLink);
     // Defense against arbitrary URL loads: only config-page-shaped URLs.
     if (
       typeof url !== "string" ||

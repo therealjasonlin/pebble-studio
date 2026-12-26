@@ -37,7 +37,7 @@ describe("makePhoneHandlers", () => {
     const d = deps();
     const h = makePhoneHandlers(d);
     for (const bad of ["S; rm", "", "a".repeat(65), 42, { serial: "x" }]) {
-      await expect(h.connectUsb(bad)).rejects.toThrow();
+      await expect(h.connectUsb(bad)).rejects.toThrow(/invalid phone:connectUsb/);
     }
     expect(d.link.connectUsb).not.toHaveBeenCalled();
   });
@@ -57,7 +57,7 @@ describe("makePhoneHandlers", () => {
 
   it("pickAdb refuses a file that isn't adb.exe", async () => {
     const d = deps({ pickAdb: vi.fn(async () => "C:\\x\\evil.exe") });
-    await expect(makePhoneHandlers(d).pickAdb()).rejects.toThrow();
+    await expect(makePhoneHandlers(d).pickAdb()).rejects.toThrow(/adb\.exe/);
     expect(d.setAdbPath).not.toHaveBeenCalled();
   });
 });
