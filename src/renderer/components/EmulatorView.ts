@@ -391,11 +391,12 @@ export class EmulatorView {
   private liveSunlight = localStorage.getItem(LIVE_SUNLIGHT_KEY) === "true";
   private sunlightRaf: number | null = null;
   private sunlightScratch: HTMLCanvasElement | null = null;
-  /** Frame signature (+ size) of the last drawn overlay; null forces the next redraw. */
-  private sunlightLastSig: string | null = null;
+  /** Raw pixels of the last drawn overlay frame (+ width); null forces the next redraw. */
+  private sunlightPrev: Uint32Array | null = null;
+  private sunlightPrevW = 0;
   private readonly onLiveSunlightChanged = (): void => {
     this.liveSunlight = localStorage.getItem(LIVE_SUNLIGHT_KEY) === "true";
-    this.sunlightLastSig = null; // settings changed: redraw even if the frame is static
+    this.sunlightPrev = null; // settings changed: redraw even if the frame is static
     this.syncSunlightOverlay();
   };
 
@@ -1604,7 +1605,7 @@ export class EmulatorView {
   private teardownSunlightOverlay(): void {
     const overlay = this.screenHost.querySelector<HTMLCanvasElement>("#emu-sunlight");
     if (overlay) overlay.remove();
-    this.sunlightLastSig = null;
+    this.sunlightPrev = null;
     const vncCanvas = this.findVncCanvas();
     if (vncCanvas) restoreCanvasFromSunlightOverlay(vncCanvas);
   }
@@ -1625,19 +1626,10 @@ export class EmulatorView {
       overlay.id = "emu-sunlight";
       overlay.className = "emu-sunlight";
       this.screenHost.appendChild(overlay);
-      this.sunlightLastSig = null;
+      this.sunlightPrev = null;
     }
     if (src && src.width > 0 && src.height > 0) {
       const w = src.width, h = src.height;
-      // Skip the full-frame read/LUT/write when nothing changed (same cheap
-      // signature the FPS sampler uses; size is part of the key so a resize
-      // redraws). A null signature (unreadable) always redraws.
-      const sig = this.sampleCanvasSignature();
-      const key = sig === null ? null : `${w}x${h}:${sig}`;
-      if (key !== null && key === this.sunlightLastSig) {
-        this.sunlightRaf = requestAnimationFrame(this.drawSunlightFrame);
-        return;
-      }
       if (overlay.width !== w) overlay.width = w;
       if (overlay.height !== h) overlay.height = h;
       if (!this.sunlightScratch) this.sunlightScratch = document.createElement("canvas");
@@ -1650,13 +1642,27 @@ export class EmulatorView {
         try {
           sctx.drawImage(src, 0, 0);
           const img = sctx.getImageData(0, 0, w, h);
+          // Exact change gate: compare the raw (pre-LUT) pixels with the last
+          // drawn frame, early-exit on the first difference. Unchanged → skip
+          // the LUT and the putImageData. Size change / forced reset redraws.
+          const raw = new Uint32Array(img.data.buffer, img.data.byteOffset, img.data.byteLength >> 2);
+          const prev = this.sunlightPrev;
+          if (prev && prev.length === raw.length && this.sunlightPrevW === w) {
+            let same = true;
+            for (let i = 0; i < raw.length; i++) { if (raw[i] !== prev[i]) { same = false; break; } }
+            if (same) {
+              this.sunlightRaf = requestAnimationFrame(this.drawSunlightFrame);
+              return;
+            }
+          }
+          this.sunlightPrev = raw.slice();
+          this.sunlightPrevW = w;
           applySunlightLut(img.data as unknown as Uint8Array);
           octx.putImageData(img, 0, 0);
           // Show the corrected overlay instead of the raw frame, but keep the
           // source canvas hit-testable so noVNC still receives touch/click input
           // (the overlay is pointer-events:none and events fall through to it).
           hideCanvasForSunlightOverlay(src);
-          this.sunlightLastSig = key;
         } catch { /* tainted/transient — skip this frame */ }
       }
     }

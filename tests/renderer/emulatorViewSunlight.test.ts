@@ -20,6 +20,7 @@ import { LIVE_SUNLIGHT_KEY, LIVE_SUNLIGHT_EVENT } from "../../src/renderer/liveS
 
 const EP = { host: "localhost", port: 6080, wsPath: "/" };
 let pixel = 0;
+let dot = 0; // value of ONE native-res pixel; invisible to the 32x32 downscale
 let puts = 0;
 let rafQueue: FrameRequestCallback[] = [];
 const realGetContext = HTMLCanvasElement.prototype.getContext;
@@ -31,6 +32,7 @@ beforeEach(() => {
   localStorage.setItem(LIVE_SUNLIGHT_KEY, "true");
   rfbs.length = 0;
   pixel = 0;
+  dot = 0;
   puts = 0;
   rafQueue = [];
   const known: Record<string, unknown> = {
@@ -56,9 +58,11 @@ beforeEach(() => {
   })) as unknown as typeof window.matchMedia;
   HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
     drawImage() {},
-    getImageData: (_x: number, _y: number, w: number, h: number) => ({
-      data: new Uint8ClampedArray(w * h * 4).fill(pixel),
-    }),
+    getImageData: (_x: number, _y: number, w: number, h: number) => {
+      const data = new Uint8ClampedArray(w * h * 4).fill(pixel);
+      if (w > 32) data[1000 * 4] = dot; // the "seconds digit" pixel
+      return { data };
+    },
     putImageData() { puts++; },
   })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
   globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { rafQueue.push(cb); return rafQueue.length; }) as typeof requestAnimationFrame;
@@ -98,6 +102,17 @@ describe("sunlight overlay skips unchanged frames", () => {
     frames(10);
     expect(puts).toBe(1);
     pixel = 200;
+    frames(3);
+    expect(puts).toBe(2);
+  });
+
+  it("redraws when a single pixel changes (too small for the 32x32 signature)", async () => {
+    await liveView();
+    frames(3);
+    expect(puts).toBe(1);
+    dot = 255;
+    frames(3);
+    expect(puts).toBe(2);
     frames(3);
     expect(puts).toBe(2);
   });
