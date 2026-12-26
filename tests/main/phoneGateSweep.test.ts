@@ -42,12 +42,14 @@ describe("phone pause gate sweep", () => {
     // PC-music helper restarts against the pypkjs that is going down.
     const lines = src.split(/\r?\n/);
     const bad: number[] = [];
+    let count = 0;
     lines.forEach((l, i) => {
       if (!l.includes("void phoneLink.onBoardStopped()")) return;
-      if (l.includes("currentPlatform !== id")) return; // board switch: currentPlatform moves on, the old port is not read
       const before = lines.slice(Math.max(0, i - 8), i).join("\n");
       if (!before.includes("emuLive = false;")) bad.push(i + 1);
+      count++;
     });
+    expect(count).toBeGreaterThanOrEqual(5); // teardown, board switch, loaded:clear, sim:set stop, install recovery
     expect(bad).toEqual([]);
   });
 });

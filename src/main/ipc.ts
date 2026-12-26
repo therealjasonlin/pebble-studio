@@ -859,7 +859,12 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     assertMainSender(e);
     if (quitting) throw new Error("Pebble Studio is shutting down.");
     getPlatform(id); // reject an unknown/injected platform id before it reaches a bash -lc line
-    if (currentPlatform !== id) { mic.stop(); music.stop(); closeConfigPageWindows(); void phoneLink.onBoardStopped(); } // a different board: the old emu-mic child (and phone link) is moot
+    if (currentPlatform !== id) {
+      // a different board: the old emu-mic child (and phone link) is moot
+      mic.stop(); music.stop(); closeConfigPageWindows();
+      emuLive = false; // before the phone teardown: its music.onLive() must not start against the not-yet-live board (runPostLive re-enables)
+      void phoneLink.onBoardStopped();
+    }
     currentPlatform = id; // remembered for clay:phonesimPort's state-file lookup
 
     // Warm-standby fast path: if a pre-boot for THIS board is in flight or ready,
