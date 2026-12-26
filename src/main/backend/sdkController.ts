@@ -22,7 +22,7 @@ import { mkdir, readdir, readFile, rm, cp, stat, writeFile, statfs, realpath, re
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { WinRuntimeCtx } from "./winRuntime.js";
-import { pebbleDataDir, pebblePyExe, sdkBundleRoot } from "./winRuntime.js";
+import { pebbleDataDir, pebbleToolPyExe, sdkBundleRoot } from "./winRuntime.js";
 import type { RunResult } from "./BackendDriver.js";
 import {
   ACTIVE_SDK_MARKER,
@@ -540,7 +540,7 @@ export async function importSdkCore(
     }
     log("Extracting SDK…");
     await mkdir(tmpDir, { recursive: true });
-    const r = await deps.run(pebblePyExe(ctx), ["-c", EXTRACT_PY, pickedPath, tmpDir]);
+    const r = await deps.run(pebbleToolPyExe(ctx), ["-c", EXTRACT_PY, pickedPath, tmpDir]);
     if (r.code !== 0 || !r.stdout.includes(EXTRACT_OK_TOKEN)) {
       await rm(workDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
       const out = r.stderr || r.stdout || "";

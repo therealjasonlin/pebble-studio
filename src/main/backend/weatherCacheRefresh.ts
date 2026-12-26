@@ -9,7 +9,7 @@
 // relaunching the face then refetches on its handshake.
 import { win32 as winPath } from "node:path";
 import type { PebbleCommand } from "./pebbleCli.js";
-import { pebblePyExe, pebbleDataDir, type WinRuntimeCtx } from "./winRuntime.js";
+import { pebbleToolPyExe, pebbleDataDir, type WinRuntimeCtx } from "./winRuntime.js";
 
 /**
  * The localStorage persist root pypkjs writes under. pebble-tool provisions the
@@ -28,7 +28,7 @@ export function localStorageRoot(ctx: WinRuntimeCtx): string {
  */
 export function clearWeatherCacheArgv(ctx: WinRuntimeCtx): PebbleCommand {
   return {
-    cmd: pebblePyExe(ctx),
+    cmd: pebbleToolPyExe(ctx),
     args: ["-m", "pebble_studio_clearcache", localStorageRoot(ctx)],
   };
 }

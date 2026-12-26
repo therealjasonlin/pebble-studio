@@ -22,10 +22,15 @@ describe("paths + argv", () => {
     );
   });
   it("clearWeatherCacheArgv invokes the bundled module on that root", () => {
-    const c = clearWeatherCacheArgv(ctx);
+    // A bundle without the PebbleStudioTool.exe copy falls back to the emulator interpreter.
+    const c = clearWeatherCacheArgv({ ...ctx, exists: (p: string) => !p.endsWith("PebbleStudioTool.exe") });
     expect(c.cmd).toMatch(/PebbleStudioEmu\.exe$/);
     expect(c.args).toEqual(["-m", "pebble_studio_clearcache", localStorageRoot(ctx)]);
     expect(c.env).toBeUndefined(); // file-only helper needs no emulator env
+  });
+  it("clearWeatherCacheArgv runs as PebbleStudioTool.exe when the bundle has it (spared by the emulator teardown sweep)", () => {
+    const c = clearWeatherCacheArgv({ ...ctx, exists: () => true });
+    expect(c.cmd).toMatch(/PebbleStudioTool\.exe$/);
   });
 });
 

@@ -196,6 +196,8 @@ const BOOT_CHILDREN = ["pypkjs", "websockify"] as const;
  * (emu-control) RESPAWNS qemu if qemu dies alone, so it must go first; qemu second.
  * Both names are uniquely ours, so an image-wide kill is safe (it never touches a
  * user's own python.exe — the reason we must NOT kill by the generic interpreter).
+ * Studio's jobs that are not part of the stack (SDK extraction, the weather-cache
+ * clear) run as PebbleStudioTool.exe (pebbleToolPyExe) so this sweep spares them.
  */
 const EMU_IMAGES = ["PebbleStudioEmu.exe", "qemu-pebble.exe"] as const;
 

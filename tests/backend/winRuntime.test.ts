@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   qemuExe,
   pebblePyExe,
+  pebbleToolPyExe,
   sdkBundleRoot,
   pebbleDataDir,
   pebbleCmd,
@@ -79,6 +80,18 @@ describe("winRuntime path resolution", () => {
 
   it("uses the opt-in dev dir (PEBBLE_STUDIO_PY_DEV_DIR) for the python bundle when unstaged", () => {
     expect(pebblePyExe(devOptIn)).toBe("C:\\tmp\\pebble-py-build\\python\\PebbleStudioEmu.exe");
+  });
+
+  // C3: the emulator teardown sweep kills PebbleStudioEmu.exe image-wide, so jobs that
+  // are not part of the emulator stack (SDK archive extraction, the weather-cache clear)
+  // run under a second name the sweep never targets.
+  it("pebbleToolPyExe is the PebbleStudioTool.exe copy beside the interpreter when present", () => {
+    const withTool: WinRuntimeCtx = { ...devStaged, exists: () => true };
+    expect(pebbleToolPyExe(withTool)).toBe("C:\\repo\\vendor\\pebble-py\\PebbleStudioTool.exe");
+  });
+  it("pebbleToolPyExe falls back to the emulator interpreter for a bundle without the copy", () => {
+    const noTool: WinRuntimeCtx = { ...devStaged, exists: (q: string) => !q.endsWith("PebbleStudioTool.exe") };
+    expect(pebbleToolPyExe(noTool)).toBe("C:\\repo\\vendor\\pebble-py\\PebbleStudioEmu.exe");
   });
 
   it("pebbleDataDir is the writable app-data persist root under userData", () => {

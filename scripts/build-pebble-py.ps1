@@ -185,4 +185,8 @@ Move-Item -Force (Join-Path $dest "python.exe") $branded
 $self = Get-PebbleToolVersion $branded
 if (-not $self) { throw "branded self-test failed: pebble-tool did not report Pebble Tool v5.5.1 under PebbleStudioEmu.exe" }
 Write-Host "Branded interpreter OK: $self" -ForegroundColor Green
+# A second copy for Studio jobs that are NOT part of the emulator stack (SDK archive
+# extraction, the weather-cache clear): the emulator teardown kills PebbleStudioEmu.exe
+# by image name, and must not take those down mid-job.
+Copy-Item -Force $branded (Join-Path $dest "PebbleStudioTool.exe")
 Write-Host "Bundle ready at $dest" -ForegroundColor Green

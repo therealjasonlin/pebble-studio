@@ -59,6 +59,7 @@ const TIMESHIM_WIN_BUNDLE = "timeshim-win";
  * locates its home from the containing directory, NOT the exe name, so renaming
  * is safe. The build script (build-pebble-py.ps1) emits this name. */
 const PY_EXE_NAME = "PebbleStudioEmu.exe";
+const TOOL_PY_EXE_NAME = "PebbleStudioTool.exe";
 
 /**
  * True iff the REAL host CPU is ARM64. On Windows-on-ARM an emulated x64 process
@@ -125,6 +126,18 @@ export function pebblePyDir(ctx: WinRuntimeCtx): string {
 /** Absolute path to the bundled interpreter (PebbleStudioEmu.exe). */
 export function pebblePyExe(ctx: WinRuntimeCtx): string {
   return winPath.join(pebblePyDir(ctx), PY_EXE_NAME);
+}
+
+/**
+ * The same interpreter under a second name, for jobs that are NOT part of the
+ * emulator stack (SDK archive extraction, the weather-cache clear). The teardown
+ * sweep kills PebbleStudioEmu.exe image-wide, which would otherwise take these
+ * down mid-job. A bundle built before the copy existed falls back to the
+ * emulator interpreter (the old behaviour).
+ */
+export function pebbleToolPyExe(ctx: WinRuntimeCtx): string {
+  const tool = winPath.join(pebblePyDir(ctx), TOOL_PY_EXE_NAME);
+  return exists(ctx, tool) ? tool : pebblePyExe(ctx);
 }
 
 /** Read-only SDK bundle root (contains `SDKs\<ver>\sdk-core`). */
