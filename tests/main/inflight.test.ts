@@ -53,4 +53,26 @@ describe("ipc.ts lifecycle serialization", () => {
     expect(cancel).toBeGreaterThan(-1);
     expect(cancel).toBeLessThan(body.indexOf("emuLive = true"));
   });
+  it("startEmu's cold boot bails when a stop landed during its awaits (warm cancel)", () => {
+    const at = src.indexOf("const startEmu = async");
+    const body = src.slice(at, src.indexOf("\n  };", at));
+    const entry = body.indexOf("const gen = teardownGen");
+    expect(entry).toBeGreaterThan(-1);
+    const cold = body.indexOf("const token: BootToken = { cancelled: false }");
+    const check = body.lastIndexOf("gen !== teardownGen", cold);
+    expect(check).toBeGreaterThan(body.indexOf("await warmStandby.cancel()"));
+    expect(check).toBeLessThan(cold);
+  });
+  it("every in-handler reboot is a tracked boot that a stop issued first wins over", () => {
+    // clear, sim:set restart, install bridge recovery
+    const starts = [...src.matchAll(/trackBoot\((?:driver!|requireDriver\(\))\.start\(/g)].length;
+    expect(starts).toBeGreaterThanOrEqual(3);
+    expect(src).not.toMatch(/await driver!\.start\(currentPlatform!, token\)/);
+    expect(src).not.toMatch(/await requireDriver\(\)\.start\(platform, token\)/);
+    for (const anchor of ["start: async () => {", "const recoverBridge = platform"]) {
+      const at = src.indexOf(anchor);
+      const seg = src.slice(at, src.indexOf("trackBoot(", at));
+      expect(seg, anchor).toMatch(/gen !== teardownGen/);
+    }
+  });
 });

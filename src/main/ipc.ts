@@ -100,6 +100,14 @@ let currentBootToken: BootToken | null = null;
  */
 let currentBootPromise: Promise<unknown> | null = null;
 
+/** Track a boot as currentBootPromise until it settles, so a teardown that begins
+ * while it runs outwaits its unwind (its late BootAborted kill sweep included). */
+function trackBoot<T>(p: Promise<T>): Promise<T> {
+  currentBootPromise = p;
+  void p.catch(() => {}).finally(() => { if (currentBootPromise === p) currentBootPromise = null; });
+  return p;
+}
+
 /** The `emu:start` call still in flight (waiting or booting). A second one is
  * refused while it runs, so two boots never race for the VNC / pypkjs ports. */
 let currentStartPromise: Promise<unknown> | null = null;
@@ -691,10 +699,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // 3. Reboot the current platform clean — WITHOUT reinstalling library apps
     //    (that's what "clear" means: the watch starts fresh with no user apps).
     // Tracked like emu:start's boot, so a Stop mid-clear outwaits its unwind.
-    const boot = driver!.start(platformId, clearToken);
-    currentBootPromise = boot;
-    void boot.catch(() => {}).finally(() => { if (currentBootPromise === boot) currentBootPromise = null; });
-    await boot;
+    await trackBoot(driver!.start(platformId, clearToken));
     if (clearToken.cancelled) return; // a Stop/quit landed during the reboot
     kickMicPermissions(platformId, clearToken);
     kickPluginReassert(() => plugins, (m) => console.error(m), () => clearToken.cancelled); // the wipe emptied pypkjs's pbw cache; plugins follow the user
@@ -878,6 +883,9 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
   const startEmu = async (e: IpcMainInvokeEvent, id: PlatformId): Promise<VncEndpoint> => {
     assertMainSender(e);
     if (quitting) throw new Error("Pebble Studio is shutting down.");
+    // A Stop that lands during this function's awaits (a warm claim, cancelling an
+    // unclaimed warm boot) must win: the cold boot below re-checks this.
+    const gen = teardownGen;
     getPlatform(id); // reject an unknown/injected platform id before it reaches a bash -lc line
     if (currentPlatform !== id) {
       // a different board: the old emu-mic child (and phone link) is moot
@@ -917,6 +925,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
 
     // Cold boot. Fresh token per boot, stored as current so abort/stop can cancel it.
     if (quitting) throw new Error("Pebble Studio is shutting down.");
+    if (gen !== teardownGen) throw new BootAborted("boot superseded by a stop");
     const token: BootToken = { cancelled: false };
     // Never leave an older boot's token live behind a new one.
     if (currentBootToken && currentBootToken !== token) currentBootToken.cancelled = true;
@@ -1073,6 +1082,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       // Windows-native only (the bundled python hosts the helper); skip the
       // win32-only defaultCtx() entirely on other stacks where it would throw.
       const isNative = driverKind === "windows-native";
+      const gen = teardownGen; // a Stop during the refresh wins: no reboot after it
       const ctx = isNative ? await defaultCtx() : null;
       const { rebooted } = await refreshWeatherAfterSimChange({
         enabled: isNative,
@@ -1100,9 +1110,10 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
         start: async () => {
           // Fresh token stored as current so a force-close during the refresh
           // reboot cancels the boot's wait loops promptly (mirrors emu:start).
+          if (gen !== teardownGen) throw new BootAborted("weather reboot superseded by a stop");
           const token: BootToken = { cancelled: false };
           currentBootToken = token;
-          await driver!.start(currentPlatform!, token);
+          await trackBoot(driver!.start(currentPlatform!, token));
           kickMicPermissions(currentPlatform!, token);
           applyTimeAndCalendar();
           if (!token.cancelled) bridgeMonitor.start(currentPlatform!);
@@ -1230,6 +1241,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // installRetry.ts). Only wired when a platform is selected; otherwise the
     // install runs unchanged and surfaces its own error.
     const platform = currentPlatform;
+    const gen = teardownGen; // a Stop since this install began wins: no recovery reboot after it
     const recoverBridge = platform
       ? (): Promise<void> => preserveAlways(backlight, async () => {
           // The renderer sees no new boot here, so keep the user's always-on
@@ -1245,9 +1257,10 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
           bridgeMonitor.stop();
           try { await requireDriver().stop(); } catch { /* may already be stopped */ }
 
+          if (gen !== teardownGen) throw new BootAborted("bridge recovery superseded by a stop");
           const token: BootToken = { cancelled: false };
           currentBootToken = token;
-          await requireDriver().start(platform, token);
+          await trackBoot(requireDriver().start(platform, token));
           if (token.cancelled) throw new Error("Bridge recovery boot was cancelled.");
           kickMicPermissions(platform, token);
 
