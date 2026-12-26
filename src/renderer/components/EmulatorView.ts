@@ -12,7 +12,8 @@ import { BOOT_STEP_LABELS, bootStepFor, formatStepTime, type BootStep } from "./
 import { statusDot, type Status } from "../ui/statusDot.js";
 import { attachTooltip } from "../ui/tooltip.js";
 import { BACKLIGHT_ALWAYS_EVENT, loadBacklightAlways, setBacklightAlways } from "../backlightPref.js";
-import { getPlatform } from "../../main/backend/emulatorRegistry.js"; // pure module, bundled by Vite
+import { getPlatform, PLATFORMS } from "../../main/backend/emulatorRegistry.js"; // pure module, bundled by Vite
+import { switchDirection, switchKeyframes } from "./switchMotion.js";
 import { connectVnc, type VncHandle } from "../vncClient.js";
 import { loadBindings, resolveAction, type Bindings } from "../keybindings.js";
 import { RATE_MULT, type TimeConfig } from "../../main/backend/timeController.js";
@@ -141,11 +142,12 @@ const FINISH_EVENT = "pebble-studio:finish-changed";
 const HIT_IDS: readonly ButtonId[] = ["back", "up", "select", "down"];
 /** How far a pressed button moves into the case, toward the screen (px). */
 const PRESS_SHIFT_PX = 3;
-/** Model-switch crossfade (spec §4): out 140 ms to 0.97, in 260 ms from 0.97 after 60 ms. */
-const SWITCH_OUT_MS = 140;
-const SWITCH_IN_MS = 260;
-const SWITCH_IN_DELAY_MS = 60;
-const SWITCH_EASE = "cubic-bezier(0.23, 1, 0.32, 1)";
+/** The watch picker's model order (it renders PLATFORMS): sets a switch's slide direction. */
+const PICKER_ORDER: readonly PlatformId[] = PLATFORMS.map((p) => p.id);
+/** Screen-host classes: the glass sweep while a watch wakes, then the one-shot power-on reveal. */
+const WAKING_CLASS = "emu-screen--waking";
+const REVEAL_CLASS = "emu-screen--reveal";
+const REVEAL_ANIMATION = "emu-power-reveal";
 
 /** Style px value rounded to 2 decimals (frame rects carry float noise like -52.00000000000001). */
 const px = (n: number): string => `${Math.round(n * 100) / 100}px`;
@@ -503,6 +505,10 @@ export class EmulatorView {
 
     this.screenHost = this.el.querySelector<HTMLElement>("#emu-screen")!;
     this.screenFrame = this.el.querySelector<HTMLElement>(".emu-screen-host")!;
+    this.screenFrame.addEventListener("animationend", (e) => {
+      const name = (e as AnimationEvent).animationName;
+      if (!name || name === REVEAL_ANIMATION) this.screenFrame.classList.remove(REVEAL_CLASS);
+    });
     this.status = this.el.querySelector<HTMLElement>("#emu-status")!;
     this.bootEl = this.el.querySelector<HTMLElement>(".emu-boot")!;
     this.bootFill = this.el.querySelector<HTMLElement>(".emu-boot__fill")!;
@@ -986,10 +992,12 @@ export class EmulatorView {
 
   /**
    * Show `p`'s frame. The first mount (and every swap under reduced motion) is
-   * instant. Otherwise the old layer fades + shrinks to 0.97 over 140 ms, then the
-   * new one is built and fades in from 0.97 over 260 ms after a 60 ms delay, about
-   * the case centre. Purely visual: VNC teardown and boot never wait on it. A
-   * switch that arrives mid-fade-out just retargets the layer built after it.
+   * instant. Otherwise the old layer slides out (200 ms, 40 px, to 0.94 and
+   * transparent), then the new one is built and slides in from the other side
+   * (360 ms, with a 1.02 overshoot at 70 %); see switchMotion.ts. A later model in
+   * the picker slides left, an earlier one right. Purely visual: VNC teardown and
+   * boot never wait on it. A switch that arrives mid-slide-out just retargets the
+   * layer built after it (its in-slide direction is from the old layer's model).
    */
   private showFrame(p: PlatformId): void {
     // Relaunching the same watch keeps its frame (no crossfade for a non-switch).
@@ -1002,17 +1010,16 @@ export class EmulatorView {
     }
     if (this.swapping) return;
     this.swapping = true;
-    const out: Keyframe[] = [{ opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(0.97)" }];
-    const opts: KeyframeAnimationOptions = { duration: SWITCH_OUT_MS, easing: SWITCH_EASE, fill: "forwards" };
-    const anims = [old.animate(out, opts), this.screenFrame.animate(out, opts), this.hits.animate(out, opts)];
+    const from = this.layerPlatform ?? p;
+    const { out, outOpts } = switchKeyframes(switchDirection(from, p, PICKER_ORDER));
+    const anims = [old.animate(out, outOpts), this.screenFrame.animate(out, outOpts), this.hits.animate(out, outOpts)];
     const next = (): void => {
       for (const a of anims) a.cancel();
       this.swapping = false;
       const target = this.framePlatform;
       if (!target) return;
       this.mountLayer(target);
-      const inn: Keyframe[] = [{ opacity: 0, transform: "scale(0.97)" }, { opacity: 1, transform: "scale(1)" }];
-      const inOpts: KeyframeAnimationOptions = { duration: SWITCH_IN_MS, delay: SWITCH_IN_DELAY_MS, easing: SWITCH_EASE, fill: "backwards" };
+      const { in: inn, inOpts } = switchKeyframes(switchDirection(from, target, PICKER_ORDER));
       this.layer?.animate(inn, inOpts);
       this.screenFrame.animate(inn, inOpts);
       this.hits.animate(inn, inOpts);
@@ -1123,6 +1130,9 @@ export class EmulatorView {
             : "stopped",
     );
     this.syncBootOverlay();
+    // The waking sweep only runs while a watch is coming up (booting, or live before
+    // its first frame); a failed or stopped boot ends it.
+    if (s !== "booting" && s !== "live") this.setWaking(false);
     // Launch can also be clicked while a stop is in flight: it is queued (see launch()).
     const canQueue = this.stopsInFlight > 0 && !queued && !!this.launchTarget();
     this.relaunchBtn.disabled = this.sdkChangeDepth > 0
@@ -1683,6 +1693,7 @@ export class EmulatorView {
     this.disconnectVnc();
     this.beginSwitch();
     this.applyGeometry(platformId);
+    this.setWaking(true);
     this.resetBootSteps();
     this.status.textContent = `Booting ${info.label}…`;
     this.status.classList.remove("emu-status--live");
@@ -1754,7 +1765,10 @@ export class EmulatorView {
     this.status.classList.remove("emu-status--dead");
     this.status.classList.add("emu-status--live");
     this.lastEp = ep as { host: string; port: number; wsPath: string };
-    this.vnc = connectVnc(this.screenHost, this.lastEp, info.touch);
+    const vnc = connectVnc(this.screenHost, this.lastEp, info.touch, () => {
+      if (gen === this.bootGen && this.vnc === vnc) this.powerOnReveal();
+    });
+    this.vnc = vnc;
     this.updateLifecycleButtons();
     // If this boot followed an auto-relaunch, give it a chance to prove healthy:
     // staying live past AUTO_RELAUNCH_HEALTHY_MS resets the consecutive-crash
@@ -2097,6 +2111,8 @@ export class EmulatorView {
 
   /** Disconnect VNC without stopping the backend. */
   private disconnectVnc(): void {
+    this.setWaking(false);
+    this.screenFrame.classList.remove(REVEAL_CLASS);
     if (this.vnc) {
       this.vnc.disconnect();
       this.vnc = null;
@@ -2114,7 +2130,23 @@ export class EmulatorView {
     this.screenHost.innerHTML = "";
   }
 
-  /** Show the new watch's frame (crossfade, see showFrame), caption and finish row. */
+  /**
+   * The waking-glass sweep over the screen host (a CSS ::after loop, see app.css).
+   * Never under reduced motion. Purely visual: nothing in boot or VNC waits on it.
+   */
+  private setWaking(on: boolean): void {
+    if (on) this.screenFrame.classList.remove(REVEAL_CLASS);
+    this.screenFrame.classList.toggle(WAKING_CLASS, on && !reducedMotion());
+  }
+
+  /** First VNC frame: end the sweep and run the one-shot power-on reveal (the class is
+   * dropped on its animationend). The screen is already showing; this never delays it. */
+  private powerOnReveal(): void {
+    this.setWaking(false);
+    if (!reducedMotion()) this.screenFrame.classList.add(REVEAL_CLASS);
+  }
+
+  /** Show the new watch's frame (slide, see showFrame), caption and finish row. */
   private applyGeometry(platformId: PlatformId): void {
     const m = frameModel(platformId);
     this.captionName.textContent = m.name;

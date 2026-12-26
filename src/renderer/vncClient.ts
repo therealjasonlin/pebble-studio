@@ -46,10 +46,16 @@ function installPerAxisPointerMapping(rfb: RfbInternals): void {
   };
 }
 
+/**
+ * Connect noVNC to `ep` inside `container`. `onFirstFrame` runs once, when the RFB
+ * handshake completes ("connect": the framebuffer is sized and the first update is
+ * on its way); it is a visual cue only, nothing should wait on it.
+ */
 export function connectVnc(
   container: HTMLElement,
   ep: VncEndpoint,
   touchEnabled: boolean,
+  onFirstFrame?: () => void,
 ): VncHandle {
   const url = `ws://${ep.host}:${ep.port}${ep.wsPath}`;
   const rfb = new RFB(container, url, {});
@@ -71,6 +77,9 @@ export function connectVnc(
     // noVNC's single-scale pointer mapping drifts taps vertically. Swap in
     // per-axis mapping — display-independent, so the watch stays centered.
     if (touchEnabled) installPerAxisPointerMapping(rfb as unknown as RfbInternals);
+    const first = onFirstFrame;
+    onFirstFrame = undefined;
+    first?.();
   });
   rfb.addEventListener("disconnect", (e: Event) => {
     const clean = (e as CustomEvent<{ clean?: boolean }>).detail?.clean;

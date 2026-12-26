@@ -476,6 +476,41 @@ body {
   .emu-boot__fill { transition: none; }
 }
 
+/* Waking glass (v3.6.0): a soft highlight sweeps across the glass while the watch
+   boots (1600 ms loop, peak 0.12). Then, on the first VNC frame, a one-shot 220 ms
+   power-on reveal: a veil whose backdrop brightness goes 1.6 -> 1 while its black
+   goes 0.6 -> 0, which reads as the screen at brightness 1.6 / opacity 0.4 easing to
+   1 / 1 over the black glass. Both live on a pseudo-element over the screen host,
+   so the noVNC canvas pixels are never touched; EmulatorView adds the classes. */
+.emu-screen--waking::after,
+.emu-screen--reveal::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+.emu-screen--waking::after {
+  background: linear-gradient(105deg, transparent 35%, rgb(255 255 255 / 0.12) 50%, transparent 65%);
+  background-size: 300% 100%;
+  background-repeat: no-repeat;
+  animation: emu-glass-sweep 1600ms ease-in-out infinite;
+}
+@keyframes emu-glass-sweep {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}
+.emu-screen--reveal::after {
+  animation: emu-power-reveal 220ms ease-out both;
+}
+@keyframes emu-power-reveal {
+  from { backdrop-filter: brightness(1.6); background-color: rgb(0 0 0 / 0.6); }
+  to { backdrop-filter: brightness(1); background-color: rgb(0 0 0 / 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .emu-screen--waking::after, .emu-screen--reveal::after { animation: none; content: none; }
+}
+
 /* Cursor over emulator (v0.0.5): noVNC hides the local pointer over its canvas;
    force a visible cursor back on the screen host + injected canvas. */
 .emu-screen,
