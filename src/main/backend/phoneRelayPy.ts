@@ -30,7 +30,9 @@ OPEN_TIMEOUT_S = 15.0
 MAX_B64 = 1024
 # A web page can POST to this loopback port with our framing in the body (the parser
 # skips non-frame bytes). A connection that opens like an HTTP request is not a phone.
-HTTP_REQUEST = re.compile(rb'[A-Z]{3,10} [^ ]+ HTTP/')
+# Method + space + the start of a request target: always inside the first few bytes,
+# however long the path.
+HTTP_REQUEST = re.compile(rb'(?:GET|HEAD|POST|PUT|DELETE|OPTIONS|PATCH|CONNECT|TRACE) (?:/|\*|[A-Za-z][A-Za-z0-9+.-]*:)')
 PREAMBLE_MAX = 64
 PASSTHROUGH_ON = b'\x10\x01'
 PASSTHROUGH_OFF = b'\x10\x00'

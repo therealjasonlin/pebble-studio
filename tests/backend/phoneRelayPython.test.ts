@@ -208,6 +208,16 @@ assert res.get('r') == 'refused', res
 `));
   }, T);
 
+  it("an HTTP request with a long path (past the preamble window) never connects either", () => {
+    expectOk(runProbe(String.raw`
+ph, wss, lines, res, t = start_session()
+ph.s.sendall(b'POST /' + b'a' * 300 + b' HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n' + m.frame('P', 0, b'\x02'))
+t.join(5)
+assert wss == [], wss
+assert res.get('r') == 'refused', res
+`));
+  }, T);
+
   it("log text before the open frame still connects", () => {
     expectOk(runProbe(String.raw`
 ph, wss, lines, res, t = start_session()
