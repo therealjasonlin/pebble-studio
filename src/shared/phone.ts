@@ -61,3 +61,14 @@ export interface UpdateFlags {
   settingsDot: boolean;                     // cleared by updates:seen
   packUpdates: Record<string, string[]>;    // board -> locales with a higher version
 }
+
+// v3.5.0 real-phone link (USB: adb reverse + broadcast, relay helper bridges to pypkjs).
+export interface AdbDevice { serial: string; state: string; model?: string }
+export type PhoneLinkState = "idle" | "waiting" | "connected" | "error";
+export interface PhoneLinkStatus {
+  state: PhoneLinkState;
+  label?: string;          // "Pixel 8" when connected/waiting
+  message?: string;        // one of the exact-copy strings, for error
+  devices?: AdbDevice[];   // set when the user must choose
+  link?: string;           // ADB_LINK when adb is missing
+}

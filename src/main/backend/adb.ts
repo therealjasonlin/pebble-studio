@@ -1,8 +1,9 @@
 import { win32 } from "node:path";
 import { spawnRunner } from "./spawnRunner.js";
 import type { RunResult } from "./BackendDriver.js";
+import type { AdbDevice } from "../../shared/phone.js";
 
-export interface AdbDevice { serial: string; state: string; model?: string }
+export type { AdbDevice };
 export type AdbRun = (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
 
 export const PHONE_APP_PACKAGE = "coredevices.coreapp";
