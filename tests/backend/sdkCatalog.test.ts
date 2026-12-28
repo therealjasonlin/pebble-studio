@@ -94,7 +94,17 @@ describe("mergeSdkRows", () => {
   });
   it("keeps an active version missing from both lists", () => {
     const rows = mergeSdkRows({ remote: ["4.44"], local: [], bundled: "4.44", active: "4.9.169" });
-    expect(rows.map((r) => [r.version, r.state])).toEqual([["4.44", "remote"], ["4.9.169", "active"]]);
+    expect(rows.map((r) => [r.version, r.state])).toEqual([["4.44", "downloaded"], ["4.9.169", "active"]]);
+  });
+  // #19: an upgrader whose active SDK is a download has no persisted copy of the
+  // new bundle. The bundle ships with the app, so it is always usable, never a Download.
+  it("offers the bundled version as usable when it has no copy on disk", () => {
+    const rows = mergeSdkRows({ remote: ["4.44", "4.33.1"], local: [{ version: "4.33.1", fullLauncher: true }], bundled: "4.44", active: "4.33.1" });
+    expect(rows[0]).toEqual({ version: "4.44", state: "downloaded", bundled: true, fullLauncher: true });
+  });
+  it("lists the bundled version offline even with no copy on disk", () => {
+    const rows = mergeSdkRows({ remote: null, local: [{ version: "4.33.1", fullLauncher: false }], bundled: "4.44", active: "4.33.1" });
+    expect(rows.map((r) => [r.version, r.state, r.bundled])).toEqual([["4.44", "downloaded", true], ["4.33.1", "active", false]]);
   });
 });
 

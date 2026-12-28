@@ -88,6 +88,20 @@ describe("SdkList rows", () => {
     expect(r.textContent).toContain("Full-featured: Included");
     expect(r.querySelector('[role="switch"]')).toBeNull();
   });
+  // #19: the bundled SDK, when another one is active, is a Use row (never a Download)
+  // and reads Bundled, since it may never have been downloaded.
+  it("offers Use, and no Remove, on the bundled SDK when another one is active", async () => {
+    const api = makeApi({}, { rows: [row("4.44", "downloaded", { bundled: true, fullLauncher: true }), row("4.33.1", "active")], offline: false });
+    const { el } = await mount(api);
+    const r = rowEl(el, "4.44");
+    expect(r.textContent).toContain("Bundled");
+    expect(r.textContent).not.toContain("Downloaded");
+    expect(btn(r, "Download")).toBeUndefined();
+    expect(btn(r, "Remove")).toBeUndefined();
+    btn(r, "Use")!.click();
+    await flush();
+    expect(api.sdkUse).toHaveBeenCalledWith("4.44");
+  });
   it("shows Included for the bundled active SDK, with no switch", async () => {
     const { el } = await mount(makeApi(), { onToggleFull: async () => {} });
     const r = rowEl(el, "4.44");

@@ -1597,7 +1597,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
       console.warn(`[sdk] index fetch failed: ${String(err)}`);
     }
     if (remote) {
-      const queue = remote.filter((v) => !localSet.has(v));
+      const queue = remote.filter((v) => !localSet.has(v) && v !== bundled);
       const detailBase = sdkIndexUrl().replace(/\?.*$/, "");
       const worker = async (): Promise<void> => {
         for (let v = queue.shift(); v !== undefined; v = queue.shift()) {

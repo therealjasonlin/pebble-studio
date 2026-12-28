@@ -230,7 +230,7 @@ export function createSdkList(api: SdkListApi, opts: SdkListOpts = {}): { el: HT
   function statusText(r: SdkRow): string {
     switch (r.state) {
       case "active": return r.bundled ? "Active, bundled" : "Active";
-      case "downloaded": return "Downloaded";
+      case "downloaded": return r.bundled ? "Bundled" : "Downloaded";
       case "needs-newer": return "Needs a newer Studio";
       case "unavailable": return "Unavailable";
       default: return "";

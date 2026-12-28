@@ -81,14 +81,18 @@ export function mergeSdkRows(opts: {
   active: string;
 }): SdkRow[] {
   const localMap = new Map(opts.local.map((l) => [l.version, l]));
+  // The bundled SDK ships with the app, so it is always usable, even when no copy
+  // of it is on disk yet (an upgrader whose active SDK is a download, #19).
   const versions = new Set<string>([...(opts.remote ?? []), ...localMap.keys(), opts.active]);
+  if (opts.bundled) versions.add(opts.bundled);
   return [...versions].sort((a, b) => compareSdkVersions(b, a)).map((version): SdkRow => {
     const l = localMap.get(version);
+    const bundled = version === opts.bundled;
     return {
       version,
-      state: version === opts.active ? "active" : l ? "downloaded" : "remote",
-      bundled: version === opts.bundled,
-      fullLauncher: l?.fullLauncher ?? false,
+      state: version === opts.active ? "active" : l || bundled ? "downloaded" : "remote",
+      bundled,
+      fullLauncher: bundled || (l?.fullLauncher ?? false),
       ...(l?.builtIn ? { builtIn: true } : {}),
     };
   });
