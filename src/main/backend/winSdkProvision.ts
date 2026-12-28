@@ -479,6 +479,11 @@ export async function provisionWinSdk(
   await fs.ensureJunction(p.targetVersionDir, p.currentLink);
   actions.refreshedJunction = true;
 
+  // pebble-tool makes `<persist>\oauth_firebase` with a check-then-makedirs and no
+  // exist_ok, so two `pebble` commands starting together on a fresh profile can
+  // fail one of them with FileExistsError. Make it up front. Non-fatal.
+  await fs.mkdirp(winPath.join(persistSdkRoot, "oauth_firebase")).catch(() => {});
+
   // 4. firmware refresh — pick up updated emulator firmware for an already-
   // provisioned install when the bundled `.fw-rev` changed. Gated to a no-op in
   // the common case; wrapped so a refresh failure can never break provisioning.

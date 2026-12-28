@@ -274,6 +274,28 @@ describe("provisionWinSdk — clean first run", () => {
   });
 });
 
+// pebble-tool creates <persist>\oauth_firebase with a check-then-makedirs (no
+// exist_ok), so two `pebble` commands racing on a fresh profile can fail one with
+// FileExistsError (seen as a failed first app install). Studio makes it up front.
+describe("provisionWinSdk — pebble-tool's account folder", () => {
+  beforeEach(() => _resetProvisionState());
+  const dirs = { [BUNDLE_SDKS]: ["4.9.169", "current"], [KEYMAPS_SRC]: ["en-us"] };
+
+  it("creates oauth_firebase in the persist dir", async () => {
+    const fs = makeFakeFs({ dirs });
+    await provisionWinSdk(packaged, { fs });
+    const persistRoot = planWinSdkProvision(packaged, "4.9.169").persistSdks.replace(/\\SDKs$/, "");
+    expect(fs.calls).toContain(`mkdirp ${persistRoot}\\oauth_firebase`);
+  });
+
+  it("still provisions when that folder can't be made", async () => {
+    const fs = makeFakeFs({ dirs });
+    const real = fs.mkdirp.bind(fs);
+    fs.mkdirp = async (p) => { if (p.endsWith("oauth_firebase")) throw new Error("EACCES"); return real(p); };
+    await expect(provisionWinSdk(packaged, { fs })).resolves.toMatchObject({ version: "4.9.169" });
+  });
+});
+
 describe("provisionWinSdk — idempotent re-run", () => {
   beforeEach(() => _resetProvisionState());
 
