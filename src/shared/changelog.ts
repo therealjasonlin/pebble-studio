@@ -14,6 +14,12 @@ export const CHANGELOG: ChangelogEntry[] = [
   // The 2.x line is the native-Windows track (no WSL); the 1.x line is the
   // WSL-connected track. 2.0.1 is the first native release. 3.0.0 is the first
   // public open-source release. (3.0.6 was never released.)
+  { version: "3.6.2", date: "2026-12-28", changes: [
+    "If you had switched to a downloaded Pebble SDK before upgrading, you can switch back to the bundled SDK again: it shows Use instead of a Download button that failed with \"already bundled\" (#19).",
+    "If an older Studio installed SDK 4.44 from an archive, Studio now uses its bundled 4.44 with Full-featured firmware. Before, the archive's stock firmware kept running while Settings said Full-featured was included.",
+    "When the watch refuses an app because it was built with a newer SDK, Studio says so and names the SDK to switch to. Apps from your library that fail to install at boot now show why, instead of silently not appearing.",
+    "Fixed a rare failed app install on the very first boot of a new profile.",
+  ] },
   { version: "3.6.1", date: "2026-12-26", changes: [
     "Security: web pages open in your browser can no longer reach the emulator. The phone connection, the watch screen and the emulator's control port now need a secret that only Studio has, and the emulator's debugger port is off.",
     "Security: each app's settings page runs on its own web address, so one app's page can't read another's.",
