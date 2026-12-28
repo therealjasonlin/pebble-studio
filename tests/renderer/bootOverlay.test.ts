@@ -158,6 +158,19 @@ describe("install step", () => {
     expect(q(view, ".emu-boot").hidden).toBe(true);
   });
 
+  it("announces the library apps that failed to install, for the Apps panel", async () => {
+    startImpl = () => Promise.resolve(ep);
+    const failed = [{ path: "C:\\x\\a.pbw", error: "Built with a newer Pebble SDK than 4.17." }];
+    stubLib(() => Promise.resolve([{}]), () => Promise.resolve({ failed }));
+    const seen: unknown[] = [];
+    const on = (e: Event) => seen.push((e as CustomEvent).detail);
+    window.addEventListener("pebble-studio:lib-install-failed", on);
+    try {
+      await makeView().show("emery", { boot: true });
+      expect(seen).toEqual([failed]);
+    } finally { window.removeEventListener("pebble-studio:lib-install-failed", on); }
+  });
+
   it("with no apps the overlay hides as soon as the watch is live", async () => {
     startImpl = () => Promise.resolve(ep);
     stubLib(() => Promise.resolve([]), () => new Promise<void>(() => {}));

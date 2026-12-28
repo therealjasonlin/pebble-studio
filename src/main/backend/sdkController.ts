@@ -911,6 +911,57 @@ export async function resetToBundledSdk(
   return currentSdkInfo(ctx);
 }
 
+/**
+ * Startup migration: drop an `.active-sdk` that names the BUNDLED version. Only an
+ * older Studio writes one (its bundle was 4.9.169 and it accepted a 4.44 upload;
+ * uploads of the bundled version are refused now). Left alone, provisioning keeps
+ * serving that upload's stock firmware while the picker shows it as the bundled
+ * SDK with Full-featured included, and offers no switch or Use. Same effect as
+ * Reset to bundled, minus the re-provision (the caller provisions next). Returns
+ * the dropped version, or null when there was nothing to drop.
+ */
+export async function dropBundledVersionOverride(ctx: WinRuntimeCtx): Promise<string | null> {
+  const persistSdkRoot = winPath.join(pebbleDataDir(ctx), "pebble-sdk");
+  const version = await readActiveSdkOverride(realProvisionFs(), persistSdkRoot);
+  if (!version || version !== (await bundledSdkVersion(ctx))) return null;
+  await rm(winPath.join(persistSdkRoot, ACTIVE_SDK_MARKER), { force: true });
+  await removeCustomVersionTree(persistSdkRoot, version);
+  // The firmware changes, so drop each board's flash image as a firmware switch
+  // does (applyFullLauncherFirmware): booting new firmware on the old image works
+  // but its first boot takes close to a minute longer. The board's other state (timeline, app cache) stays.
+  for (const board of await readdir(winPath.join(persistSdkRoot, version)).catch(() => [] as string[])) {
+    if (!/^[a-z_]+$/.test(board)) continue;
+    await rm(winPath.join(persistSdkRoot, version, board, "qemu_spi_flash.bin"), { force: true }).catch(() => {});
+  }
+  await invalidateVersionSnapshots(realProvisionFs(), persistSdkRoot, version).catch(() => {});
+  return version;
+}
+
+/**
+ * Which app SDK minor the running firmware on `board` accepts, for explaining a
+ * refused install (see installHint.ts). The bundled SDK and a Full-featured custom
+ * SDK run Studio's firmware (BUNDLED_FW_MINORS; the overlay only replaces a board's
+ * firmware with one at least as new); a stock custom SDK runs its own, whose minor
+ * its pebble_process_info.h states.
+ */
+export async function firmwareAppMinor(ctx: WinRuntimeCtx, board: string): Promise<{
+  activeSdk: string; activeIsBundled: boolean; fwMinor: number | null;
+  bundledSdk: string; bundledMinor: number | null; canFullFeatured: boolean;
+}> {
+  const info = await currentSdkInfo(ctx);
+  const bundledSdk = (await bundledSdkVersion(ctx)) ?? "";
+  const bundledMinor = BUNDLED_FW_MINORS[board] ?? null;
+  if (info.source === "bundled") {
+    return { activeSdk: info.version, activeIsBundled: true, fwMinor: bundledMinor, bundledSdk, bundledMinor, canFullFeatured: false };
+  }
+  const hdr = winPath.join(pebbleDataDir(ctx), "pebble-sdk", "SDKs", info.version, "sdk-core", "pebble", board, "include", "pebble_process_info.h");
+  const own = parseAppSdkMinor(await readFile(hdr, "utf8").catch(() => ""));
+  const known = [own, bundledMinor].filter((v): v is number => v !== null);
+  const fwMinor = info.fullLauncher ? (known.length ? Math.max(...known) : null) : own;
+  const canFullFeatured = !info.fullLauncher && bundledMinor !== null && !(await isOverlayBuiltIn(ctx, info.version));
+  return { activeSdk: info.version, activeIsBundled: false, fwMinor, bundledSdk, bundledMinor, canFullFeatured };
+}
+
 // ---------------------------------------------------------------------------
 // SDK picker: list / use / remove
 // ---------------------------------------------------------------------------

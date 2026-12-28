@@ -20,6 +20,8 @@ import {
   useSdk,
   reapplyOverlayIfStale,
   removeSdk,
+  dropBundledVersionOverride,
+  firmwareAppMinor,
   restorePendingSdks,
   currentSdkInfo,
   revertFullLauncherOnActiveSdk,
@@ -733,6 +735,57 @@ describe("listLocalSdks / useSdk / removeSdk", () => {
       const b = await t.addSdk("4.20", { fwRev: "full-4.48.3-1" });
       await useSdk(t.ctx, "4.20", { fullFeatured: true, reprovision: t.reprovision });
       expect(await readFile(join(b, "pebble", "emery", "qemu", FW_REFRESH_BLOBS[0]), "utf8")).toBe("OLD-micro");
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  // An older Studio (bundle 4.9.169) let users upload 4.44 as a custom SDK. Once the
+  // bundle is 4.44 too, that override names the bundled version: the row reads
+  // "Active, bundled · Full-featured: Included" over the upload's stock firmware,
+  // with no switch and no Use. Startup drops it, as Reset to bundled would.
+  it("dropBundledVersionOverride clears an override naming the bundled version, and its tree", async () => {
+    const t = await setup();
+    try {
+      await t.addSdk("4.44");
+      await writeFile(join(t.persist, ".active-sdk"), "4.44");
+      // The stock firmware's flash image: kept, the new firmware takes close to a minute longer to boot on it.
+      await mkdir(join(t.persist, "4.44", "emery"), { recursive: true });
+      await writeFile(join(t.persist, "4.44", "emery", "qemu_spi_flash.bin"), "stock");
+      await writeFile(join(t.persist, "4.44", "emery", "timeline.db"), "keep");
+      expect(await dropBundledVersionOverride(t.ctx)).toBe("4.44");
+      expect(existsSync(join(t.persist, "4.44", "emery", "qemu_spi_flash.bin"))).toBe(false);
+      expect(existsSync(join(t.persist, "4.44", "emery", "timeline.db"))).toBe(true);
+      expect(existsSync(join(t.persist, ".active-sdk"))).toBe(false);
+      expect(existsSync(join(t.persist, "SDKs", "4.44"))).toBe(false);
+      expect((await currentSdkInfo(t.ctx)).source).toBe("bundled");
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("dropBundledVersionOverride leaves other overrides, and no override, alone", async () => {
+    const t = await setup();
+    try {
+      expect(await dropBundledVersionOverride(t.ctx)).toBeNull();
+      await t.addSdk("4.17");
+      await writeFile(join(t.persist, ".active-sdk"), "4.17");
+      expect(await dropBundledVersionOverride(t.ctx)).toBeNull();
+      expect((await readFile(join(t.persist, ".active-sdk"), "utf8")).trim()).toBe("4.17");
+      expect(existsSync(join(t.persist, "SDKs", "4.17", "sdk-core"))).toBe(true);
+    } finally { await rm(t.root, { recursive: true, force: true }); }
+  });
+
+  it("firmwareAppMinor: bundled firmware's minor, a custom SDK's own header, Full-featured's overlay", async () => {
+    const t = await setup();
+    try {
+      expect(await firmwareAppMinor(t.ctx, "emery")).toEqual({
+        activeSdk: "4.44", activeIsBundled: true, fwMinor: BUNDLED_FW_MINORS.emery,
+        bundledSdk: "4.44", bundledMinor: BUNDLED_FW_MINORS.emery, canFullFeatured: false,
+      });
+      const core = await t.addSdk("4.17");
+      await mkdir(join(core, "pebble", "emery", "include"), { recursive: true });
+      await writeFile(join(core, "pebble", "emery", "include", "pebble_process_info.h"), "#define PROCESS_INFO_CURRENT_SDK_VERSION_MINOR 0x65\n");
+      await writeFile(join(t.persist, ".active-sdk"), "4.17");
+      expect(await firmwareAppMinor(t.ctx, "emery")).toMatchObject({ activeSdk: "4.17", activeIsBundled: false, fwMinor: 0x65, canFullFeatured: true });
+      await writeFile(join(t.persist, "SDKs", "4.17", ".full-launcher"), "");
+      expect(await firmwareAppMinor(t.ctx, "emery")).toMatchObject({ fwMinor: BUNDLED_FW_MINORS.emery, canFullFeatured: false });
     } finally { await rm(t.root, { recursive: true, force: true }); }
   });
 

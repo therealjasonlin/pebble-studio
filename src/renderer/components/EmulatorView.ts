@@ -1855,7 +1855,11 @@ export class EmulatorView {
     // no app installed, so it can safely follow the install and run in the
     // background without blocking the watchface.
     try {
-      await window.studio.libInstallAll();
+      const res = await window.studio.libInstallAll();
+      // Apps the watch refused (e.g. built with a newer SDK): the Apps panel says which and why.
+      if (gen === this.bootGen && res && res.failed.length > 0) {
+        window.dispatchEvent(new CustomEvent("pebble-studio:lib-install-failed", { detail: res.failed }));
+      }
     } catch (err) {
       console.error("[emu] libInstallAll failed", err);
     }

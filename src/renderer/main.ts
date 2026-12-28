@@ -40,7 +40,7 @@ interface StudioApi {
   libMove(path: string, toIndex: number): Promise<LibraryEntry[]>;
   thumbSave(uuid: string, png: Uint8Array): Promise<void>;
   libRemove(p: string): Promise<string[]>;
-  libInstallAll(): Promise<void>;
+  libInstallAll(): Promise<{ failed: { path: string; error: string }[] } | undefined>;
   loadedList(): Promise<string[]>;
   loadedClear(platformId: string): Promise<unknown>;
   pathForFile(file: File): string;

@@ -229,6 +229,17 @@ export class AppLibrary {
     // Clear wipes it. EmulatorView dispatches this once those complete, keeping
     // the count and the Running / On watch marks in sync.
     window.addEventListener("pebble-studio:apps-changed", () => void this.refresh({ appsChanged: true }));
+    // Library apps that failed to install at boot (EmulatorView, after libInstallAll).
+    window.addEventListener("pebble-studio:lib-install-failed", (ev) => {
+      const failed = (ev as CustomEvent<{ path: string; error: string }[]>).detail ?? [];
+      if (failed.length === 0) return;
+      const entry = this.entries.find((x) => x.path === failed[0].path);
+      const name = entry ? displayName(entry) : basename(failed[0].path);
+      const more = failed.length - 1;
+      this.errorMsg.classList.remove("lib-error--info");
+      this.errorMsg.textContent = `Couldn't install ${name}: ${failed[0].error}` +
+        (more > 0 ? ` ${more} more app${more === 1 ? "" : "s"} didn't install either.` : "");
+    });
   }
 
   /** The library path Studio considers in the foreground, or null. */
@@ -358,7 +369,7 @@ export class AppLibrary {
     } catch (err) {
       console.error("[lib] install failed", filePath, err);
       this.errorMsg.classList.remove("lib-error--info");
-      const reason = firstLine(err);
+      const reason = ipcMessage(err);
       this.errorMsg.textContent = reason
         ? `Install failed: ${name} — ${reason}`
         : `Install failed: ${name}`;
@@ -485,7 +496,7 @@ export class AppLibrary {
       this.markInstalled(path);
     } catch (err) {
       console.error("[lib] reinstall after undo failed", path, err);
-      const reason = firstLine(err);
+      const reason = ipcMessage(err);
       this.errorMsg.textContent = reason
         ? `Install failed: ${basename(path)} — ${reason}`
         : `Install failed: ${basename(path)}`;

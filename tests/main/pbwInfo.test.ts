@@ -9,6 +9,7 @@ import {
   PbwReadError,
   readPbpackResource,
   readPbwInfo,
+  readAppSdkMinor,
 } from "../../src/main/pbwInfo";
 
 const appinfo = (o: object = {}) =>
@@ -286,5 +287,31 @@ describe("readPbwInfo plugin detection", () => {
     expect(v2.usesMicrophone).toBe(true);
     expect(v1.usesMicrophone).toBeFalsy();
     expect(bare.usesMicrophone).toBe(true);
+  });
+});
+
+describe("readAppSdkMinor", () => {
+  // PebbleProcessInfo: "PBLAPP\0\0", struct_version {major, minor}, sdk_version {major, minor}, ...
+  const bin = (sdkMinor: number) => {
+    const b = new Uint8Array(32);
+    b.set(strToU8("PBLAPP\0\0"), 0);
+    b.set([16, 1, 5, sdkMinor, 1, 0], 8);
+    return b;
+  };
+  it("reads the SDK minor of the platform's app binary", async () => {
+    const f = await writePbw({ "appinfo.json": appinfo(), "emery/pebble-app.bin": bin(110), "basalt/pebble-app.bin": bin(86) });
+    expect(await readAppSdkMinor(f, "emery")).toBe(110);
+    expect(await readAppSdkMinor(f, "basalt")).toBe(86);
+  });
+  it("falls back to a root pebble-app.bin (single-platform pbw)", async () => {
+    const f = await writePbw({ "appinfo.json": appinfo(), "pebble-app.bin": bin(78) });
+    expect(await readAppSdkMinor(f, "aplite")).toBe(78);
+  });
+  it("is null for a missing binary, a bad header or an unreadable file", async () => {
+    const bad = new Uint8Array(32); bad.set(strToU8("NOTAPP\0\0"), 0);
+    expect(await readAppSdkMinor(await writePbw({ "appinfo.json": appinfo() }), "emery")).toBeNull();
+    expect(await readAppSdkMinor(await writePbw({ "emery/pebble-app.bin": bad }, "b.pbw"), "emery")).toBeNull();
+    expect(await readAppSdkMinor(await writeRaw("junk.pbw", strToU8("not a zip")), "emery")).toBeNull();
+    expect(await readAppSdkMinor(path.join(dir, "missing.pbw"), "emery")).toBeNull();
   });
 });

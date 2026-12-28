@@ -34,7 +34,7 @@ import { replaceBootToken } from "./bootToken.js";
 import { initWsToken } from "./wsToken.js";
 import { makeGatedLangGetter, BACKEND_READY_TIMEOUT_MS } from "./langBackendWait.js";
 import { ensureWinSdkProvisioned, pickSdkVersion, realProvisionFs, readActiveSdkOverride } from "./backend/winSdkProvision.js";
-import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherToActiveSdk, revertFullLauncherOnActiveSdk, importSdkCore, listLocalSdks, useSdk, removeSdk, reapplyOverlayIfStale, restorePendingSdks } from "./backend/sdkController.js";
+import { currentSdkInfo, installCustomSdk, resetToBundledSdk, applyFullLauncherToActiveSdk, revertFullLauncherOnActiveSdk, importSdkCore, listLocalSdks, useSdk, removeSdk, reapplyOverlayIfStale, restorePendingSdks, dropBundledVersionOverride, firmwareAppMinor } from "./backend/sdkController.js";
 import { mergeSdkRows, parseSdkIndex, classifyRemoteRow, BUNDLED_PEBBLE_TOOL_VERSION, type SdkListResult, type SdkRow } from "./backend/sdkCatalog.js";
 import { downloadSdk, cancelInFlightDownload, isDownloadInFlight, sweepDownloadTmp } from "./backend/sdkDownload.js";
 import { electronHttpGet } from "./backend/sdkHttp.js";
@@ -49,7 +49,8 @@ import type { PlatformId, ButtonId, ButtonAction } from "../shared/types.js";
 import type { SimEnvConfig } from "../shared/simEnv.js";
 import { isButtonId, isButtonAction, normalizeSimEnv } from "../shared/validate.js";
 import { LibraryStore } from "./library.js";
-import { PbwInfoCache } from "./pbwInfo.js";
+import { PbwInfoCache, readAppSdkMinor } from "./pbwInfo.js";
+import { cleanInstallError, describeInstallFailure } from "./installHint.js";
 import { ThumbStore } from "./thumbs.js";
 import { listEntries } from "./libraryEntries.js";
 import { assertPbwExists } from "./pbwExists.js";
@@ -85,6 +86,22 @@ const backendReady = makeReadyGate();
  * platform, then SDK version).
  */
 let currentPlatform: PlatformId | null = null;
+
+/** A failed `pebble install`, reworded for the user: pebble-tool's reason without its
+ * command line or banner, or, when the app is built for a newer SDK than the running
+ * firmware accepts, which SDK to switch to. Any other error passes through as is. */
+async function explainInstallError(pbwPath: string, err: unknown): Promise<unknown> {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (!/pebble install .*? failed \(code -?\d+\)/.test(raw)) return err;
+  try {
+    const board = currentPlatform;
+    if (!board || driverKind !== "windows-native") return new Error(cleanInstallError(raw));
+    const [appMinor, fw] = await Promise.all([readAppSdkMinor(pbwPath, board), firmwareAppMinor(await defaultCtx(), board)]);
+    return new Error(describeInstallFailure({ raw, appMinor, ...fw }));
+  } catch {
+    return new Error(cleanInstallError(raw));
+  }
+}
 
 /**
  * The cancellation token for the current/most-recent boot. `emu:start` creates a
@@ -650,14 +667,17 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     loaded.delete(p);
     return library.list();
   });
-  ipcMain.handle("lib:installAll", async (e) => {
+  ipcMain.handle("lib:installAll", async (e): Promise<{ failed: { path: string; error: string }[] }> => {
     assertMainSender(e);
     pausedGuard(phoneLink);
+    let failed: { path: string; error: string }[] = [];
     await queueInstall(() => {
       pausedGuard(phoneLink); // queued before the phone connected: refuse now
       return withAppLogPaused(async () => {
-        const { installed } = await installLibrary(library.list(), (p) => installWithBridgeRetry(() => driver!.install(p)));
+        const { installed, failed: f } = await installLibrary(library.list(), (p) =>
+          installWithBridgeRetry(() => driver!.install(p)).catch(async (err) => { throw await explainInstallError(p, err); }));
         for (const p of installed) loaded.add(p);
+        failed = f;
       });
     });
     // Each `pebble install` re-syncs host time on connect (post_connect),
@@ -665,6 +685,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
     // applyAll() (the renderer reinstalls once VNC is up), so without this the
     // watch reverts to host time on every boot with a non-system time set.
     reassertTime();
+    return { failed };
   });
 
   ipcMain.handle("loaded:list", async (e) => { assertMainSender(e); return Array.from(loaded); });
@@ -781,6 +802,14 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
         // finished swapping (a quit mid-swap, or a failed put-back), before
         // anything reads SDKs and before the download-tmp sweep.
         await restorePendingSdks(path.win32.join(pebbleDataDir(ctx), "pebble-sdk")).catch(() => {});
+        // An older Studio's upload of what is now the bundled version: drop the
+        // override so the bundle (with its Full-featured firmware) is provisioned.
+        try {
+          const dropped = await dropBundledVersionOverride(ctx);
+          if (dropped) console.log(`[sdk] SDK ${dropped} is now bundled; switched from the uploaded copy to the bundled one`);
+        } catch (err) {
+          console.warn(`[sdk] bundled-version override check skipped: ${String(err)}`);
+        }
         // An upgrading user's active override may carry an older full-launcher
         // overlay; provisioning skips the firmware refresh under an override, so
         // refresh it here, before provisioning or any pre-boot.
@@ -1307,7 +1336,7 @@ export function registerIpc(getMainWindow: () => BrowserWindow | null = () => nu
         // Never reboot under a real phone's link: that tears it down. The install error stands instead.
         installWithBridgeRetry(() => requireDriver().install(pbwPath), { recoverBridge, canRecover: () => !phoneLink.isActive() }),
       );
-    });
+    }).catch(async (err) => { throw await explainInstallError(pbwPath, err); });
     loaded.add(pbwPath);
     reassertTime();
   });

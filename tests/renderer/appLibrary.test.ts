@@ -204,6 +204,29 @@ describe("AppLibrary reinstall button", () => {
     expect(errorText(lib)).toBe("Added a.pbw — it will install when the watch starts");
   });
 
+  it("shows the main process's reason without Electron's IPC prefix", async () => {
+    studio.install.mockRejectedValue(new Error("Error invoking remote method 'emu:install': Error: Built with a newer Pebble SDK than 4.17. Switch to SDK 4.44 in Settings → Pebble SDK."));
+    const lib = mount();
+    await lib.refresh();
+    reinstallButtons(lib)[0].click();
+    await flush();
+    await flush();
+    expect(errorText(lib)).toBe("Install failed: a.pbw — Built with a newer Pebble SDK than 4.17. Switch to SDK 4.44 in Settings → Pebble SDK.");
+  });
+
+  // Library apps installed at boot used to fail silently (console only), so an app
+  // built for a newer SDK just never showed up on an older SDK's watch.
+  it("shows library apps that failed to install at boot", async () => {
+    const lib = mount();
+    await lib.refresh();
+    window.dispatchEvent(new CustomEvent("pebble-studio:lib-install-failed", { detail: [{ path: A, error: "Built with a newer Pebble SDK than 4.17." }] }));
+    expect(errorText(lib)).toBe("Couldn't install a: Built with a newer Pebble SDK than 4.17.");
+    window.dispatchEvent(new CustomEvent("pebble-studio:lib-install-failed", {
+      detail: [{ path: A, error: "Built with a newer Pebble SDK than 4.17." }, { path: B, error: "x" }, { path: C, error: "y" }],
+    }));
+    expect(errorText(lib)).toBe("Couldn't install a: Built with a newer Pebble SDK than 4.17. 2 more apps didn't install either.");
+  });
+
   it("shows file-not-found when the .pbw has moved", async () => {
     studio.install.mockRejectedValue(new Error(`file not found at ${A}`));
     const lib = mount();

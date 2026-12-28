@@ -252,3 +252,24 @@ export class PbwInfoCache {
     else this.active--;
   }
 }
+
+/**
+ * The SDK minor an app binary was built with (PebbleProcessInfo.sdk_version.minor):
+ * `<platform>/pebble-app.bin`, else a root `pebble-app.bin`. Firmware refuses an app
+ * whose minor is newer than its own. Null when the file, binary or header can't be read.
+ */
+export async function readAppSdkMinor(file: string, platform: PlatformId): Promise<number | null> {
+  try {
+    const st = await fs.promises.stat(file);
+    if (st.size > PBW_MAX_BYTES) return null;
+    const buf = await fs.promises.readFile(file);
+    const entries = listEntries(buf);
+    const e = entries.find((x) => x.name === `${platform}/pebble-app.bin`) ?? entries.find((x) => x.name === "pebble-app.bin");
+    if (!e) return null;
+    const bin = readEntry(buf, e);
+    if (bin.length < 12 || Buffer.from(bin.subarray(0, 6)).toString("latin1") !== "PBLAPP") return null;
+    return bin[11];
+  } catch {
+    return null;
+  }
+}
